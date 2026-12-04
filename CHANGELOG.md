@@ -1,5 +1,10 @@
 # Changelog
 
+## v1.0.1 - 2026-12-04
+
+- Transcription had failed every day since an Unraid update recreated the Whisper container on Docker's default network, where PlexMind cannot find it by name. The Docker broker now puts Whisper and llama.cpp back on PlexMind's own networks each time it starts them.
+- Transcription unloads the llama.cpp model before starting Whisper. llama.cpp keeps its model loaded after translation, and a 12B model and Whisper turbo do not fit on a 12 GB GPU together, so Whisper crashed with "CUDA out of memory". The model loads again on the next recommendation or translation request. Without llama.cpp's router mode, an on-demand llama.cpp is stopped instead.
+
 ## v1.0.0 - 2026-11-10
 
 - A short README; reference material moved to `docs/` (models, configuration, architecture, API and command line, upgrading). SECURITY.md describes Sign in with Plex and the generated keys.

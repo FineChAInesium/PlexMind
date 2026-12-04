@@ -3,7 +3,7 @@
 
 umask 077
 # common_lib.sh — Shared Infrastructure for Transcription/Translation Pipeline
-# Version: 1.0.0 — PlexMind release line
+# Version: 1.0.1 — PlexMind release line
 #
 # Source this file from any pipeline script:
 #   source /app/lib.sh || { echo "FATAL: Cannot load lib.sh"; exit 1; }
@@ -411,6 +411,42 @@ start_docker_container() {
 
     log "ERROR: ${service_name}: no configured sidecar container could be started."
     return 1
+}
+
+
+# Whisper needs the GPU memory llama.cpp's model holds: a 12B model and
+# Whisper turbo do not fit on a 12 GB card together, and llama.cpp keeps its
+# model loaded after translation ends. Unload it through llama.cpp's router
+# (the next recommendation or translation request loads it again); without a
+# router, stop an on-demand llama.cpp. Never fails the caller.
+release_llama_gpu() {
+    local base="${LLAMA_CPP_URL:-}" models loaded name code unloaded=0 response
+    base="${base%/}"
+    [ -n "$base" ] || return 0
+    models=$(curl -s --connect-timeout 5 --max-time 10 "${base}/v1/models" 2>/dev/null || true)
+    [ -n "$models" ] || return 0   # llama.cpp is not running: nothing to free
+    loaded=$(printf '%s' "$models" | jq -r '.data[]? | select((.status.value // "loaded") == "loaded") | .id' 2>/dev/null || true)
+    [ -n "$loaded" ] || return 0
+    while IFS= read -r name; do
+        [ -n "$name" ] || continue
+        code=$(jq -n --arg m "$name" '{model: $m}' | curl -s -o /dev/null -w '%{http_code}' --connect-timeout 5 --max-time 60 \
+            -X POST -H 'Content-Type: application/json' --data @- "${base}/models/unload" 2>/dev/null || true)
+        if [ "$code" = "200" ]; then
+            log "GPU: unloaded llama.cpp model ${name} to make room for Whisper; it reloads when next needed."
+            unloaded=1
+        fi
+    done <<< "$loaded"
+    [ "$unloaded" = 1 ] && { sleep 3; return 0; }
+    if [ "${LLAMA_ON_DEMAND:-0}" = "1" ] && [ -n "${DOCKER_BROKER_URL:-}" ] && [ -n "${PLEXMIND_BROKER_TOKEN:-}" ]; then
+        response=$(curl -sS --connect-timeout 10 --max-time 60 -w '\n%{http_code}' -H "X-Broker-Token: ${PLEXMIND_BROKER_TOKEN}" \
+            -X POST "${DOCKER_BROKER_URL%/}/containers/${LLAMA_CPP_CONTAINER_NAME:-llama-cpp}/stop?t=20" 2>/dev/null || true)
+        case "${response##*$'\n'}" in
+            204|304) log "GPU: stopped on-demand llama.cpp to make room for Whisper; it starts again when next needed." ;;
+            *) log "WARNING: GPU: could not stop llama.cpp; Whisper may not fit in GPU memory." ;;
+        esac
+        return 0
+    fi
+    log "WARNING: GPU: llama.cpp keeps a model loaded and cannot unload it (no router mode); Whisper may not fit in GPU memory."
 }
 
 

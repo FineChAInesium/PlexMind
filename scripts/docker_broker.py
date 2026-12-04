@@ -66,6 +66,65 @@ class UnixConnection(http.client.HTTPConnection):
         self.sock.connect(SOCKET)
 
 
+def docker_call(method, path, body=None):
+    """(status, parsed JSON or None) for one Docker API request."""
+    conn = UnixConnection("localhost", timeout=10)
+    try:
+        headers = {"Content-Type": "application/json"} if body is not None else {}
+        conn.request(method, path, body=json.dumps(body) if body is not None else None, headers=headers)
+        response = conn.getresponse()
+        raw = response.read()
+        try:
+            return response.status, json.loads(raw) if raw else None
+        except ValueError:
+            return response.status, None
+    finally:
+        conn.close()
+
+
+# Networks every container has, which name lookups do not work on.
+_SHARED_NETWORKS = {"bridge", "host", "none"}
+
+
+def _networks(info):
+    return set(((info or {}).get("NetworkSettings") or {}).get("Networks") or {})
+
+
+def own_networks(call):
+    """The user-defined networks PlexMind's own container is on: where
+    http://whisper-asr-webservice:9000 style addresses resolve."""
+    for ref in (socket.gethostname(), os.getenv("PLEXMIND_CONTAINER_NAME", "plexmind")):
+        status, info = call("GET", f"/containers/{ref}/json")
+        if status == 200:
+            return _networks(info) - _SHARED_NETWORKS
+    return set()
+
+
+def join_networks(name, call=docker_call):
+    """Put sidecar NAME back on PlexMind's networks before starting it.
+
+    An Unraid template update recreates a container with only the template's
+    network, which silently cut PlexMind off from Whisper for days. Returns
+    the networks joined. Never raises: a failure here must not block the start."""
+    try:
+        status, info = call("GET", f"/containers/{name}/json")
+        if status != 200:
+            return []
+        mode = ((info or {}).get("HostConfig") or {}).get("NetworkMode") or ""
+        if mode == "host" or mode.startswith("container:"):
+            return []
+        joined = []
+        for network in sorted(own_networks(call) - _networks(info)):
+            status, _ = call("POST", f"/networks/{network}/connect", {"Container": name})
+            if status == 200:
+                joined.append(network)
+                print(f"[broker] connected {name} to network {network}", flush=True)
+        return joined
+    except (OSError, ValueError) as exc:
+        print(f"[broker] could not check networks of {name}: {exc}", flush=True)
+        return []
+
+
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
         return
@@ -93,6 +152,8 @@ class Handler(BaseHTTPRequestHandler):
                 target, b'{"detail":"method not allowed"}')
             return self.reply(target, body)
         docker_path = target
+        if method == "POST" and docker_path.endswith("/start"):
+            join_networks(docker_path.split("/")[2], docker_call)
         conn = UnixConnection("localhost", timeout=docker_timeout(docker_path))
         try:
             conn.request(method, docker_path)

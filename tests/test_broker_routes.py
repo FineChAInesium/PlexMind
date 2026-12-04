@@ -61,3 +61,54 @@ def test_unknown_containers_and_paths_are_rejected():
     assert broker.route("GET", "/containers/sonarr/gpu") == ("error", 404)
     assert broker.route("POST", "/containers/llama-cpp/exec") == ("error", 405)
     assert broker.route("GET", "/images/json") == ("error", 404)
+
+class _FakeDocker:
+    """Docker API stand-in: container networks, and the connects made."""
+
+    def __init__(self, containers):
+        self.containers, self.connected = containers, []
+
+    def __call__(self, method, path, body=None):
+        parts = path.strip("/").split("/")
+        if method == "GET" and parts[0] == "containers":
+            info = self.containers.get(parts[1])
+            return (200, info) if info else (404, None)
+        if method == "POST" and parts[0] == "networks" and parts[2] == "connect":
+            self.connected.append((parts[1], body["Container"]))
+            return 200, None
+        return 404, None
+
+
+def _container(*networks, mode="bridge"):
+    return {"HostConfig": {"NetworkMode": mode}, "NetworkSettings": {"Networks": {n: {} for n in networks}}}
+
+
+def test_a_sidecar_recreated_off_plexminds_network_is_put_back():
+    fake = _FakeDocker({"plexmind": _container("bridge", "plexmind-net"),
+                        "whisper-asr-webservice": _container("bridge")})
+    with patch.object(broker.socket, "gethostname", return_value="no-such-id"):
+        assert broker.join_networks("whisper-asr-webservice", fake) == ["plexmind-net"]
+    assert fake.connected == [("plexmind-net", "whisper-asr-webservice")]
+
+
+def test_join_networks_leaves_connected_host_and_unknown_containers_alone():
+    fake = _FakeDocker({"plexmind": _container("bridge", "plexmind-net"),
+                        "llama-cpp": _container("bridge", "plexmind-net"),
+                        "hostnet": _container("host", mode="host")})
+    with patch.object(broker.socket, "gethostname", return_value="plexmind"):
+        assert broker.join_networks("llama-cpp", fake) == []
+        assert broker.join_networks("hostnet", fake) == []
+        assert broker.join_networks("missing", fake) == []
+    assert fake.connected == []
+
+
+def test_join_networks_never_raises():
+    def broken(*_args, **_kwargs):
+        raise OSError("socket gone")
+    assert broker.join_networks("whisper-asr-webservice", broken) == []
+
+
+def test_transcription_frees_llama_gpu_memory_before_starting_whisper():
+    script = (Path(__file__).resolve().parents[1] / "scripts" / "transcribe.sh").read_text(encoding="utf-8")
+    release = script.index("release_llama_gpu\n")
+    assert release < script.index('start_docker_container "Whisper"')
