@@ -32,9 +32,9 @@ LLAMA_CPP_MODEL = (
 # path; LLM_MODEL is the model the dashboard starts with.
 LLM_API_KEY = os.getenv("LLM_API_KEY", "").strip()
 CLOUD = bool(LLM_API_KEY)
-LLM_API_URL = os.getenv("LLM_API_URL", "https://api.openai.com/v1").strip().rstrip("/")
+LLM_API_URL = os.getenv("LLM_API_URL", "https://openrouter.ai/api/v1").strip().rstrip("/")
 if CLOUD:
-    LLAMA_CPP_MODEL = os.getenv("LLM_MODEL", "").strip() or "gpt-4o-mini"
+    LLAMA_CPP_MODEL = os.getenv("LLM_MODEL", "").strip() or "deepseek/deepseek-v4.1-flash-1017"
 REQUEST_TIMEOUT = 180  # seconds
 _log = logging.getLogger("plexmind.llm")
 
