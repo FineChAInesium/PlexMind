@@ -64,3 +64,42 @@ def test_other_http_errors_are_raised_without_retrying(status, body):
         with pytest.raises(httpx.HTTPStatusError):
             asyncio.run(llm_client.generate_json("pick"))
     assert len(payloads) == 1
+
+
+@contextmanager
+def cloud(*responses):
+    """Like llama(), but with LLM_API_KEY set; records (url, headers, payload)."""
+    seen, queue = [], list(responses)
+
+    def handler(request):
+        seen.append((str(request.url), request.headers, json.loads(request.content) if request.content else None))
+        status, body = queue.pop(0)
+        return httpx.Response(status, json=body)
+
+    real_async = httpx.AsyncClient
+    with patch.object(llm_client, "CLOUD", True), \
+            patch.object(llm_client, "LLM_API_KEY", "sk-test"), \
+            patch.object(llm_client, "LLM_API_URL", "https://api.example.com/v1"), \
+            patch.object(llm_client.httpx, "AsyncClient",
+                         lambda **kw: real_async(transport=httpx.MockTransport(handler), **kw)):
+        yield seen
+
+
+def test_cloud_sends_key_and_no_llama_only_fields():
+    with cloud((200, REPLY)) as seen:
+        assert asyncio.run(llm_client.generate_json("pick")) == [{"title": "Heat", "year": 1995}]
+    url, headers, payload = seen[0]
+    assert url == "https://api.example.com/v1/chat/completions"
+    assert headers["authorization"] == "Bearer sk-test"
+    assert "chat_template_kwargs" not in payload
+    assert payload["max_tokens"] == llm_client.MAX_TOKENS
+    assert not payload["messages"][-1]["content"].startswith("/no_think")
+
+
+def test_cloud_health_fails_only_when_the_key_is_rejected():
+    with cloud((200, {"data": []})):
+        assert asyncio.run(llm_client.health_check()) is True
+    with cloud((404, {})):
+        assert asyncio.run(llm_client.health_check()) is True
+    with cloud((401, {})):
+        assert asyncio.run(llm_client.health_check()) is False
