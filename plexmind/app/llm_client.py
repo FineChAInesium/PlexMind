@@ -2,6 +2,7 @@
 llama.cpp client targeting the local OpenAI-compatible server.
 Handles JSON parsing, fence stripping, variable-assignment prefix removal, and retries.
 """
+import contextlib
 import json
 import logging
 import os
@@ -25,8 +26,31 @@ LLAMA_CPP_MODEL = (
     or os.getenv("LLAMA_CPP_MODEL_ALIAS")
     or "gemma-4-12b-it-Q5_K_M"
 )
+# Cloud AI: set LLM_API_KEY to use any OpenAI-compatible hosted API (OpenAI,
+# Anthropic's compatibility endpoint, OpenRouter, Groq, ...) instead of the
+# local llama.cpp server. LLM_API_URL is the base URL including the version
+# path; LLM_MODEL is the model the dashboard starts with.
+LLM_API_KEY = os.getenv("LLM_API_KEY", "").strip()
+CLOUD = bool(LLM_API_KEY)
+LLM_API_URL = os.getenv("LLM_API_URL", "https://api.openai.com/v1").strip().rstrip("/")
+if CLOUD:
+    LLAMA_CPP_MODEL = os.getenv("LLM_MODEL", "").strip() or "gpt-4o-mini"
 REQUEST_TIMEOUT = 180  # seconds
 _log = logging.getLogger("plexmind.llm")
+
+
+def _api_base() -> str:
+    """Base URL that serves /models and /chat/completions."""
+    return LLM_API_URL if CLOUD else f"{LLAMA_CPP_URL.rstrip('/')}/v1"
+
+
+def _headers() -> dict:
+    return {"Authorization": f"Bearer {LLM_API_KEY}"} if CLOUD else {}
+
+
+def _in_use():
+    """Hold the backend up for a request: llama.cpp may be on demand; a cloud API is always up."""
+    return contextlib.nullcontext() if CLOUD else llama_lifecycle.in_use()
 
 
 def _data_file(name: str) -> Path:
@@ -71,7 +95,7 @@ async def list_models() -> dict:
     models, live = None, False
     try:
         async with httpx.AsyncClient(timeout=5) as client:
-            resp = await client.get(f"{LLAMA_CPP_URL.rstrip('/')}/v1/models")
+            resp = await client.get(f"{_api_base()}/models", headers=_headers())
             resp.raise_for_status()
         models = [{"id": m["id"], "loaded": (m.get("status") or {}).get("value") in (None, "loaded")}
                   for m in resp.json().get("data", []) if m.get("id")]
@@ -259,7 +283,7 @@ async def generate(prompt: str, system: str | None = None, *,
     messages = []
     if system:
         messages.append({"role": "system", "content": system})
-    messages.append({"role": "user", "content": "/no_think\n" + prompt})
+    messages.append({"role": "user", "content": prompt if CLOUD else "/no_think\n" + prompt})
 
     payload: dict = {
         "model": current_model(),
@@ -267,15 +291,19 @@ async def generate(prompt: str, system: str | None = None, *,
         "stream": False,
         "temperature": temperature,
         "top_p": 0.9,
-        "max_tokens": MAX_TOKENS,
-        # Some models think by default; models that do not ignore this setting.
-        "chat_template_kwargs": {"enable_thinking": False},
     }
+    if CLOUD:
+        # OpenAI's newer models reject max_tokens; other providers still expect it.
+        payload["max_completion_tokens" if "api.openai.com" in LLM_API_URL else "max_tokens"] = MAX_TOKENS
+    else:
+        payload["max_tokens"] = MAX_TOKENS
+        # Some models think by default; models that do not ignore this setting.
+        payload["chat_template_kwargs"] = {"enable_thinking": False}
     if seed is not None:
         payload["seed"] = seed
 
-    async with llama_lifecycle.in_use(), httpx.AsyncClient(timeout=REQUEST_TIMEOUT) as client:
-        resp = await client.post(f"{LLAMA_CPP_URL.rstrip('/')}/v1/chat/completions", json=payload)
+    async with _in_use(), httpx.AsyncClient(timeout=REQUEST_TIMEOUT) as client:
+        resp = await client.post(f"{_api_base()}/chat/completions", json=payload, headers=_headers())
         resp.raise_for_status()
         data = resp.json()
         return data.get("choices", [{}])[0].get("message", {}).get("content", "")
@@ -324,10 +352,16 @@ async def generate_json(prompt: str, system: str | None = None) -> list | dict:
 
 
 async def health_check() -> bool:
-    """Return True if llama.cpp is reachable and exposes a model endpoint."""
+    """Return True if the LLM backend is reachable and exposes a model endpoint.
+
+    For a cloud API that means the key was not rejected; not every provider
+    implements /models, so a 404 still counts as reachable.
+    """
     try:
         async with httpx.AsyncClient(timeout=5) as client:
-            resp = await client.get(f"{LLAMA_CPP_URL.rstrip('/')}/v1/models")
+            resp = await client.get(f"{_api_base()}/models", headers=_headers())
+            if CLOUD:
+                return resp.status_code < 500 and resp.status_code not in (401, 403)
             resp.raise_for_status()
             models = [m.get("id", "") for m in resp.json().get("data", [])]
             return not models or current_model() in models
