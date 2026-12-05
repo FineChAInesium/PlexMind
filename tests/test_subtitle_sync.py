@@ -1,0 +1,286 @@
+import importlib.util
+import json
+import os
+import tempfile
+from pathlib import Path
+from unittest.mock import patch
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+spec = importlib.util.spec_from_file_location("subtitle_sync", ROOT / "scripts" / "subtitle_sync.py")
+sync = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(sync)
+
+LINES = [
+    "I need you to look at the patient in room four right now",
+    "Why does everyone keep asking me about the coffee machine",
+    "Turk and I have been best friends since college you know",
+    "Doctor Cox wants the chart before the morning rounds start",
+    "The janitor took my shoe again and hid it somewhere strange",
+    "Elliot keeps saying she is fine but she is clearly not fine",
+    "We should order pizza for the whole floor tonight after work",
+    "Carla told me the surgery went well and the family is happy",
+]
+
+
+def episode(duration=1300, every=6.0):
+    """A subtitle with a distinct line every few seconds, unevenly spaced like real dialogue."""
+    cues, t, n = [], 2.0, 0
+    while t < duration - 10:
+        text = f"{LINES[n % len(LINES)]} number {n} {chr(97 + n % 26)}word{n}"
+        cues.append({"start": t, "end": t + 2.5, "text": text})
+        t, n = t + every + (n * 7919 % 13) * 0.37 - 2.0, n + 1
+    return cues
+
+
+def heard(cues, start, length=sync.WINDOW_SECONDS, offset=lambda t: 0.0):
+    """What Whisper would hear in a window when the subtitle is OFFSET from the audio."""
+    segments = []
+    for c in cues:
+        spoken = c["start"] - offset(c["start"])
+        if start <= spoken < start + length:
+            segments.append({"start": spoken - start, "text": c["text"]})
+    return segments
+
+
+def windows_for(cues, offset=lambda t: 0.0, duration=1300):
+    starts = [duration * p for p in sync.WINDOW_POSITIONS]
+    return sync.speech_windows(cues, [(s, heard(cues, s, offset=offset)) for s in starts])
+
+
+def test_in_sync_subtitle_is_ok():
+    assert sync.verdict(windows_for(episode()))["verdict"] == "ok"
+
+
+def test_constant_offset_is_a_shift_and_the_fix_undoes_it():
+    cues = episode()
+    result = sync.verdict(windows_for(cues, offset=lambda t: 31.0))
+    assert result["verdict"] == "shifted" and abs(result["a"] - 31.0) < 0.5
+    fixed = sync.transform(cues, result["a"], result["b"])
+    assert sync.verdict(windows_for(fixed, offset=lambda t: 31.0 - 31.0))["verdict"] in ("ok", "shifted")
+
+
+def test_frame_rate_drift_is_a_stretch():
+    rate = 25 / 23.976 - 1   # a 25 fps subtitle on a 23.976 fps video
+    result = sync.verdict(windows_for(episode(), offset=lambda t: 1.5 + rate * t))
+    assert result["verdict"] == "stretched"
+    assert abs(result["b"] - rate) < 0.003
+
+
+def test_offsets_that_jump_mean_another_cut():
+    # Scrubs: 32 s early at the start, 9 s late near the end, 2 s in the middle.
+    jumps = lambda t: -32.0 if t < 400 else (2.0 if t < 900 else 9.0)
+    assert sync.verdict(windows_for(episode(), offset=jumps))["verdict"] == "different_cut"
+
+
+def test_subtitle_text_that_matches_nothing_said_is_another_cut():
+    cues = episode()
+    other = [{"start": s["start"], "text": f"completely unrelated dialogue line here {i} blah{i} words{i}"}
+             for i, s in enumerate(heard(cues, 156)) for s in [s]]
+    windows = sync.speech_windows(cues, [(156, other), (650, other), (1105, other)])
+    assert sync.verdict(windows)["verdict"] == "different_cut"
+
+
+def test_too_little_speech_is_inconclusive():
+    windows = [{"t": 100, "speech": 2, "diffs": [0.1, 0.2]}, {"t": 600, "speech": 1, "diffs": [0.1]},
+               {"t": 1000, "speech": 0, "diffs": []}]
+    assert sync.verdict(windows)["verdict"] == "inconclusive"
+
+
+def test_a_spanish_subtitle_is_checked_against_a_verified_english_one():
+    english = episode()
+    spanish = [{**c, "start": c["start"] + 4.0, "end": c["end"] + 4.0, "text": "hola"} for c in english]
+    result = sync.verdict(sync.timeline_windows(spanish, english, 1300))
+    assert result["verdict"] == "shifted" and abs(result["a"] - 4.0) < 0.3
+    assert sync.verdict(sync.timeline_windows(english, english, 1300))["verdict"] == "ok"
+
+
+def test_srt_round_trip_and_chinese_tokens():
+    cues = sync.parse_srt("1\n00:00:01,500 --> 00:00:03,000\n<i>Hello</i> there\nfriend\n\n2\n00:01:00,000 --> 00:01:02,250\n你好嗎我很好謝謝\n")
+    assert cues[0]["start"] == 1.5 and cues[1]["end"] == 62.25 and cues[0]["text"] == "<i>Hello</i> there\nfriend"
+    assert len(sync.tokens("你好嗎我很好謝謝")) >= 3
+    assert sync._stamp(3725.5) == "01:02:05,500"
+
+
+def test_subtitle_names_are_read_and_others_skipped():
+    with tempfile.TemporaryDirectory() as tmp:
+        d = Path(tmp)
+        video = d / "Show - S01E01.mkv"
+        video.write_bytes(b"")
+        for name in ("Show - S01E01.en.srt", "Show - S01E01.en.hi.srt", "Show - S01E01.es-MX.srt",
+                     "Show - S01E01.ai.srt", "Show - S01E01.en.forced.srt", "Show - S01E01.Part2.en.srt",
+                     "Show - S01E01.srt"):
+            (d / name).write_text("x")
+        found = {p.name: (lang, flags) for p, lang, flags in sync.subtitle_files(video)}
+        assert found["Show - S01E01.en.srt"] == ("en", set())
+        assert found["Show - S01E01.en.hi.srt"] == ("en", {"hi"})
+        assert found["Show - S01E01.es-MX.srt"][0] == "es"
+        assert "Show - S01E01.ai.srt" not in found and "Show - S01E01.en.forced.srt" not in found
+        assert "Show - S01E01.Part2.en.srt" not in found  # "part2" is not a language
+        assert "Show - S01E01.srt" not in found           # no language: nothing to check it against
+
+
+def test_cheap_flags_find_scrubs_like_files():
+    cues = [{"start": 1, "end": 3, "text": "a"}, {"start": 1200, "end": 1230, "text": "b"}]
+    info = {"duration": 1216, "audio": [{"index": 1, "lang": "de", "default": True}, {"index": 2, "lang": "en", "default": False}]}
+    flags = sync.cheap_flags(cues, info)
+    assert "runs past the end of the video" in flags
+    assert "default audio is de, not English" in flags
+    assert sync.cheap_flags(cues[:1] + [{"start": 1100, "end": 1110, "text": "c"}],
+                            {"duration": 1216, "audio": [{"index": 1, "lang": "en", "default": True}]}) == []
+
+
+@pytest.fixture
+def library(tmp_path):
+    media, data = tmp_path / "tv", tmp_path / "data"
+    media.mkdir(); data.mkdir()
+    with patch.object(sync, "DATA_DIR", data), patch.object(sync, "STATE_FILE", data / "subtitle_sync.json"), \
+            patch.object(sync, "SETTINGS_FILE", data / "subtitle_sync_settings.json"), \
+            patch.object(sync, "QUARANTINE", data / "quarantine"), \
+            patch.dict(os.environ, {"MOVIE_DIR": str(tmp_path / "movies"), "TV_DIR": str(media),
+                                    "TARGET_LANGUAGES": "zh,es-MX", "SUBTITLE_SYNC": "fix"}), \
+            patch.object(sync, "refresh_plex", lambda changed: None):
+        (tmp_path / "movies").mkdir()
+        yield media, data
+
+
+def write(path, cues):
+    sync.write_srt(path, cues) if path.exists() else (path.write_text("x"), sync.write_srt(path, cues))
+
+
+def fake_audio(cues, offset):
+    info = {"duration": 1300.0, "audio": [{"index": 1, "lang": "de", "default": True}, {"index": 2, "lang": "en", "default": False}]}
+
+    def transcribe(video, track, start, lang):
+        assert track == 2 and lang == "en"   # the English track, not the German default
+        return heard(cues, start, offset=offset)
+    return info, transcribe
+
+
+def test_scan_retimes_a_shifted_subtitle_and_plexminds_translation(library):
+    media, data = library
+    cues = episode()
+    video = media / "Show - S01E01.mkv"; video.write_bytes(b"v")
+    write(media / "Show - S01E01.en.srt", cues)
+    zh = [{**c, "text": "中文字幕 PlexMind"} for c in cues]
+    write(media / "Show - S01E01.zh.srt", zh)
+    info, transcribe = fake_audio(cues, lambda t: 12.0)
+    with patch.object(sync, "probe", lambda v: info), patch.object(sync, "transcribe_window", transcribe):
+        assert sync.scan(str(data / "list"), None) == 0
+    en_after = {c["text"]: c["start"] for c in sync.parse_srt((media / "Show - S01E01.en.srt").read_text())}
+    zh_after = sync.parse_srt((media / "Show - S01E01.zh.srt").read_text())
+    assert abs(en_after[cues[10]["text"]] - (cues[10]["start"] - 12.0)) < 0.5
+    assert len(zh_after) == len(en_after)
+    assert abs(zh_after[-1]["start"] - (cues[-1]["start"] - 12.0)) < 0.5
+    assert len(list((data / "quarantine" / "sync-backups").rglob("*.srt"))) == 2   # originals kept
+    state = json.loads((data / "subtitle_sync.json").read_text())
+    assert state["subtitles"][str(media / "Show - S01E01.en.srt")]["action"] == "retimed"
+    assert (data / "list").read_text() == ""
+
+
+def test_scan_replaces_another_cut_and_sends_it_for_transcription(library):
+    media, data = library
+    cues = episode()
+    video = media / "Show - S01E02.mkv"; video.write_bytes(b"v")
+    write(media / "Show - S01E02.en.srt", cues)
+    write(media / "Show - S01E02.zh.srt", [{**c, "text": "譯文 PlexMind"} for c in cues])
+    write(media / "Show - S01E02.fr.srt", [{**c, "text": "bonjour"} for c in cues])
+    jumps = lambda t: -32.0 if t < 400 else (2.0 if t < 900 else 9.0)
+    info, transcribe = fake_audio(cues, jumps)
+    with patch.object(sync, "probe", lambda v: info), patch.object(sync, "transcribe_window", transcribe):
+        sync.scan(str(data / "list"), None)
+    assert not (media / "Show - S01E02.en.srt").exists()
+    assert not (media / "Show - S01E02.zh.srt").exists()          # translation redoes it
+    assert (media / "Show - S01E02.fr.srt").exists()              # PlexMind cannot make French: kept
+    assert (data / "list").read_text().strip() == str(video)
+    assert len(list((data / "quarantine" / "sync-replaced").rglob("*.srt"))) == 2
+
+
+def test_report_mode_changes_no_files(library):
+    media, data = library
+    (data / "subtitle_sync_settings.json").write_text('{"mode": "report"}')
+    cues = episode()
+    (media / "Show - S01E03.mkv").write_bytes(b"v")
+    write(media / "Show - S01E03.en.srt", cues)
+    before = (media / "Show - S01E03.en.srt").read_text()
+    info, transcribe = fake_audio(cues, lambda t: 20.0)
+    with patch.object(sync, "probe", lambda v: info), patch.object(sync, "transcribe_window", transcribe):
+        sync.scan(None, None)
+    assert (media / "Show - S01E03.en.srt").read_text() == before
+    summary = sync.summary()
+    assert summary["mode"] == "report" and summary["counts"]["shifted"] == 1
+    assert summary["problems"][0]["action"] == "reported"
+
+
+def test_checked_files_are_not_checked_again_until_they_change(library):
+    media, data = library
+    cues = episode()
+    (media / "Show - S01E04.mkv").write_bytes(b"v")
+    write(media / "Show - S01E04.en.srt", cues)
+    calls = []
+    info, transcribe = fake_audio(cues, lambda t: 0.0)
+    def counting(*args):
+        calls.append(args)
+        return transcribe(*args)
+    with patch.object(sync, "probe", lambda v: info), patch.object(sync, "transcribe_window", counting):
+        sync.scan(None, None)
+        first = len(calls)
+        sync.scan(None, None)
+    assert first == 3 and len(calls) == 3
+
+
+def test_plexminds_own_subtitles_are_not_checked(library):
+    media, data = library
+    (media / "Show - S01E05.mkv").write_bytes(b"v")
+    write(media / "Show - S01E05.en.srt", [{"start": 1, "end": 2, "text": "Brought to you by PlexMind"}] + episode())
+    with patch.object(sync, "probe", side_effect=AssertionError("no probe needed")), \
+            patch.object(sync, "transcribe_window", side_effect=AssertionError("no GPU needed")):
+        sync.scan(None, None)
+    assert sync.summary()["counts"] == {"plexmind": 1}
+
+
+def test_transcription_runs_the_check_and_retranscribes_ignoring_stale_plex_listings():
+    script = (ROOT / "scripts" / "transcribe.sh").read_text(encoding="utf-8")
+    assert "run_subtitle_sync" in script.split("# --- SUBTITLE SYNC CHECK ---")[1]
+    assert script.rstrip().count("run_subtitle_sync") >= 3
+    assert '[ "$SUB_SOURCE" = "Plex" ]' in script
+
+def test_dashboard_reads_results_and_saves_the_setting(tmp_path):
+    from fastapi.testclient import TestClient
+    from app import main
+    (tmp_path / "subtitle_sync.json").write_text(json.dumps({"subtitles": {
+        "/media/tv/A.en.srt": {"verdict": "different_cut", "why": "another edit", "action": "replaced", "checked": 2, "lang": "en"},
+        "/media/tv/B.en.srt": {"verdict": "ok", "checked": 1}}, "last_run": {"at": 1, "checked": 2, "left": 0}}))
+    with patch.dict(os.environ, {"DATA_DIR": str(tmp_path)}), patch.object(main, "_API_KEY", "k"):
+        client = TestClient(main.app)
+        data = client.get("/api/subtitle-sync", headers={"X-API-Key": "k"}).json()
+        assert data["counts"] == {"different_cut": 1, "ok": 1} and data["mode"] in ("fix", "report", "off")
+        assert data["problems"][0]["action"] == "replaced"
+        saved = client.post("/api/subtitle-sync/settings", json={"mode": "report"}, headers={"X-API-Key": "k"})
+        assert saved.json()["mode"] == "report"
+        assert json.loads((tmp_path / "subtitle_sync_settings.json").read_text()) == {"mode": "report"}
+        assert client.post("/api/subtitle-sync/settings", json={"mode": "delete"}, headers={"X-API-Key": "k"}).status_code == 422
+
+def test_a_window_slightly_over_a_second_is_still_in_sync():
+    # The Gentlemen S01E06 on the real server: 1.0, -0.17, -0.05 s.
+    windows = [{"t": 150, "speech": 10, "diffs": [1.02] * 5}, {"t": 650, "speech": 10, "diffs": [-0.17] * 5},
+               {"t": 1100, "speech": 10, "diffs": [-0.05] * 5}]
+    assert sync.verdict(windows)["verdict"] == "ok"
+
+
+def test_inconclusive_windows_get_two_more_listens():
+    cues = episode()
+    calls = []
+    info = {"duration": 1300.0, "audio": [{"index": 1, "lang": "en", "default": True}]}
+
+    def transcribe(video, track, start, lang):
+        calls.append(start)
+        good = heard(cues, start, offset=lambda t: 20.0)
+        if len(calls) <= 2:   # the first two windows: speech that matches no line (music, crosstalk)
+            return [{"start": s["start"], "text": f"unrelated words heard here {n} zz{n} qq{n}"} for n, s in enumerate(good)]
+        return good
+    with patch.object(sync, "transcribe_window", transcribe):
+        result = sync.check_one(Path("v.mkv"), Path("v.en.srt"), "en", cues, info, {})
+    assert len(calls) == 5
+    assert result["verdict"] == "shifted" and abs(result["a"] - 20.0) < 0.5

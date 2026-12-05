@@ -3,7 +3,7 @@
 
 umask 077
 # common_lib.sh — Shared Infrastructure for Transcription/Translation Pipeline
-# Version: 1.0.1 — PlexMind release line
+# Version: 1.0.2 — PlexMind release line
 #
 # Source this file from any pipeline script:
 #   source /app/lib.sh || { echo "FATAL: Cannot load lib.sh"; exit 1; }
@@ -436,7 +436,17 @@ release_llama_gpu() {
             unloaded=1
         fi
     done <<< "$loaded"
-    [ "$unloaded" = 1 ] && { sleep 3; return 0; }
+    if [ "$unloaded" = 1 ]; then
+        # The model's memory is only free once llama.cpp reports it unloaded.
+        local _try
+        for _try in $(seq 1 30); do
+            curl -s --connect-timeout 5 --max-time 10 "${base}/v1/models" 2>/dev/null \
+                | jq -e '[.data[]? | select((.status.value // "loaded") == "loaded")] | length == 0' >/dev/null 2>&1 && break
+            sleep 2
+        done
+        sleep 2
+        return 0
+    fi
     if [ "${LLAMA_ON_DEMAND:-0}" = "1" ] && [ -n "${DOCKER_BROKER_URL:-}" ] && [ -n "${PLEXMIND_BROKER_TOKEN:-}" ]; then
         response=$(curl -sS --connect-timeout 10 --max-time 60 -w '\n%{http_code}' -H "X-Broker-Token: ${PLEXMIND_BROKER_TOKEN}" \
             -X POST "${DOCKER_BROKER_URL%/}/containers/${LLAMA_CPP_CONTAINER_NAME:-llama-cpp}/stop?t=20" 2>/dev/null || true)

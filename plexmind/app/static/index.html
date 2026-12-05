@@ -433,6 +433,26 @@
           </div>
         </div>
         <div class="rounded-2xl bg-slate-800/40 border border-slate-700/60 mt-4 overflow-hidden">
+          <div class="px-5 py-4 border-b border-slate-700/60 flex flex-col md:flex-row md:items-center md:justify-between gap-3">
+            <div>
+              <h3 class="font-semibold flex items-center gap-2"><i data-lucide="audio-lines" class="w-4 h-4 text-violet-400"></i>Subtitle sync</h3>
+              <p class="text-sm text-slate-400 mt-1">Downloaded subtitles can be timed for another release of a video. During transcription, PlexMind listens to three short parts of each episode and compares them with the subtitle: a shift or frame-rate drift is corrected, and a subtitle for another cut is replaced with a Whisper transcript. Translations follow. Originals go to quarantine.</p>
+            </div>
+            <label class="text-xs text-slate-400 flex items-center gap-2 shrink-0">When out of sync
+              <select id="sync-mode" class="bg-slate-900 border border-slate-700 rounded-lg px-2 py-1.5 text-xs focus:outline-none focus:ring-1 focus:ring-violet-500/50">
+                <option value="fix">Fix automatically</option>
+                <option value="report">Only report</option>
+                <option value="off">Don't check</option>
+              </select>
+            </label>
+          </div>
+          <div class="p-5">
+            <div id="sync-summary" class="text-sm text-slate-400">Loading…</div>
+            <div id="sync-problems" class="mt-4 overflow-x-auto"></div>
+            <details id="sync-audio" class="mt-4 hidden"><summary class="text-xs text-slate-400 cursor-pointer">Videos whose default audio is not English</summary><ul class="mt-2 text-xs text-slate-400 space-y-1"></ul></details>
+          </div>
+        </div>
+        <div class="rounded-2xl bg-slate-800/40 border border-slate-700/60 mt-4 overflow-hidden">
           <div class="px-5 py-3 border-b border-slate-700/60 flex items-center justify-between gap-3">
             <div class="text-sm font-medium flex items-center gap-2"><i data-lucide="file-text" class="w-4 h-4 text-violet-400"></i>Latest report <span id="maint-report-name" class="text-xs text-slate-500 font-normal"></span></div>
             <button id="refresh-maint-report" class="text-xs px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 flex items-center gap-1.5"><i data-lucide="refresh-cw" class="w-3.5 h-3.5"></i>Refresh</button>
@@ -2186,6 +2206,54 @@ async function refreshScriptLog(job, logEl) {
   }
   document.getElementById('refresh-maint-report').onclick = withLoading(document.getElementById('refresh-maint-report'), loadMaintenanceReport);
   loadMaintenanceReport();
+
+  // Subtitle sync
+  const SYNC_LABELS = { ok: 'in sync', shifted: 'shifted', stretched: 'drifting', different_cut: 'another cut', inconclusive: 'not enough speech', plexmind: 'made by PlexMind' };
+  function renderSubtitleSync(data) {
+    document.getElementById('sync-mode').value = data.mode || 'fix';
+    const c = data.counts || {};
+    const last = data.last_run;
+    const total = Object.values(c).reduce((a, b) => a + b, 0);
+    const chips = Object.entries(SYNC_LABELS).filter(([k]) => c[k]).map(([k, label]) =>
+      `<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-900 border border-slate-700 text-xs"><b class="text-slate-200">${c[k]}</b> ${label}</span>`).join(' ');
+    document.getElementById('sync-summary').innerHTML = total
+      ? `${chips}<div class="text-xs text-slate-500 mt-2">${last ? `Last run ${escapeHtml(new Date(last.at * 1000).toLocaleString())}: ${last.checked} checked, ${last.left} left for the next runs${last.replaced ? `, ${last.replaced} sent for a new transcript` : ''}.` : ''}</div>`
+      : 'No subtitles checked yet. The check runs at the end of each transcription run.';
+    const rows = (data.problems || []).slice(0, 50).map(p => `<tr class="border-t border-slate-800 align-top">
+        <td class="py-1.5 pr-3 text-slate-300 break-all">${escapeHtml((p.file || '').split('/').pop())}</td>
+        <td class="py-1.5 pr-3 whitespace-nowrap">${escapeHtml(SYNC_LABELS[p.verdict] || p.verdict)}</td>
+        <td class="py-1.5 pr-3 text-slate-400">${escapeHtml(p.why || '')}</td>
+        <td class="py-1.5 text-slate-400 whitespace-nowrap">${escapeHtml(p.action || '')}</td></tr>`).join('');
+    document.getElementById('sync-problems').innerHTML = rows
+      ? `<table class="w-full text-xs"><thead><tr class="text-slate-500 text-left"><th class="py-1 pr-3 font-medium">Subtitle</th><th class="py-1 pr-3 font-medium">Found</th><th class="py-1 pr-3 font-medium">Why</th><th class="py-1 font-medium">Done</th></tr></thead><tbody>${rows}</tbody></table>`
+      : '';
+    const audio = data.audio_defaults || [];
+    const box = document.getElementById('sync-audio');
+    box.classList.toggle('hidden', !audio.length);
+    box.querySelector('ul').innerHTML = audio.map(([file, note]) => `<li>${escapeHtml(file.split('/').pop())}: ${escapeHtml(note)}</li>`).join('');
+    box.querySelector('summary').textContent = `Videos whose default audio is not English (${audio.length}): pick English once in Plex, or set it as your preferred audio language`;
+  }
+  async function loadSubtitleSync() {
+    if (DEMO) { renderSubtitleSync({ mode: 'fix', counts: { ok: 412, shifted: 6, different_cut: 3 }, problems: [] }); return; }
+    try {
+      const res = await apiFetch(`${API_BASE}/api/subtitle-sync`, { signal: AbortSignal.timeout(10000) });
+      if (res.ok) renderSubtitleSync(await res.json());
+      else document.getElementById('sync-summary').textContent = `Could not load: HTTP ${res.status}`;
+    } catch (error) {
+      document.getElementById('sync-summary').textContent = `Could not load: ${error.message}`;
+    }
+  }
+  document.getElementById('sync-mode').addEventListener('change', async (e) => {
+    try {
+      const res = await apiFetch(`${API_BASE}/api/subtitle-sync/settings`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ mode: e.target.value }), signal: AbortSignal.timeout(10000) });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      renderSubtitleSync(await res.json());
+      toast('Saved; it applies from the next transcription run');
+    } catch (error) { toast(`Could not save: ${error.message}`, 'error'); loadSubtitleSync(); }
+  });
+  loadSubtitleSync();
 
   // Maintenance
   document.querySelectorAll('[data-action]').forEach(b => {

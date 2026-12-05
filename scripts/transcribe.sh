@@ -1,7 +1,7 @@
 #!/bin/bash
 # ==============================================================================
 # transcribe.sh — Library Transcription Backfill
-# Version: 1.0.1 — PlexMind release line
+# Version: 1.0.2 — PlexMind release line
 #
 # Scans Movies and TV directories, transcribes via Whisper ASR API.
 # Features: language profiling, bilingual VIP handling, hallucination
@@ -140,7 +140,34 @@ calculate_pending_jobs() {
         log "ETA: ${S} (Avg ${AVG}s/video)"
     fi
 
-    [ "$TEMP_PENDING" -eq 0 ] && { log "Library fully transcribed!"; exit 0; }
+    [ "$TEMP_PENDING" -eq 0 ] && { log "Library fully transcribed!"; run_subtitle_sync; exit 0; }
+}
+
+# --- SUBTITLE SYNC CHECK ---
+# Downloaded subtitles can be timed for another release of the video. While
+# Whisper is up anyway, check some against the audio (subtitle_sync.py): fix a
+# plain shift or frame-rate drift, and transcribe again any video whose
+# subtitle was for another cut.
+run_subtitle_sync() {
+    local list="/tmp/plexmind-retranscribe-$$" deadline="" video count
+    if [ "${MAX_RUNTIME_MINUTES:-0}" -gt 0 ] 2>/dev/null; then
+        deadline=$((SCRIPT_STARTED_AT + MAX_RUNTIME_MINUTES * 60))
+    fi
+    log "Subtitle sync check: comparing downloaded subtitles with the audio..."
+    python3 "$(script_helper subtitle_sync.py)" scan --retranscribe-file "$list" ${deadline:+--deadline "$deadline"} 2>&1 \
+        | while IFS= read -r line; do log "SYNC: ${line}"; done
+    [ -s "$list" ] || { rm -f "$list"; return 0; }
+    count=$(wc -l < "$list")
+    log "Transcribing again ${count} video(s) whose subtitle was for another release..."
+    SYNC_RETRANSCRIBE=1
+    while IFS= read -r video; do
+        [ -n "$video" ] || continue
+        check_runtime
+        TOTAL_SCANNED=$((TOTAL_SCANNED+1))
+        process_video "$video"
+    done < "$list"
+    SYNC_RETRANSCRIBE=0
+    rm -f "$list"
 }
 
 extract_audio() {
@@ -337,7 +364,10 @@ process_video() {
     # So does a subtitle in this language Plex can already show: a track
     # inside the file, or one Plex lists (including ones Plex downloaded).
     local SUB_SOURCE
-    if SUB_SOURCE=$(existing_subtitle_source "$VIDEO_FILE" "$LANG_TAG"); then
+    # After the sync check moved a subtitle away, Plex can still list it for a
+    # while; only a track inside the file counts then.
+    if SUB_SOURCE=$(existing_subtitle_source "$VIDEO_FILE" "$LANG_TAG") \
+            && ! { [ "${SYNC_RETRANSCRIBE:-0}" = "1" ] && [ "$SUB_SOURCE" = "Plex" ]; }; then
         log "SKIP: ${BASENAME_WITH_EXT} already has a ${LANG_TAG} subtitle (${SUB_SOURCE})."
         rm -f "$FAILED_MARKER_FILE"
         SKIPPED_EXISTING=$((SKIPPED_EXISTING+1)); return
@@ -688,7 +718,7 @@ PYEOF
 # MAIN
 # ==============================================================================
 log "========================================================="
-log "Transcription Backfill v1.0.1 (containerized)"
+log "Transcription Backfill v1.0.2 (containerized)"
 log "Schedule: launched by PlexMind; max runtime: ${MAX_RUNTIME_MINUTES:-0}m; retention: ${LOG_RETENTION_DAYS}d; RUN_NOW=${RUN_NOW}"
 log "========================================================="
 check_dependencies curl ffmpeg ffprobe python3
@@ -718,6 +748,9 @@ while IFS= read -r -d '' VIDEO_FILE; do
     TOTAL_SCANNED=$((TOTAL_SCANNED+1))
     process_video "$VIDEO_FILE"
 done < <(find "${ALL_MEDIA_DIRS[@]}" -type f \( -iname "*.mkv" -o -iname "*.mp4" -o -iname "*.avi" -o -iname "*.mov" -o -iname "*.wmv" -o -iname "*.m4v" \) -print0 2>/dev/null)
+
+check_runtime
+run_subtitle_sync
 
 if [ "$SKIPPED_FAILED" -gt 0 ] || [ "$FAILED_THIS_RUN" -gt 0 ]; then
     log "COMPLETED_WITH_ERRORS: ${FAILED_THIS_RUN} new failure(s), ${SKIPPED_FAILED} deferred failure(s)."

@@ -163,7 +163,7 @@ limiter = Limiter(key_func=get_remote_address)
 app = FastAPI(
     title="PlexMind",
     description="llama.cpp powered movie/TV recommendation engine for Plex",
-    version="1.0.1",
+    version="1.0.2",
     lifespan=lifespan,
 )
 app.state.limiter = limiter
@@ -1103,6 +1103,45 @@ def throttle_configure(request: ThrottleRequest):
         Path(temporary).unlink(missing_ok=True)
         raise HTTPException(status_code=500, detail="Could not save the limits") from exc
     return _throttle_status()
+
+
+def _subtitle_sync_module():
+    """scripts/subtitle_sync.py: /app in the image, ../scripts in a checkout."""
+    try:
+        import subtitle_sync  # type: ignore
+        return subtitle_sync
+    except ImportError:
+        import importlib.util
+        path = Path(__file__).resolve().parents[2] / "scripts" / "subtitle_sync.py"
+        spec = importlib.util.spec_from_file_location("subtitle_sync", path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        sys.modules["subtitle_sync"] = module
+        return module
+
+
+@app.get("/api/subtitle-sync", dependencies=[Depends(_require_key)])
+def subtitle_sync_status():
+    """Results of the subtitle sync check, and whether it fixes or only reports."""
+    module = _subtitle_sync_module()
+    module.DATA_DIR = Path(os.getenv("DATA_DIR", "/app/data"))
+    module.STATE_FILE = module.DATA_DIR / "subtitle_sync.json"
+    module.SETTINGS_FILE = module.DATA_DIR / "subtitle_sync_settings.json"
+    return module.summary()
+
+
+class SubtitleSyncSettings(BaseModel):
+    mode: Literal["fix", "report", "off"]
+
+
+@app.post("/api/subtitle-sync/settings", dependencies=[Depends(_require_key)])
+def subtitle_sync_settings(request: SubtitleSyncSettings):
+    path = Path(os.getenv("DATA_DIR", "/app/data")) / "subtitle_sync_settings.json"
+    try:
+        llm_client._write_json(path, {"mode": request.mode})
+    except OSError as exc:
+        raise HTTPException(status_code=500, detail="Could not save the setting") from exc
+    return subtitle_sync_status()
 
 
 @app.get("/api/maintenance/report", dependencies=[Depends(_require_key)])

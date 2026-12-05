@@ -1,5 +1,15 @@
 # Changelog
 
+## v1.0.2 - 2026-12-04
+
+- Subtitle sync check. Downloaded subtitles can be timed for another release of a video (Scrubs: a German WEB release with English subtitles from another edit). At the end of each transcription run, while Whisper is up, PlexMind listens to three short parts of each downloaded subtitle's video, in the subtitle's language, and compares what is said with the subtitle:
+  - in sync: nothing to do
+  - the same offset throughout (another intro): the subtitle is shifted
+  - an offset that grows evenly (25 vs 23.976 fps): the subtitle is rescaled
+  - offsets that disagree, or text that does not match the speech (another cut): the subtitle is replaced with a Whisper transcript in the same run
+  PlexMind's own translations of that video are shifted or rescaled with it, or removed so translation redoes them from the new source. Subtitles with no audio in their language are compared with the cue timing of a verified subtitle for the same video. Originals always go to quarantine. Free checks (a subtitle running past the end of the video, covering under half of it, or a non-English default audio track) put the most suspicious files first. Each file is checked once, and again only if it changes; up to `SUBTITLE_SYNC_MAX_PER_RUN` (200) per run.
+- The Maintenance page shows the results, lists videos whose default audio is not English, and sets what happens to an out-of-sync subtitle: fix automatically (default), only report, or don't check (`SUBTITLE_SYNC`).
+- Transcription waits until llama.cpp reports its model unloaded before starting Whisper.
 ## v1.0.1 - 2026-12-04
 
 - Transcription had failed every day since an Unraid update recreated the Whisper container on Docker's default network, where PlexMind cannot find it by name. The Docker broker now puts Whisper and llama.cpp back on PlexMind's own networks each time it starts them.
