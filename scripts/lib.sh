@@ -3,7 +3,7 @@
 
 umask 077
 # common_lib.sh — Shared Infrastructure for Transcription/Translation Pipeline
-# Version: 1.0.4 — PlexMind release line
+# Version: 1.0.5 — PlexMind release line
 #
 # Source this file from any pipeline script:
 #   source /app/lib.sh || { echo "FATAL: Cannot load lib.sh"; exit 1; }
@@ -890,7 +890,15 @@ for cue in source:
     wrapped = wrap_text(cue['text'])
     wrapped_overloaded = len(wrapped) > max_lines
     if original_cps > max_cps and original_chars <= max_line * max_lines:
-        expanded.append({**cue, 'lines': original_lines})
+        # Too fast to split into two subtitles, but a long single line can
+        # still be broken in two without touching the timing.
+        fits = len(wrapped) <= max_lines and all(len(line) <= max_line for line in wrapped)
+        if fits and wrapped != original_lines and not any(l.lstrip().startswith('-') for l in original_lines) \
+                and not any('<' in l or '{' in l for l in original_lines):
+            changes += 1
+            expanded.append({**cue, 'lines': wrapped})
+        else:
+            expanded.append({**cue, 'lines': original_lines})
         continue
     if not original_overloaded:
         expanded.append({**cue, 'lines': original_lines})

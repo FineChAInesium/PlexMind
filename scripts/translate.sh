@@ -1,7 +1,7 @@
 #!/bin/bash
 # ==============================================================================
 # translate.sh — SRT Translation Backfill via llama.cpp LLM
-# Version: 1.0.4 — PlexMind release line
+# Version: 1.0.5 — PlexMind release line
 #
 # Finds .en.srt files, translates to target languages using llama.cpp's OpenAI-compatible chat API.
 # A video with no .en.srt is translated from an English text subtitle inside the
@@ -87,7 +87,7 @@ get_system_prompt() {
     local lang="$1"
     case "$lang" in
         "zh")    echo "你是專業字幕翻譯員。將一句英文字幕翻譯為精簡的繁體中文。俚語、雙關語和粗話要按真正的意思，譯成中文裡自然的說法，絕不逐字直譯。只輸出翻譯後的對白；不要輸出編號、時間戳、標籤、解釋或 Markdown。" ;;
-        "es-MX") echo "Eres traductor profesional de subtítulos. Traduce una sola entrada al español de México de forma breve. Traduce la jerga, los dobles sentidos y las groserías por su significado real, con un equivalente natural en México; nunca palabra por palabra. Devuelve solamente el diálogo traducido: sin números, marcas de tiempo, etiquetas, explicaciones ni Markdown." ;;
+        "es-MX") echo "Eres traductor profesional de subtítulos. Traduce una sola entrada al español de México de forma breve. Traduce la jerga, los dobles sentidos y las groserías por su significado real, con un equivalente natural en México; nunca palabra por palabra. Usa «agarrar» o «tomar», nunca «coger», que en México es vulgar. Devuelve solamente el diálogo traducido: sin números, marcas de tiempo, etiquetas, explicaciones ni Markdown." ;;
         *)       echo "Translate one subtitle cue to $lang. Translate slang, innuendo and profanity by their real meaning, using a natural equivalent; never word for word. Output only the translated dialogue, without cue numbers, timestamps, labels, explanations, or Markdown." ;;
     esac
 }
@@ -96,7 +96,7 @@ get_batch_system_prompt() {
     local lang="$1"
     case "$lang" in
         "zh")    echo "你是專業字幕翻譯員。輸入是一個 JSON 字串陣列，每個元素是一條英文字幕。將每個元素翻譯為精簡的繁體中文，只輸出一個 JSON 字串陣列：元素數量和順序與輸入完全相同，第 N 個元素只包含第 N 條字幕的譯文。俚語、雙關語和粗話要按真正的意思，譯成中文裡自然的說法，絕不逐字直譯。保留換行和 <i> 等格式標籤；每個元素只翻譯該元素本身的英文；即使句子延續到下一個元素，也絕不可把文字移到相鄰元素。不要合併、拆分或省略字幕，不要輸出編號、時間戳、解釋或 Markdown。" ;;
-        "es-MX") echo "Eres traductor profesional de subtítulos. La entrada es un arreglo JSON de cadenas; cada elemento es un subtítulo en inglés. Traduce cada elemento al español de México de forma breve y devuelve solamente un arreglo JSON de cadenas con la misma cantidad de elementos y en el mismo orden: el elemento N contiene solo la traducción del subtítulo N. Traduce la jerga, los dobles sentidos y las groserías por su significado real, con un equivalente natural en México; nunca palabra por palabra. Conserva los saltos de línea y las etiquetas de formato como <i>. Cada elemento traduce solo su propio texto: aunque la oración continúe en el siguiente, nunca muevas palabras a otro elemento. No combines, dividas ni omitas subtítulos, y no agregues números, marcas de tiempo, explicaciones ni Markdown." ;;
+        "es-MX") echo "Eres traductor profesional de subtítulos. La entrada es un arreglo JSON de cadenas; cada elemento es un subtítulo en inglés. Traduce cada elemento al español de México de forma breve y devuelve solamente un arreglo JSON de cadenas con la misma cantidad de elementos y en el mismo orden: el elemento N contiene solo la traducción del subtítulo N. Traduce la jerga, los dobles sentidos y las groserías por su significado real, con un equivalente natural en México; nunca palabra por palabra. Usa «agarrar» o «tomar», nunca «coger», que en México es vulgar. Conserva los saltos de línea y las etiquetas de formato como <i>. Cada elemento traduce solo su propio texto: aunque la oración continúe en el siguiente, nunca muevas palabras a otro elemento. No combines, dividas ni omitas subtítulos, y no agregues números, marcas de tiempo, explicaciones ni Markdown." ;;
         *)       echo "The input is a JSON array of strings, each one subtitle cue. Translate every element to $lang and output only a JSON array of strings with the same number of elements in the same order: element N holds only the translation of cue N. Translate slang, innuendo and profanity by their real meaning, using a natural equivalent; never word for word. Keep line breaks and formatting tags such as <i>. Each element translates only its own text: even if a sentence continues into the next element, never move words to a neighbouring element. Do not merge, split, or drop cues, and do not add cue numbers, timestamps, explanations, or Markdown." ;;
     esac
 }
@@ -753,6 +753,8 @@ PYEOF
             fi
             verify_encoding "$TEMP_FINAL_FILE"
             normalize_timestamps "$TEMP_FINAL_FILE" >/dev/null
+            # Two short lines instead of one long one; timing is untouched.
+            python3 "${SCRIPT_DIR}/subtitle_tidy.py" wrap "$TEMP_FINAL_FILE" "$TARGET_LANG" >/dev/null 2>&1 || true
 
             # Either repair may have replaced the file, so its final permissions
             # are applied again before it is published.
@@ -825,7 +827,7 @@ translate_from_existing_source() {
 # MAIN
 # ==============================================================================
 log "========================================================="
-log "Translation Backfill v1.0.4 (containerized)"
+log "Translation Backfill v1.0.5 (containerized)"
 log "Schedule: launched by PlexMind; max runtime: ${MAX_RUNTIME_MINUTES:-0}m; retention: ${LOG_RETENTION_DAYS}d; RUN_NOW=${RUN_NOW}"
 log "========================================================="
 check_dependencies curl jq python3

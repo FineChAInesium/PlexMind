@@ -1,0 +1,386 @@
+#!/usr/bin/env python3
+"""
+Readability fixes for PlexMind's own subtitles: how long a line stays on
+screen, lines Whisper made up, and line breaks.
+
+  subtitle_tidy.py english SRT [--keep-foreign-script]
+      For a Whisper transcript, after resegmenting and before the readability
+      formatter:
+      - a short line Whisper stretched over silence or music ("Oh!" for 14
+        seconds) is cut to the time it takes to read;
+      - filler Whisper makes up over music ("Thank you.", "you") is dropped
+        when it lasts long enough that nobody can have been saying it;
+      - an English line with words in another script mixed in ("if your同
+        forts Paper") is dropped: Whisper misheard music or crosstalk.
+        --keep-foreign-script skips this (a transcript in another language).
+      Prints how many lines changed.
+
+  subtitle_tidy.py wrap SRT LANG
+      Break each long line in two, without changing any timing: 16 characters
+      a line for Chinese, 42 for other languages. Prints how many lines
+      changed.
+
+  subtitle_tidy.py library [--apply]
+      One-time pass over PlexMind's existing subtitles (the ones with its
+      watermark) in MOVIE_DIR and TV_DIR: `english` on each .en.srt, the same
+      timing changes on its translations, then `wrap` on all of them. With
+      --apply each changed file is first copied to
+      DATA_DIR/quarantine/tidy-backups-<time>/; without it, only counts.
+"""
+from __future__ import annotations
+
+import os
+import re
+import shutil
+import sys
+import time
+from pathlib import Path
+
+# --- SRT ---------------------------------------------------------------------
+
+_STAMP = re.compile(r"(\d+):(\d{2}):(\d{2})[,.](\d{1,3})")
+
+
+def _seconds(stamp: str) -> float:
+    m = _STAMP.search(stamp)
+    if not m:
+        raise ValueError(stamp)
+    return int(m[1]) * 3600 + int(m[2]) * 60 + int(m[3]) + int(m[4].ljust(3, "0")) / 1000
+
+
+def _stamp(value: float) -> str:
+    ms = max(0, int(round(value * 1000)))
+    return f"{ms // 3600000:02d}:{ms // 60000 % 60:02d}:{ms // 1000 % 60:02d},{ms % 1000:03d}"
+
+
+def parse(text: str) -> list[dict]:
+    """Cues as {start, end, lines}; a cue keeps its own line breaks."""
+    cues = []
+    text = text.lstrip("﻿").replace("\r\n", "\n").replace("\r", "\n")
+    for block in re.split(r"\n{2,}", text.strip()):
+        lines = block.strip().split("\n")
+        at = next((i for i, line in enumerate(lines) if "-->" in line), None)
+        if at is None:
+            continue
+        try:
+            start, end = (_seconds(p) for p in lines[at].split("-->", 1))
+        except ValueError:
+            continue
+        body = [line.rstrip() for line in lines[at + 1:] if line.strip()]
+        if body:
+            cues.append({"start": start, "end": end, "lines": body})
+    return cues
+
+
+def render(cues: list[dict]) -> str:
+    return "".join(f"{n}\n{_stamp(c['start'])} --> {_stamp(c['end'])}\n" + "\n".join(c["lines"]) + "\n\n"
+                   for n, c in enumerate(cues, 1))
+
+
+def plain(cue: dict) -> str:
+    return re.sub(r"<[^>]+>|\{[^}]*\}", "", " ".join(cue["lines"])).strip()
+
+
+def is_watermark(cue: dict) -> bool:
+    search = (os.getenv("WATERMARK_SEARCH") or "PlexMind").strip().casefold()
+    return bool(search) and search in " ".join(cue["lines"]).casefold()
+
+
+def styled(cue: dict) -> bool:
+    """Positioned or otherwise styled text is left exactly as it is."""
+    return "{\\" in " ".join(cue["lines"])
+
+
+# --- display time --------------------------------------------------------------
+
+def reading_seconds(text: str) -> float:
+    """Longest a line may stay up: generous, so slow real speech is not cut
+    short, but nowhere near the 10-30 s Whisper gives a line over music."""
+    chars = len(re.sub(r"\s", "", text))
+    if re.search(r"[　-鿿가-힯]", text):
+        chars *= 2.5          # a CJK character carries about a word's worth
+    return max(5.0, 2.0 + chars / 6)
+
+
+# Whisper's stock inventions over music and silence. Only dropped when the line
+# lasts FILLER_SECONDS or more: nobody takes that long to say "Thank you."
+FILLER = re.compile(r"""^\W*(?:
+      thank\s+you(?:\s+(?:so|very)\s+much)?(?:\s+for\s+watching)?
+    | thanks(?:\s+for\s+watching)?
+    | you(?![!?])          # Whisper's stray "you", not a shouted "You!"
+    | bye(?:[\s-]+bye)?
+    | please\s+subscribe.*
+    | subtitles?\s+by.*
+    | (?:transcribed|captioned|translated)\s+by.*
+    | .*amara\.org.*
+)\W*$""", re.I | re.X)
+FILLER_SECONDS = 8.0
+
+# Scripts that do not belong inside an English line. A transcript is only ever
+# all Latin or mostly one other script; a mix within one line is noise.
+OTHER_SCRIPT = re.compile(r"[Ѐ-ӿ֐-ۿ฀-๿぀-ヿ㐀-鿿가-힯]")
+
+
+_OTHER = OTHER_SCRIPT.pattern[1:-1]
+GLUED = re.compile(rf"[A-Za-z][{_OTHER}]|[{_OTHER}][A-Za-z]")
+
+
+def garbled(text: str, strict: bool = True) -> bool:
+    """Another script inside an English transcript line: mixed with English
+    words ("Ties of天下 and Ferris") or on its own ("是啊!"). Not strict, for
+    files that may not be Whisper's (a downloaded subtitle can carry a sign's
+    real text, "東京 (Tokyo)"): only another script glued to English letters
+    ("the一点", "Square笑"), which no person types."""
+    if not OTHER_SCRIPT.search(text):
+        return False
+    return True if strict else bool(GLUED.search(text))
+
+
+def tidy_english(cues: list[dict], drop_foreign_script: bool = True, strict: bool = True) -> tuple[list[dict], dict]:
+    """Returns the new cues and {original start: new end or None (dropped)}."""
+    out, changes = [], {}
+    for cue in cues:
+        if is_watermark(cue) or styled(cue):
+            out.append(cue)
+            continue
+        text = plain(cue)
+        duration = cue["end"] - cue["start"]
+        if (duration >= FILLER_SECONDS and FILLER.match(text)) or (drop_foreign_script and garbled(text, strict)):
+            changes[round(cue["start"], 3)] = None
+            continue
+        limit = reading_seconds(text)
+        if duration > limit:
+            cue = {**cue, "end": cue["start"] + limit}
+            changes[round(cue["start"], 3)] = cue["end"]
+        out.append(cue)
+    return out, changes
+
+
+def apply_changes(cues: list[dict], changes: dict) -> tuple[list[dict], int]:
+    """Give a translation the same timing changes as its English: a line that
+    starts with a dropped English line is dropped, one that starts with a
+    shortened line ends with it."""
+    if not changes:
+        return cues, 0
+    keys = sorted(changes)
+    out, changed = [], 0
+
+    def find(start: float):
+        import bisect
+        i = bisect.bisect_left(keys, start - 0.05)
+        return keys[i] if i < len(keys) and abs(keys[i] - start) <= 0.05 else None
+
+    for cue in cues:
+        key = None if is_watermark(cue) else find(cue["start"])
+        if key is None:
+            out.append(cue)
+            continue
+        changed += 1
+        if changes[key] is None:
+            continue
+        if cue["end"] > changes[key]:
+            cue = {**cue, "end": changes[key]}
+        out.append(cue)
+    return out, changed
+
+
+# --- line breaks -----------------------------------------------------------------
+
+CJK = re.compile(r"[　-鿿＀-￯]")
+CJK_BREAK_AFTER = "，。！？、；：…」』）"
+
+
+def _width(text: str) -> int:
+    return len(text.replace(" ", "")) if CJK.search(text) else len(text)
+
+
+def _split_cjk(text: str) -> list[str]:
+    middle = len(text) / 2
+    best, best_score = None, None
+    for i in range(1, len(text)):
+        a, b = text[i - 1], text[i]
+        if re.match(r"[A-Za-z0-9]", a) and re.match(r"[A-Za-z0-9]", b):
+            continue   # never inside a Latin word or number
+        if a in CJK_BREAK_AFTER or a == " " or b == " ":
+            score = abs(i - middle)
+        else:
+            score = abs(i - middle) + 4       # a plain character boundary is the fallback
+        if best_score is None or score < best_score:
+            best, best_score = i, score
+    if best is None:
+        return [text]
+    first, second = text[:best].strip(), text[best:].strip()
+    # Chinese subtitles drop a comma that ends a line.
+    first = first[:-1] if first.endswith("，") else first
+    return [line for line in (first, second) if line]
+
+
+def _split_words(text: str) -> list[str]:
+    words = text.split()
+    if len(words) < 2:
+        return [text]
+    middle = len(text) / 2
+    best, best_score, pos = None, None, 0
+    for i in range(1, len(words)):
+        pos += len(words[i - 1]) + 1
+        score = abs(pos - middle)
+        if re.search(r"[,.;:?!]$", words[i - 1]):
+            score -= 6        # prefer a break after punctuation
+        if len(words[i - 1]) <= 3 and words[i - 1].lower() in {"a", "an", "the", "to", "of", "and", "or", "in", "on", "el", "la", "los", "las", "un", "una", "de", "y", "a", "en", "que", "por"}:
+            score += 8        # don't end a line on "the" or "de"
+        if best_score is None or score < best_score:
+            best, best_score = i, score
+    return [" ".join(words[:best]), " ".join(words[best:])]
+
+
+def wrap_lines(lines: list[str], lang: str) -> list[str]:
+    """At most two lines, each within the limit where possible; dialogue
+    lines ("- Hi." / "- Hey.") and styled text keep their own breaks."""
+    limit = 16 if lang.lower().startswith("zh") else 42
+    if all(_width(line) <= limit for line in lines):
+        return lines
+    if any(line.lstrip().startswith(("-", "–", "—")) for line in lines) or any("{\\" in line for line in lines):
+        return lines
+    joined = "".join if lang.lower().startswith("zh") else " ".join
+    text = joined(line.strip() for line in lines)
+    italic = text.startswith("<i>") and text.endswith("</i>") and text.count("<") == 2
+    if italic:
+        text = text[3:-4]
+    elif "<" in text:
+        return lines
+    if _width(text) <= limit:
+        new = [text]
+    else:
+        new = _split_cjk(text) if lang.lower().startswith("zh") else _split_words(text)
+    if italic:
+        new = [f"<i>{line}</i>" for line in new]
+    return new
+
+
+def wrap(cues: list[dict], lang: str) -> tuple[list[dict], int]:
+    out, changed = [], 0
+    for cue in cues:
+        if is_watermark(cue):
+            out.append(cue)
+            continue
+        lines = wrap_lines(cue["lines"], lang)
+        if lines != cue["lines"]:
+            changed += 1
+            cue = {**cue, "lines": lines}
+        out.append(cue)
+    return out, changed
+
+
+# --- files -----------------------------------------------------------------------
+
+def _read(path: str) -> list[dict]:
+    with open(path, encoding="utf-8", errors="replace") as handle:
+        return parse(handle.read())
+
+
+def _write(path: str, cues: list[dict]) -> None:
+    """Rewrite in place, so the file keeps its owner and permissions."""
+    data = render(cues)
+    with open(path, "r+", encoding="utf-8", newline="") as handle:
+        handle.seek(0)
+        handle.write(data)
+        handle.truncate()
+
+
+def lang_of(path: Path) -> str:
+    parts = path.name.split(".")
+    return parts[-2] if len(parts) >= 3 else ""
+
+
+def library(apply: bool) -> int:
+    roots = [Path(p) for p in (os.getenv("MOVIE_DIR", "/media/movies"), os.getenv("TV_DIR", "/media/tv")) if p]
+    search = (os.getenv("WATERMARK_SEARCH") or "PlexMind").strip().casefold()
+    totals = {"english files": 0, "english lines dropped": 0, "english lines shortened": 0,
+              "translation lines retimed or dropped": 0, "files rewrapped": 0, "lines rewrapped": 0,
+              "files changed": 0}
+    # Every file is copied here before it is rewritten, under its full path.
+    backup_dir = Path(os.getenv("DATA_DIR", "/app/data")) / "quarantine" / f"tidy-backups-{time.strftime('%Y%m%d-%H%M%S')}"
+    for root in roots:
+        for english in root.rglob("*.en.srt"):
+            try:
+                text = english.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                continue
+            if not search or search not in text.casefold():
+                continue
+            stem = english.name[:-len(".en.srt")]
+            if any(english.parent.glob(f"{glob_escape(stem)}.*.temp")):
+                # A translation is being written from this English; changing it
+                # now would make that translation's timing check fail.
+                totals.setdefault("skipped (translation in progress)", 0)
+                totals["skipped (translation in progress)"] += 1
+                continue
+            totals["english files"] += 1
+            cues = parse(text)
+            new, changes = tidy_english(cues, strict=False)
+            totals["english lines dropped"] += sum(1 for v in changes.values() if v is None)
+            totals["english lines shortened"] += sum(1 for v in changes.values() if v is not None)
+            new, wrapped = wrap(new, "en")
+            files = [(english, cues, new, bool(changes) or bool(wrapped), wrapped)]
+            for other in english.parent.glob(f"{glob_escape(stem)}.*.srt"):
+                if other == english:
+                    continue
+                lang = lang_of(other)
+                try:
+                    other_text = other.read_text(encoding="utf-8", errors="replace")
+                except OSError:
+                    continue
+                if search not in other_text.casefold():
+                    continue   # not PlexMind's: leave it alone
+                tcues = parse(other_text)
+                tnew, retimed = apply_changes(tcues, changes)
+                totals["translation lines retimed or dropped"] += retimed
+                tnew, twrapped = wrap(tnew, lang)
+                files.append((other, tcues, tnew, bool(retimed) or bool(twrapped), twrapped))
+            for path, old, new_cues, changed, wrapped_count in files:
+                if wrapped_count:
+                    totals["files rewrapped"] += 1
+                    totals["lines rewrapped"] += wrapped_count
+                if changed and new_cues:
+                    totals["files changed"] += 1
+                    if apply:
+                        try:
+                            backup = backup_dir / path.relative_to(path.anchor)
+                            backup.parent.mkdir(parents=True, exist_ok=True)
+                            shutil.copy2(path, backup)
+                            _write(str(path), new_cues)
+                        except OSError as exc:
+                            print(f"could not write {path}: {exc}", file=sys.stderr)
+    for key, value in totals.items():
+        print(f"{key}: {value}")
+    print(f"applied; originals copied to {backup_dir}" if apply else "dry run: nothing written")
+    return 0
+
+
+def glob_escape(text: str) -> str:
+    return re.sub(r"([*?\[])", r"[\1]", text)
+
+
+def main(argv: list[str]) -> int:
+    if len(argv) in (3, 4) and argv[1] == "english":
+        cues = _read(argv[2])
+        new, changes = tidy_english(cues, drop_foreign_script="--keep-foreign-script" not in argv)
+        if changes and new:
+            _write(argv[2], new)
+        print(len(changes))
+        return 0
+    if len(argv) == 4 and argv[1] == "wrap":
+        cues = _read(argv[2])
+        new, changed = wrap(cues, argv[3])
+        if changed:
+            _write(argv[2], new)
+        print(changed)
+        return 0
+    if len(argv) in (2, 3) and argv[1] == "library":
+        return library("--apply" in argv)
+    print(__doc__, file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

@@ -1,7 +1,7 @@
 #!/bin/bash
 # ==============================================================================
 # transcribe.sh — Library Transcription Backfill
-# Version: 1.0.4 — PlexMind release line
+# Version: 1.0.5 — PlexMind release line
 #
 # Scans Movies and TV directories, transcribes via Whisper ASR API.
 # Features: language profiling, bilingual VIP handling, hallucination
@@ -643,6 +643,12 @@ PYEOF
         FOREIGN_LINES=$(python3 "$(script_helper whisper_cues.py)" foreign "$TEMP_OUTPUT_FILE" "$VIDEO_FILE" "$AUDIO_MAP" "$WHISPER_API_URL" < /dev/null 2>/dev/null); FOREIGN_LINES="${FOREIGN_LINES:-0}"
         [ "$FOREIGN_LINES" -gt 0 ] 2>/dev/null && log "  Foreign lines: translated ${FOREIGN_LINES} line(s) into English"
     fi
+    # Lines Whisper stretched over silence, filler it made up over music, and
+    # (English only) lines with another script mixed in.
+    local TIDIED TIDY_FLAG=""
+    [ "$PROCESSING_MODE" = "ENGLISH" ] || TIDY_FLAG="--keep-foreign-script"
+    TIDIED=$(python3 "$(script_helper subtitle_tidy.py)" english "$TEMP_OUTPUT_FILE" ${TIDY_FLAG:+"$TIDY_FLAG"} 2>/dev/null); TIDIED="${TIDIED:-0}"
+    [ "$TIDIED" -gt 0 ] 2>/dev/null && log "  Timing: shortened or dropped ${TIDIED} line(s) Whisper stretched or made up"
     local READABILITY_FIXES
     READABILITY_FIXES=$(format_srt_readability "$TEMP_OUTPUT_FILE"); READABILITY_FIXES="${READABILITY_FIXES:-0}"
     [ "$READABILITY_FIXES" -gt 0 ] && log "  Readability formatting: ${READABILITY_FIXES} cue adjustment(s)"
@@ -734,6 +740,7 @@ PYEOF
                 if [ "$TRANSLATE_EXIT" -eq 0 ] && [ -s "${TRANSLATE_TMP}" ] && grep -qF -- '-->' "${TRANSLATE_TMP}"; then
                     clean_hallucinations "${TRANSLATE_TMP}" >/dev/null
                     normalize_timestamps "${TRANSLATE_TMP}" >/dev/null
+                    python3 "$(script_helper subtitle_tidy.py)" english "${TRANSLATE_TMP}" >/dev/null 2>&1 || true
                     format_srt_readability "${TRANSLATE_TMP}" >/dev/null
                     verify_encoding "${TRANSLATE_TMP}"
                     apply_watermark "${TRANSLATE_TMP}"
@@ -772,7 +779,7 @@ PYEOF
 # MAIN
 # ==============================================================================
 log "========================================================="
-log "Transcription Backfill v1.0.4 (containerized)"
+log "Transcription Backfill v1.0.5 (containerized)"
 log "Schedule: launched by PlexMind; max runtime: ${MAX_RUNTIME_MINUTES:-0}m; retention: ${LOG_RETENTION_DAYS}d; RUN_NOW=${RUN_NOW}"
 log "========================================================="
 check_dependencies curl ffmpeg ffprobe python3

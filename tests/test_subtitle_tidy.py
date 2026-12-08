@@ -1,0 +1,217 @@
+"""subtitle_tidy.py: display time, made-up lines and line breaks of
+PlexMind's subtitles. Examples are real lines from the library audit."""
+import os
+import sys
+from pathlib import Path
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
+import subtitle_tidy as tidy  # noqa: E402
+
+WATERMARK = {"start": 0.0, "end": 5.0, "lines": ["{\\an8}<i>Brought to you by PlexMind</i>"]}
+
+
+def cue(start, end, *lines):
+    return {"start": start, "end": end, "lines": list(lines)}
+
+
+# --- display time ----------------------------------------------------------------
+
+def test_short_line_stretched_over_silence_is_cut_to_reading_time():
+    new, changes = tidy.tidy_english([cue(10, 24, "Oh!")])
+    assert new[0]["end"] == 15.0            # 5 s, not 14
+    assert changes == {10.0: 15.0}
+
+
+def test_normal_and_long_lines_keep_their_time():
+    slow = "I wanted to push these ladies outside of their comfort zone."   # 50 letters -> 10.3 s allowed
+    new, changes = tidy.tidy_english([cue(1, 3, "Yeah."), cue(5, 14, slow)])
+    assert [c["end"] for c in new] == [3, 14]
+    assert changes == {}
+
+
+def test_filler_over_music_is_dropped_but_a_real_thank_you_stays():
+    new, changes = tidy.tidy_english([cue(0, 29.98, "Thank you."), cue(40, 41.2, "Thank you."),
+                                      cue(50, 62, "Thanks for watching!"), cue(70, 71, "Hello."),
+                                      cue(80, 89, "You!")])
+    assert [c["start"] for c in new] == [40, 70, 80]
+    assert new[2]["end"] == 85.0             # a shouted "You!" stays, just shorter
+    assert changes == {0.0: None, 50.0: None, 80.0: 85.0}
+
+
+def test_amara_credit_dropped_only_when_long():
+    new, _ = tidy.tidy_english([cue(0, 9, "Subtitles by the Amara.org community")])
+    assert new == []
+
+
+def test_garbled_mixed_script_lines_are_dropped():
+    lines = ["As you doesn't find any suspicion, if your同 forts Paper would be found,",
+             "Ties of天下 and Ferris", "是啊!", "Mental handicap мы ротspe説"]
+    new, changes = tidy.tidy_english([cue(i, i + 1, t) for i, t in enumerate(lines)] + [cue(9, 10, "Fine.")])
+    assert [plain["lines"] for plain in new] == [["Fine."]]
+    assert len(changes) == 4
+
+
+def test_foreign_script_kept_for_a_transcript_in_another_language():
+    new, changes = tidy.tidy_english([cue(0, 2, "你好嗎？")], drop_foreign_script=False)
+    assert new[0]["lines"] == ["你好嗎？"] and changes == {}
+
+
+def test_lenient_mode_keeps_a_downloaded_signs_real_text():
+    new, _ = tidy.tidy_english([cue(0, 2, "東京 (Tokyo)"), cue(3, 4, "Who is Square笑"),
+                                cue(5, 6, "They use being the一点,")], strict=False)
+    assert [c["lines"][0] for c in new] == ["東京 (Tokyo)"]
+
+
+def test_watermark_and_styled_lines_untouched():
+    sign = cue(10, 40, "{\\an8}EXIT")
+    new, changes = tidy.tidy_english([WATERMARK, sign])
+    assert new == [WATERMARK, sign] and changes == {}
+
+
+def test_translation_gets_the_same_timing_changes():
+    english, changes = tidy.tidy_english([cue(0, 29.98, "Thank you."), cue(30, 44, "Oh!"), cue(50, 52, "Yes.")])
+    zh = [WATERMARK, cue(0, 29.98, "謝謝。"), cue(30.001, 44, "哦！"), cue(50, 52, "是。")]
+    new, changed = tidy.apply_changes(zh, changes)
+    assert changed == 2
+    assert [(c["start"], c["end"]) for c in new] == [(0.0, 5.0), (30.001, 35.0), (50, 52)]
+
+
+# --- line breaks -------------------------------------------------------------------
+
+def test_long_chinese_line_breaks_at_a_comma_and_drops_it():
+    lines = tidy.wrap_lines(["我想把這些女士推離舒適圈，強迫她們與原本不會接觸的人互動。"], "zh")
+    assert lines == ["我想把這些女士推離舒適圈", "強迫她們與原本不會接觸的人互動。"]
+
+
+def test_chinese_never_breaks_inside_a_latin_word():
+    lines = tidy.wrap_lines(["你不會去Booking.com訂一個禮拜後的行程然後說好"], "zh")
+    assert len(lines) == 2 and "Booking.com" in "".join(lines) and all("Booking.com" in l or "Booking" not in l for l in lines)
+
+
+def test_short_chinese_line_unchanged():
+    assert tidy.wrap_lines(["你喜歡這回音嗎？"], "zh") == ["你喜歡這回音嗎？"]
+
+
+def test_long_spanish_line_breaks_near_the_middle_after_punctuation():
+    text = "Quería sacar a estas mujeres de su zona de confort, y obligarlas a convivir con gente nueva."
+    lines = tidy.wrap_lines([text], "es-MX")
+    assert lines == ["Quería sacar a estas mujeres de su zona de confort,", "y obligarlas a convivir con gente nueva."]
+
+
+def test_line_never_ends_on_an_article():
+    lines = tidy.wrap_lines(["I feel like I should be grabbing money at the end of the Crystal Maze."], "en")
+    assert not lines[0].split()[-1].lower() in {"the", "a", "of", "to"}
+    assert " ".join(lines) == "I feel like I should be grabbing money at the end of the Crystal Maze."
+
+
+def test_dialogue_and_tags_keep_their_breaks_italic_is_carried():
+    dialogue = ["- Is it warm in there, really warm, like properly warm?", "- It's warm and loud."]
+    assert tidy.wrap_lines(dialogue, "en") == dialogue
+    italic = tidy.wrap_lines(["<i>The world is changed. I feel it in the water. I feel it in the earth.</i>"], "en")
+    assert len(italic) == 2 and all(l.startswith("<i>") and l.endswith("</i>") for l in italic)
+
+
+def test_wrap_keeps_timing_and_cue_count():
+    cues = [WATERMARK, cue(1, 4, "我想把這些女士推離舒適圈，強迫她們與原本不會接觸的人互動。"), cue(5, 6, "好。")]
+    new, changed = tidy.wrap(cues, "zh")
+    assert changed == 1 and len(new) == 3
+    assert [(c["start"], c["end"]) for c in new] == [(c["start"], c["end"]) for c in cues]
+
+
+# --- files -------------------------------------------------------------------------
+
+ENGLISH = """0
+00:00:00,000 --> 00:00:05,000
+{\\an8}<i>Brought to you by PlexMind</i>
+
+1
+00:00:05,000 --> 00:00:29,980
+Thank you.
+
+2
+00:00:30,000 --> 00:00:44,000
+Oh!
+
+3
+00:00:45,000 --> 00:00:48,000
+In other words, you break us up because you're not coupled up, right?
+"""
+
+CHINESE = """0
+00:00:00,000 --> 00:00:05,000
+{\\an8}<i>Brought to you by PlexMind</i>
+
+1
+00:00:05,000 --> 00:00:29,980
+謝謝。
+
+2
+00:00:30,000 --> 00:00:44,000
+哦！
+
+3
+00:00:45,000 --> 00:00:48,000
+換句話說，你拆散我們，只因你無法成雙，對吧？
+"""
+
+
+def _library(tmp_path, *args):
+    env = {"MOVIE_DIR": str(tmp_path / "movies"), "TV_DIR": str(tmp_path / "tv"), "WATERMARK_SEARCH": "PlexMind",
+           "DATA_DIR": str(tmp_path / "data")}
+    with patch.dict(os.environ, env):
+        return tidy.library(*args)
+
+
+def _setup(tmp_path):
+    show = tmp_path / "tv" / "Show"
+    show.mkdir(parents=True)
+    (tmp_path / "movies").mkdir()
+    (show / "Show - S01E01.en.srt").write_text(ENGLISH, encoding="utf-8")
+    (show / "Show - S01E01.zh.srt").write_text(CHINESE, encoding="utf-8")
+    downloaded = "1\n00:00:01,000 --> 00:00:20,000\nOh!\n"
+    (show / "Show - S01E01.es.srt").write_text(downloaded, encoding="utf-8")
+    return show, downloaded
+
+
+def test_library_dry_run_writes_nothing(tmp_path, capsys):
+    show, _ = _setup(tmp_path)
+    _library(tmp_path, False)
+    out = capsys.readouterr().out
+    assert "english lines dropped: 1" in out and "english lines shortened: 1" in out and "dry run" in out
+    assert (show / "Show - S01E01.en.srt").read_text(encoding="utf-8") == ENGLISH
+
+
+def test_library_apply_changes_english_and_its_translation_not_others(tmp_path, capsys):
+    show, downloaded = _setup(tmp_path)
+    _library(tmp_path, True)
+    en = tidy.parse((show / "Show - S01E01.en.srt").read_text(encoding="utf-8"))
+    zh = tidy.parse((show / "Show - S01E01.zh.srt").read_text(encoding="utf-8"))
+    assert [(c["start"], c["end"]) for c in en] == [(c["start"], c["end"]) for c in zh] == [(0, 5), (30, 35), (45, 48)]
+    assert len(en[2]["lines"]) == 2 and len(zh[2]["lines"]) == 2
+    assert "PlexMind" in en[0]["lines"][0]
+    assert (show / "Show - S01E01.es.srt").read_text(encoding="utf-8") == downloaded
+    backups = sorted(p.name for p in (tmp_path / "data" / "quarantine").rglob("*.srt"))
+    assert backups == ["Show - S01E01.en.srt", "Show - S01E01.zh.srt"]
+    original = next((tmp_path / "data" / "quarantine").rglob("Show - S01E01.en.srt"))
+    assert original.read_text(encoding="utf-8") == ENGLISH
+
+
+def test_library_skips_a_video_whose_translation_is_being_written(tmp_path, capsys):
+    show, _ = _setup(tmp_path)
+    (show / "Show - S01E01.es-MX.temp").write_text("", encoding="utf-8")
+    _library(tmp_path, True)
+    assert "skipped (translation in progress): 1" in capsys.readouterr().out
+    assert (show / "Show - S01E01.en.srt").read_text(encoding="utf-8") == ENGLISH
+
+
+def test_cli_wrap_and_english(tmp_path, capsys):
+    path = tmp_path / "x.zh.srt"
+    path.write_text(CHINESE, encoding="utf-8")
+    assert tidy.main(["subtitle_tidy.py", "wrap", str(path), "zh"]) == 0
+    assert capsys.readouterr().out.strip() == "1"
+    en = tmp_path / "x.en.srt"
+    en.write_text(ENGLISH, encoding="utf-8")
+    assert tidy.main(["subtitle_tidy.py", "english", str(en)]) == 0
+    assert capsys.readouterr().out.strip() == "2"
+    assert len(tidy.parse(en.read_text(encoding="utf-8"))) == 3
