@@ -253,14 +253,28 @@ def _broker_ready():
         return False
 
 
-def _configured_target_languages():
-    raw = os.getenv("TARGET_LANGUAGES", "zh,es-MX")
-    languages = [item.strip() for item in raw.split(",") if item.strip()]
+def _valid_languages(raw):
+    languages = [item.strip() for item in str(raw or "").split(",") if item.strip()]
     if not languages or len(languages) > 10 or any(
         not re.fullmatch(r"[a-z]{2,3}(?:-[A-Za-z]{2,8})?", item) for item in languages
     ):
         return []
     return languages
+
+
+def _saved_target_languages():
+    """Languages saved on the dashboard's Translate page, which replace
+    TARGET_LANGUAGES for every job until cleared there."""
+    path = Path(os.getenv("DATA_DIR", "/app/data")) / "translation_settings.json"
+    try:
+        saved = json.loads(path.read_text(encoding="utf-8")).get("target_languages")
+    except (OSError, ValueError, AttributeError):
+        return []
+    return _valid_languages(",".join(saved) if isinstance(saved, list) else saved)
+
+
+def _configured_target_languages():
+    return _saved_target_languages() or _valid_languages(os.getenv("TARGET_LANGUAGES", "zh,es-MX"))
 
 
 def _status(job):
@@ -410,6 +424,10 @@ class Handler(BaseHTTPRequestHandler):
             if pid:
                 return self._json(409, {**_status(job), "status": "already_running", "detail": "already running"})
             env = os.environ.copy()
+            # Every job sees the saved languages: translation, and also the
+            # subtitle sync check and reports that transcription runs.
+            if _saved_target_languages():
+                env["TARGET_LANGUAGES"] = ",".join(_saved_target_languages())
             env["RUN_NOW"] = "1" if body.get("run_now", True) else "0"
             try:
                 max_runtime = int(body.get("max_runtime_minutes") or 0)

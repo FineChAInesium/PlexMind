@@ -69,8 +69,7 @@ def test_frame_rate_drift_is_a_stretch():
 
 
 def test_offsets_that_jump_mean_another_cut():
-    # Scrubs: 32 s early at the start, 9 s late near the end, 2 s in the middle.
-    jumps = lambda t: -32.0 if t < 400 else (2.0 if t < 900 else 9.0)
+    jumps = lambda t: -32.0 if t < 400 else (12.0 if t < 900 else 40.0)
     assert sync.verdict(windows_for(episode(), offset=jumps))["verdict"] == "different_cut"
 
 
@@ -149,11 +148,13 @@ def write(path, cues):
     sync.write_srt(path, cues) if path.exists() else (path.write_text("x"), sync.write_srt(path, cues))
 
 
-def fake_audio(cues, offset):
-    info = {"duration": 1300.0, "audio": [{"index": 1, "lang": "de", "default": True}, {"index": 2, "lang": "en", "default": False}]}
+def fake_audio(cues, offset, default="en"):
+    """An English track (index 2) and a German one (index 1); DEFAULT plays first."""
+    info = {"duration": 1300.0, "audio": [{"index": 1, "lang": "de", "default": default == "de"},
+                                          {"index": 2, "lang": "en", "default": default == "en"}]}
 
     def transcribe(video, track, start, lang):
-        assert track == 2 and lang == "en"   # the English track, not the German default
+        assert track == 2 and lang == "en"   # always the English track for an English subtitle
         return heard(cues, start, offset=offset)
     return info, transcribe
 
@@ -186,7 +187,7 @@ def test_scan_replaces_another_cut_and_sends_it_for_transcription(library):
     write(media / "Show - S01E02.en.srt", cues)
     write(media / "Show - S01E02.zh.srt", [{**c, "text": "譯文 PlexMind"} for c in cues])
     write(media / "Show - S01E02.fr.srt", [{**c, "text": "bonjour"} for c in cues])
-    jumps = lambda t: -32.0 if t < 400 else (2.0 if t < 900 else 9.0)
+    jumps = lambda t: -32.0 if t < 400 else (12.0 if t < 900 else 40.0)
     info, transcribe = fake_audio(cues, jumps)
     with patch.object(sync, "probe", lambda v: info), patch.object(sync, "transcribe_window", transcribe):
         sync.scan(str(data / "list"), None)
@@ -284,3 +285,60 @@ def test_inconclusive_windows_get_two_more_listens():
         result = sync.check_one(Path("v.mkv"), Path("v.en.srt"), "en", cues, info, {})
     assert len(calls) == 5
     assert result["verdict"] == "shifted" and abs(result["a"] - 20.0) < 0.5
+
+# --- the rules added after the first library runs (v1.0.3) -------------------
+
+def _w(*offsets):
+    return [{"t": 150 + 450 * i, "speech": 10, "diffs": [o] * 6} for i, o in enumerate(offsets)]
+
+
+def test_one_part_out_of_step_is_reported_not_replaced():
+    # Beavis and Butt-Head S01E13 and Below Deck on the server: a different cold open.
+    assert sync.verdict(_w(-3.43, 0.0, 0.0))["verdict"] == "partly_off"
+    assert sync.verdict(_w(0.38, -0.06, 4.7))["verdict"] == "partly_off"
+
+
+def test_small_offsets_are_only_reported():
+    for offsets in ((1.83, 0.31), (-1.41, -0.01), (-1.83, -0.12, 0.04), (1.19, -0.14, 0.94), (-1.99, -1.38)):
+        assert sync.verdict(_w(*offsets))["verdict"] in ("slightly_off", "ok"), offsets
+
+
+def test_real_drift_and_big_offsets_still_count():
+    assert sync.verdict(_w(14.9, 56.0, 98.5))["verdict"] in ("stretched", "different_cut")   # The Rookie
+    assert sync.verdict(_w(12.6, 12.5, 12.5))["verdict"] == "shifted"
+    assert sync.verdict(_w(-33.35, -11.0, 11.06))["verdict"] == "stretched"                   # Scrubs S01E01
+
+
+def test_nothing_changes_when_the_subtitle_may_be_for_the_default_audio(library):
+    # SAKAMOTO DAYS / Scrubs: the default audio is not English; an English
+    # subtitle off against the English dub may be right for the default audio.
+    media, data = library
+    cues = episode()
+    (media / "Anime - S01E01.mkv").write_bytes(b"v")
+    write(media / "Anime - S01E01.en.srt", cues)
+    before = (media / "Anime - S01E01.en.srt").read_text()
+    info, transcribe = fake_audio(cues, lambda t: 12.5, default="de")
+    with patch.object(sync, "probe", lambda v: info), patch.object(sync, "transcribe_window", transcribe):
+        sync.scan(str(data / "list"), None)
+    assert (media / "Anime - S01E01.en.srt").read_text() == before
+    assert sync.summary()["problems"][0]["action"].startswith("reported (the default audio is de")
+
+
+def test_text_mismatch_with_several_audio_languages_is_not_replaced(library):
+    media, data = library
+    cues = episode()
+    (media / "Show - S02E01.mkv").write_bytes(b"v")
+    write(media / "Show - S02E01.en.srt", cues)
+    info, _ = fake_audio(cues, lambda t: 0.0)
+    unrelated = lambda video, track, start, lang: [{"start": i * 4.0, "text": f"something else entirely said here {i} xx{i} yy{i}"} for i in range(10)]
+    with patch.object(sync, "probe", lambda v: info), patch.object(sync, "transcribe_window", unrelated):
+        sync.scan(str(data / "list"), None)
+    assert (media / "Show - S02E01.en.srt").exists()
+    assert (data / "list").read_text() == ""
+
+
+def test_retranscription_reads_its_whole_list_first():
+    script = (ROOT / "scripts" / "transcribe.sh").read_text(encoding="utf-8")
+    body = script.split("run_subtitle_sync() {", 1)[1].split("\n}\n", 1)[0]
+    assert 'mapfile -t videos < "$list"' in body
+    assert 'process_video "$video" < /dev/null' in body

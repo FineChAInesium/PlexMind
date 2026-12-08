@@ -349,9 +349,12 @@
               <h3 class="font-semibold mb-4">Translation Settings</h3>
               <div class="space-y-4">
                 <div>
-                  <label class="text-xs text-slate-400 mb-1.5 block">Languages for this run</label>
-                  <input id="target-langs" class="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-violet-500/50" placeholder="Server default">
-                  <p class="text-[11px] text-slate-500 mt-1.5">Comma-separated language codes, used only when you press Start. Scheduled runs use the server setting (<code>TARGET_LANGUAGES</code>). Leave blank for the server setting.</p>
+                  <label class="text-xs text-slate-400 mb-1.5 block">Languages</label>
+                  <div class="flex gap-2">
+                    <input id="target-langs" class="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-violet-500/50" placeholder="e.g. zh,es-MX">
+                    <button id="save-target-langs" class="shrink-0 rounded-xl bg-violet-600 hover:bg-violet-500 px-3.5 text-sm font-medium">Save</button>
+                  </div>
+                  <p id="target-langs-note" class="text-[11px] text-slate-500 mt-1.5">Comma-separated language codes. Save to use them for every run, scheduled ones too; save it empty to go back to the server setting.</p>
                 </div>
                 <div class="rounded-xl bg-slate-900 border border-slate-700 p-3 text-xs text-slate-400">
                   <i data-lucide="info" class="w-3.5 h-3.5 inline mr-1 text-violet-400"></i>
@@ -686,14 +689,40 @@ async function fetchHealth() {
 }
 
 let translationTargetsLoaded = false;
-function syncTranslationTargets(health) {
-  if (translationTargetsLoaded) return;
-  const configured = health?.scripts?.target_languages;
-  if (!Array.isArray(configured) || !configured.length) return;
+function showTranslationTargets(data) {
   const input = document.getElementById('target-langs');
-  input.value = configured.join(',');
-  input.placeholder = 'BCP-47 tags, comma-separated';
+  input.value = (data.languages || []).join(',');
+  const note = document.getElementById('target-langs-note');
+  note.textContent = data.saved && data.saved.length
+    ? `Saved: every run, scheduled ones too, uses these. Save it empty to go back to the server setting (${(data.server_default || []).join(',') || 'none'}).`
+    : 'From the server setting (TARGET_LANGUAGES). Change and Save to use other languages for every run, scheduled ones too.';
   translationTargetsLoaded = true;
+}
+async function syncTranslationTargets(health) {
+  if (translationTargetsLoaded) return;
+  if (DEMO) {
+    const configured = health?.scripts?.target_languages;
+    if (Array.isArray(configured)) showTranslationTargets({ languages: configured });
+    return;
+  }
+  try {
+    const res = await apiFetch(`${API_BASE}/api/translation/languages`, { signal: AbortSignal.timeout(8000) });
+    if (res.ok) showTranslationTargets(await res.json());
+  } catch {}
+}
+async function saveTranslationTargets() {
+  const value = document.getElementById('target-langs').value.trim();
+  try {
+    const res = await apiFetch(`${API_BASE}/api/translation/languages`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ target_languages: value }), signal: AbortSignal.timeout(8000) });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(Array.isArray(data.detail) ? data.detail[0]?.msg : (data.detail || `HTTP ${res.status}`));
+    showTranslationTargets(data);
+    toast(value ? `Translating into ${data.languages.join(', ')} from now on` : 'Back to the server setting');
+  } catch (error) {
+    toast(`Could not save the languages: ${error.message}`, 'error');
+  }
 }
 
 function fmtCount(value) {
@@ -2204,11 +2233,12 @@ async function refreshScriptLog(job, logEl) {
       pre.textContent = `Could not load the report: ${error.message}`;
     }
   }
+  document.getElementById('save-target-langs').onclick = withLoading(document.getElementById('save-target-langs'), saveTranslationTargets);
   document.getElementById('refresh-maint-report').onclick = withLoading(document.getElementById('refresh-maint-report'), loadMaintenanceReport);
   loadMaintenanceReport();
 
   // Subtitle sync
-  const SYNC_LABELS = { ok: 'in sync', shifted: 'shifted', stretched: 'drifting', different_cut: 'another cut', inconclusive: 'not enough speech', plexmind: 'made by PlexMind' };
+  const SYNC_LABELS = { ok: 'in sync', slightly_off: 'slightly off', partly_off: 'off in one part', shifted: 'shifted', stretched: 'drifting', different_cut: 'another cut', inconclusive: 'not enough speech', plexmind: 'made by PlexMind' };
   function renderSubtitleSync(data) {
     document.getElementById('sync-mode').value = data.mode || 'fix';
     const c = data.counts || {};

@@ -1,7 +1,7 @@
 #!/bin/bash
 # ==============================================================================
 # transcribe.sh — Library Transcription Backfill
-# Version: 1.0.2 — PlexMind release line
+# Version: 1.0.3 — PlexMind release line
 #
 # Scans Movies and TV directories, transcribes via Whisper ASR API.
 # Features: language profiling, bilingual VIP handling, hallucination
@@ -159,13 +159,17 @@ run_subtitle_sync() {
     [ -s "$list" ] || { rm -f "$list"; return 0; }
     count=$(wc -l < "$list")
     log "Transcribing again ${count} video(s) whose subtitle was for another release..."
+    # Read the list first: something in process_video reads stdin, which
+    # swallowed the rest of a list fed to the loop on stdin.
+    local -a videos=()
+    mapfile -t videos < "$list"
     SYNC_RETRANSCRIBE=1
-    while IFS= read -r video; do
+    for video in "${videos[@]}"; do
         [ -n "$video" ] || continue
         check_runtime
         TOTAL_SCANNED=$((TOTAL_SCANNED+1))
-        process_video "$video"
-    done < "$list"
+        process_video "$video" < /dev/null
+    done
     SYNC_RETRANSCRIBE=0
     rm -f "$list"
 }
@@ -590,6 +594,18 @@ PYEOF
     [ "$REM" -gt 0 ] && { log "  Hallucinations: -${REM}"; HALLUCINATIONS_CLEANED=$((HALLUCINATIONS_CLEANED + REM)); }
     detect_music_cues "$TEMP_OUTPUT_FILE" "strip" >/dev/null
     normalize_timestamps "$TEMP_OUTPUT_FILE" >/dev/null
+    # One line per sentence instead of Whisper's cut points, so a conversation
+    # is not merged into one line.
+    local RESEGMENTED
+    RESEGMENTED=$(python3 "$(script_helper whisper_cues.py)" resegment "$TEMP_OUTPUT_FILE" 2>/dev/null); RESEGMENTED="${RESEGMENTED:-0}"
+    [ "$RESEGMENTED" -gt 0 ] 2>/dev/null && log "  Lines: rebuilt ${RESEGMENTED} stretch(es) of speech at sentence ends"
+    # An English dub can keep lines in another language as spoken: translate
+    # those stretches of audio into English with Whisper.
+    if [ "$PROCESSING_MODE" = "ENGLISH" ] && [ "${TRANSLATE_FOREIGN_LINES:-1}" = "1" ]; then
+        local FOREIGN_LINES
+        FOREIGN_LINES=$(python3 "$(script_helper whisper_cues.py)" foreign "$TEMP_OUTPUT_FILE" "$VIDEO_FILE" "$AUDIO_MAP" "$WHISPER_API_URL" < /dev/null 2>/dev/null); FOREIGN_LINES="${FOREIGN_LINES:-0}"
+        [ "$FOREIGN_LINES" -gt 0 ] 2>/dev/null && log "  Foreign lines: translated ${FOREIGN_LINES} line(s) into English"
+    fi
     local READABILITY_FIXES
     READABILITY_FIXES=$(format_srt_readability "$TEMP_OUTPUT_FILE"); READABILITY_FIXES="${READABILITY_FIXES:-0}"
     [ "$READABILITY_FIXES" -gt 0 ] && log "  Readability formatting: ${READABILITY_FIXES} cue adjustment(s)"
@@ -718,7 +734,7 @@ PYEOF
 # MAIN
 # ==============================================================================
 log "========================================================="
-log "Transcription Backfill v1.0.2 (containerized)"
+log "Transcription Backfill v1.0.3 (containerized)"
 log "Schedule: launched by PlexMind; max runtime: ${MAX_RUNTIME_MINUTES:-0}m; retention: ${LOG_RETENTION_DAYS}d; RUN_NOW=${RUN_NOW}"
 log "========================================================="
 check_dependencies curl ffmpeg ffprobe python3

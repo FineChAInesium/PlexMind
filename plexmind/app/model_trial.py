@@ -285,7 +285,13 @@ STATE: dict = {"status": "idle"}
 
 
 def target_languages() -> list[str]:
-    langs = [l.strip() for l in os.getenv("TARGET_LANGUAGES", "zh,es-MX").split(",") if l.strip()]
+    """The languages translation uses: saved on the dashboard, else TARGET_LANGUAGES."""
+    try:
+        saved = json.loads((Path(os.getenv("DATA_DIR", "/app/data")) / "translation_settings.json")
+                           .read_text(encoding="utf-8")).get("target_languages") or []
+    except (OSError, ValueError, AttributeError):
+        saved = []
+    langs = [l.strip() for l in (saved or os.getenv("TARGET_LANGUAGES", "zh,es-MX").split(",")) if l.strip()]
     return langs[:MAX_LANGUAGES] or ["zh"]
 
 

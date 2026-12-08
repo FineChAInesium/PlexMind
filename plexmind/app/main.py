@@ -163,7 +163,7 @@ limiter = Limiter(key_func=get_remote_address)
 app = FastAPI(
     title="PlexMind",
     description="llama.cpp powered movie/TV recommendation engine for Plex",
-    version="1.0.2",
+    version="1.0.3",
     lifespan=lifespan,
 )
 app.state.limiter = limiter
@@ -1142,6 +1142,59 @@ def subtitle_sync_settings(request: SubtitleSyncSettings):
     except OSError as exc:
         raise HTTPException(status_code=500, detail="Could not save the setting") from exc
     return subtitle_sync_status()
+
+
+_LANGUAGE_TAG = re.compile(r"[a-z]{2,3}(?:-[A-Za-z]{2,8})?")
+
+
+def _translation_settings_path() -> Path:
+    return Path(os.getenv("DATA_DIR", "/app/data")) / "translation_settings.json"
+
+
+def _language_list(raw: str | None) -> list[str]:
+    return [item.strip() for item in str(raw or "").split(",") if item.strip()]
+
+
+def _translation_languages() -> dict:
+    try:
+        saved = json.loads(_translation_settings_path().read_text(encoding="utf-8")).get("target_languages") or []
+    except (OSError, ValueError, AttributeError):
+        saved = []
+    default = _language_list(os.getenv("TARGET_LANGUAGES", "zh,es-MX"))
+    return {"languages": saved or default, "saved": saved, "server_default": default}
+
+
+class TranslationLanguages(BaseModel):
+    target_languages: str = Field(max_length=200)  # blank: back to TARGET_LANGUAGES
+
+    @field_validator("target_languages")
+    @classmethod
+    def validate_languages(cls, value: str) -> str:
+        languages = _language_list(value)
+        if len(languages) > 10 or any(not _LANGUAGE_TAG.fullmatch(item) for item in languages):
+            raise ValueError("target_languages must be up to 10 comma-separated language tags, e.g. zh,es-MX")
+        return ",".join(languages)
+
+
+@app.get("/api/translation/languages", dependencies=[Depends(_require_key)])
+def translation_languages():
+    """Languages translation uses: the saved choice, else TARGET_LANGUAGES."""
+    return _translation_languages()
+
+
+@app.post("/api/translation/languages", dependencies=[Depends(_require_key)])
+def save_translation_languages(request: TranslationLanguages):
+    """Save the languages every translation run uses, scheduled ones too.
+    A blank value goes back to the server's TARGET_LANGUAGES."""
+    path = _translation_settings_path()
+    try:
+        if request.target_languages:
+            llm_client._write_json(path, {"target_languages": _language_list(request.target_languages)})
+        else:
+            path.unlink(missing_ok=True)
+    except OSError as exc:
+        raise HTTPException(status_code=500, detail="Could not save the languages") from exc
+    return _translation_languages()
 
 
 @app.get("/api/maintenance/report", dependencies=[Depends(_require_key)])

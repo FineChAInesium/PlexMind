@@ -58,6 +58,8 @@ VIDEO_EXTS = (".mkv", ".mp4", ".avi", ".mov", ".wmv", ".m4v")
 
 MAX_OK_OFFSET = 1.0       # seconds: closer than this reads as in sync
 MAX_FIT_ERROR = 1.0       # seconds a shift/stretch may miss any window by
+SLIGHT_OFFSET = 2.5       # seconds: off by no more than this is reported, never changed
+MIN_STRETCH = 0.0008      # smallest real frame-rate drift (24 vs 23.976 fps is 0.001)
 WINDOW_SECONDS = 45
 WINDOW_POSITIONS = (0.12, 0.50, 0.85)
 EXTRA_POSITIONS = (0.30, 0.70)   # when the first three windows do not agree
@@ -193,21 +195,30 @@ def verdict(windows: list[dict]) -> dict:
     # up to 1.5 s is still in sync when the windows average under 0.6 s.
     if max(absolute) <= MAX_OK_OFFSET or (max(absolute) <= 1.5 and statistics.mean(absolute) <= 0.6):
         return {**result, "verdict": "ok"}
-    if max(o for _, o in good) - min(o for _, o in good) <= MAX_FIT_ERROR:
+    spread = max(o for _, o in good) - min(o for _, o in good)
+    # Under SLIGHT_OFFSET everywhere: noticeable at most; never worth rewriting.
+    if max(absolute) <= SLIGHT_OFFSET and spread <= SLIGHT_OFFSET:
+        return {**result, "verdict": "slightly_off", "why": f"within {max(absolute):.1f} s"}
+    if spread <= MAX_FIT_ERROR:
         a = statistics.mean(o for _, o in good)
         return {**result, "verdict": "shifted", "a": round(a, 3), "b": 0.0,
                 "why": f"{abs(a):.1f} s {'late' if a > 0 else 'early'} throughout"}
+    # In sync in most places but not one: another intro, recap or ending,
+    # not another cut. The rest of the subtitle is right; leave it.
+    in_sync = sum(1 for o in absolute if o <= MAX_OK_OFFSET)
+    if in_sync >= 2 or (in_sync == 1 and len(good) == 2):
+        return {**result, "verdict": "partly_off",
+                "why": f"in sync except around {int(next(t for t, o in good if abs(o) > MAX_OK_OFFSET) // 60)} min"}
     if len(good) >= 3:
         ts, os_ = [t for t, _ in good], [o for _, o in good]
         mt, mo = statistics.mean(ts), statistics.mean(os_)
         var = sum((t - mt) ** 2 for t in ts)
         b = sum((t - mt) * (o - mo) for t, o in good) / var if var else 0.0
         a = mo - b * mt
-        if abs(b) < 0.1 and max(abs(a + b * t - o) for t, o in good) <= MAX_FIT_ERROR:
+        if MIN_STRETCH <= abs(b) < 0.1 and max(abs(a + b * t - o) for t, o in good) <= MAX_FIT_ERROR:
             return {**result, "verdict": "stretched", "a": round(a, 3), "b": round(b, 6),
                     "why": f"drifts {b * 3600:+.0f} s per hour (a different frame rate)"}
     return {**result, "verdict": "different_cut", "why": "the offset changes from scene to scene (another edit)"}
-
 
 def speech_windows(cues: list[dict], segments_by_window: list[tuple[float, list[dict]]]) -> list[dict]:
     """Match each spoken line to the subtitle line with the most words in common."""
@@ -285,6 +296,11 @@ def probe(video: Path) -> dict:
               "default": bool((s.get("disposition") or {}).get("default"))}
              for s in data.get("streams", []) if s.get("codec_type") == "audio"]
     return {"duration": float((data.get("format") or {}).get("duration") or 0), "audio": audio}
+
+
+def default_track(info: dict) -> dict | None:
+    audio = info.get("audio") or []
+    return next((s for s in audio if s["default"]), audio[0] if audio else None)
 
 
 def audio_track(info: dict, lang: str) -> int | None:
@@ -420,6 +436,7 @@ def check_one(video: Path, sub: Path, lang: str, cues: list[dict], info: dict, v
             segments.sort(key=lambda s: s[0])
             result = verdict(speech_windows(cues, segments))
         result["method"] = f"speech (audio track {track})"
+        result["track"] = track
         return result
     reference = verified.get(str(video))
     if reference:
@@ -435,8 +452,21 @@ def act(result: dict, video: Path, sub: Path, lang: str, cues: list[dict], info:
     v = result["verdict"]
     if v in ("ok", "inconclusive"):
         return "none"
+    if v in ("slightly_off", "partly_off"):
+        return "reported"
     if not fix:
         return "reported"
+    track = result.get("track")
+    default = default_track(info)
+    if track is not None and default is not None and track != default["index"] \
+            and default["lang"] not in ("", lang):
+        # The subtitle may be timed for the audio Plex plays by default (an
+        # English subtitle for Japanese audio); judged against the dub, it
+        # only looks wrong. Leave it to a person.
+        return f"reported (the default audio is {default['lang']}; this subtitle may be timed for it)"
+    languages = {s["lang"] for s in info["audio"] if s["lang"]}
+    if v == "different_cut" and "does not match" in result.get("why", "") and len(languages) > 1:
+        return "reported (the video has audio in several languages)"
     if v in ("shifted", "stretched"):
         a, b = result["a"], result["b"]
         for path in [sub] + plexmind_translations(video, sub):

@@ -1,5 +1,16 @@
 # Changelog
 
+## v1.0.3 - 2026-12-08
+
+- Subtitle sync check, after its first runs on a real library:
+  - Re-transcription after a replacement stopped after the first video (the list was read on the same input the per-video step reads), which left videos without an English subtitle. It now reads the whole list first.
+  - It only changes a subtitle when the audio it was checked against is the one Plex plays by default. An English subtitle on a video whose default audio is Japanese, Swedish or German (anime with an English dub, for example) is timed for that audio and only looked wrong against the dub: it is now reported, not shifted or replaced.
+  - Text that does not match the speech no longer leads to a replacement when the video has audio in several languages.
+  - A subtitle in sync in most places but not one (another cold open or recap) is reported as "off in one part"; one off by under 2.5 s is reported as "slightly off". Neither is changed. A stretch needs a real frame-rate drift.
+  - The first three nightly runs on the author's server replaced or retimed 248 files under the old rules; all were restored.
+- Whisper transcripts: lines are rebuilt one sentence each, instead of Whisper's cut every few seconds, so two people talking are no longer merged into one line and sentences are not split across lines.
+- Lines spoken in another language inside an English audio track (Carla's Spanish in Scrubs) are translated into English by Whisper from that stretch of audio, keeping the timing. Set `TRANSLATE_FOREIGN_LINES=0` to keep them as spoken.
+- Translation languages can be saved on the Translate page. Before, the box only applied to a run started by hand and reset to `TARGET_LANGUAGES` on every page load, so removing a language never stuck; the saved choice now applies to every run, scheduled ones too, and to the Model Trial.
 ## v1.0.2 - 2026-12-04
 
 - Subtitle sync check. Downloaded subtitles can be timed for another release of a video (Scrubs: a German WEB release with English subtitles from another edit). At the end of each transcription run, while Whisper is up, PlexMind listens to three short parts of each downloaded subtitle's video, in the subtitle's language, and compares what is said with the subtitle:
