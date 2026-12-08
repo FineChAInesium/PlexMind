@@ -89,6 +89,14 @@ def test_chinese_never_breaks_inside_a_latin_word():
     assert len(lines) == 2 and "Booking.com" in "".join(lines) and all("Booking.com" in l or "Booking" not in l for l in lines)
 
 
+def test_three_or_four_short_rows_become_two():
+    zh = tidy.wrap_lines(["每次選舉之夜，總讓人覺得，", "民調其實", "有點不准。"], "zh")
+    assert len(zh) == 2 and "".join(zh) == "每次選舉之夜，總讓人覺得民調其實有點不准。"
+    es = tidy.wrap_lines(["Tenemos que ser realmente honestos en la", "profesión de las encuestas: se cometieron",
+                          "algunos errores reales en esta elección y", "grandes fallos."], "es-MX")
+    assert len(es) == 2
+
+
 def test_short_chinese_line_unchanged():
     assert tidy.wrap_lines(["你喜歡這回音嗎？"], "zh") == ["你喜歡這回音嗎？"]
 

@@ -237,7 +237,7 @@ def wrap_lines(lines: list[str], lang: str) -> list[str]:
     """At most two lines, each within the limit where possible; dialogue
     lines ("- Hi." / "- Hey.") and styled text keep their own breaks."""
     limit = 16 if lang.lower().startswith("zh") else 42
-    if all(_width(line) <= limit for line in lines):
+    if len(lines) <= 2 and all(_width(line) <= limit for line in lines):
         return lines
     if any(line.lstrip().startswith(("-", "–", "—")) for line in lines) or any("{\\" in line for line in lines):
         return lines
