@@ -1,5 +1,13 @@
 # Changelog
 
+## v1.0.6 - 2026-12-08
+
+From checking v1.0.5's output on the server.
+
+- A translated line spread over three or four short rows is joined into two. 796 lines were.
+- The library pass repairs older PlexMind translations whose cues ran together or held later cues inline, which put cue numbers and timings on screen. 164 files had them; none are left.
+- The library pass also covers PlexMind translations of downloaded English subtitles, and running it again changes nothing.
+
 ## v1.0.5 - 2026-12-08
 
 From a quality audit of the library's subtitles. The translations read well; the problems were in timing and layout.
@@ -9,10 +17,10 @@ From a quality audit of the library's subtitles. The translations read well; the
   - Filler Whisper makes up over music ("Thank you.", "Bye.", "Thanks for watching!") is dropped when it lasts 8 seconds or more.
   - English lines with another script mixed in ("if your同 forts Paper") are dropped: Whisper misheard music or crosstalk. 470 files had some.
   - A fast line too long for one row is now broken in two. It used to stay one line of up to 84 characters.
-- Translations are wrapped onto two lines: 16 characters a line for Chinese, 42 for other languages. They were never wrapped, and 15% of Chinese lines were too long. Timing is unchanged. A line spread over three or four short rows is joined into two.
-- The library pass also repairs 164 older PlexMind translations whose cues ran together or held later cues inline, which put cue numbers and timings on screen. It now covers translations of downloaded English subtitles too, and a second pass changes nothing.
+- Translations are wrapped onto two lines: 16 characters a line for Chinese, 42 for other languages. They were never wrapped, and 15% of Chinese lines were too long. Timing is unchanged.
 - The Mexican Spanish translation avoids "coger", which is vulgar in Mexico.
 - `subtitle_tidy.py library --apply` applies the same fixes to PlexMind's existing subtitles. It copies every file it changes to `quarantine/tidy-backups-<time>/` first.
+
 ## v1.0.4 - 2026-12-08
 
 Fixes from an audit of the whole suite for problems like the Whisper outage: things that stop working without saying so.

@@ -1,7 +1,7 @@
 #!/bin/bash
 # ==============================================================================
 # watermark.sh — SRT Mass Watermark Injector
-# Version: 1.0.5 — PlexMind release line
+# Version: 1.0.6 — PlexMind release line
 #
 # Recursively scans for .srt files and safely prepends a 5-second
 # watermark block to the beginning of the file.
