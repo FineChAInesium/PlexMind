@@ -69,10 +69,45 @@ def _split_run_on(block: str) -> list[str]:
     return ["\n".join(lines[a:b]) for a, b in zip(edges, edges[1:])]
 
 
+# A cue whose text holds later cues inline, numbers and timings included
+# ("你在做什麼？5600:03:59,120 --> 00:04:00,120嗎啡。"), from an older translator
+# that let the model return SRT. The number is as short as the fixed-format
+# timing after it allows.
+_EMBEDDED = re.compile(r"(\d+?)\s*(\d{2}:\d{2}:\d{2},\d{3})\s*-->\s*(\d{2}:\d{2}:\d{2},\d{3})")
+
+
+def _unembed(cues: list[dict]) -> list[dict]:
+    out, extra = [], []
+    for cue in cues:
+        body = "\n".join(cue["lines"])
+        matches = list(_EMBEDDED.finditer(body))
+        if not matches:
+            out.append(cue)
+            continue
+        head = body[:matches[0].start()]
+        if head.strip():
+            out.append({**cue, "lines": [l for l in head.split("\n") if l.strip()]})
+        for m, nxt in zip(matches, matches[1:] + [None]):
+            text = body[m.end():nxt.start() if nxt else len(body)]
+            lines = [l for l in text.split("\n") if l.strip()]
+            if lines:
+                extra.append({"start": _seconds(m[2]), "end": _seconds(m[3]), "lines": lines})
+    starts = [c["start"] for c in out]
+    for cue in extra:   # a cue that also exists on its own is kept once
+        if not any(abs(s - cue["start"]) <= 0.05 for s in starts):
+            out.append(cue)
+            starts.append(cue["start"])
+    return sorted(out, key=lambda c: c["start"]) if extra else out
+
+
 def run_on(text: str) -> bool:
-    """True if some cues in TEXT run together without a blank line."""
+    """True if some cues in TEXT run together without a blank line, or hold
+    other cues inline."""
     text = text.replace("\r\n", "\n").replace("\r", "\n")
-    return any(len(_split_run_on(block)) > 1 for block in re.split(r"\n[ \t]*\n", text.strip()))
+    blocks = re.split(r"\n[ \t]*\n", text.strip())
+    if any(len(_split_run_on(block)) > 1 for block in blocks):
+        return True
+    return any(_EMBEDDED.search("\n".join(block.split("\n")[2:])) for block in blocks)
 
 
 def parse(text: str) -> list[dict]:
@@ -92,7 +127,7 @@ def parse(text: str) -> list[dict]:
         body = [line.rstrip() for line in lines[at + 1:] if line.strip()]
         if body:
             cues.append({"start": start, "end": end, "lines": body})
-    return cues
+    return _unembed(cues)
 
 
 def render(cues: list[dict]) -> str:
@@ -276,6 +311,8 @@ def wrap_lines(lines: list[str], lang: str) -> list[str]:
         new = [text]
     else:
         new = _split_cjk(text) if lang.lower().startswith("zh") else _split_words(text)
+        if len(lines) == 2 and max(map(_width, new)) >= max(map(_width, lines)):
+            return lines      # already two rows, and splitting again would not make them shorter
     if italic:
         new = [f"<i>{line}</i>" for line in new]
     return new
@@ -323,6 +360,7 @@ def library(apply: bool) -> int:
               "translation lines retimed or dropped": 0, "files rewrapped": 0, "lines rewrapped": 0,
               "files changed": 0, "files with run-together cues repaired": 0}
     # Every file is copied here before it is rewritten, under its full path.
+    handled: set = set()
     backup_dir = Path(os.getenv("DATA_DIR", "/app/data")) / "quarantine" / f"tidy-backups-{time.strftime('%Y%m%d-%H%M%S')}"
     for root in roots:
         for english in root.rglob("*.en.srt"):
@@ -361,6 +399,7 @@ def library(apply: bool) -> int:
                 totals["translation lines retimed or dropped"] += retimed
                 tnew, twrapped = wrap(tnew, lang)
                 files.append((other, tcues, tnew, bool(retimed) or bool(twrapped) or run_on(other_text), twrapped))
+            handled.update(p for p, *_ in files)
             for path, old, new_cues, changed, wrapped_count in files:
                 if wrapped_count:
                     totals["files rewrapped"] += 1
@@ -377,6 +416,39 @@ def library(apply: bool) -> int:
                             _write(str(path), new_cues)
                         except OSError as exc:
                             print(f"could not write {path}: {exc}", file=sys.stderr)
+    # PlexMind translations of a downloaded English subtitle (no watermark on
+    # the English): no timing to carry over, but they still get line breaks
+    # and run-together cues repaired.
+    for root in roots:
+        for path in root.rglob("*.srt"):
+            lang = lang_of(path)
+            if lang in ("en", "") or path in handled or "ai-" in lang:
+                continue
+            stem = path.name[:-len(f".{lang}.srt")]
+            if any(path.parent.glob(f"{glob_escape(stem)}.*.temp")):
+                continue
+            try:
+                text = path.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                continue
+            if not search or search not in text.casefold():
+                continue
+            new_cues, wrapped = wrap(parse(text), lang)
+            repaired = run_on(text)
+            if not (wrapped or repaired) or not new_cues:
+                continue
+            totals["files rewrapped"] += bool(wrapped)
+            totals["lines rewrapped"] += wrapped
+            totals["files changed"] += 1
+            totals["files with run-together cues repaired"] += repaired
+            if apply:
+                try:
+                    backup = backup_dir / path.relative_to(path.anchor)
+                    backup.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(path, backup)
+                    _write(str(path), new_cues)
+                except OSError as exc:
+                    print(f"could not write {path}: {exc}", file=sys.stderr)
     for key, value in totals.items():
         print(f"{key}: {value}")
     print(f"applied; originals copied to {backup_dir}" if apply else "dry run: nothing written")

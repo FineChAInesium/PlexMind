@@ -267,3 +267,55 @@ def test_library_repairs_run_together_translation(tmp_path, capsys):
     out = capsys.readouterr().out
     assert "files with run-together cues repaired: 1" in out
     assert not tidy.run_on((show / "Show - S01E01.zh.srt").read_text(encoding="utf-8"))
+
+
+def test_wrapping_twice_changes_nothing():
+    lines = ["我想把這些女士推離舒適圈，強迫她們與原本不會接觸的人互動，然後看看會發生什麼事情。"]
+    once = tidy.wrap_lines(lines, "zh")
+    assert tidy.wrap_lines(once, "zh") == once
+    es = tidy.wrap_lines(["Quería sacar a estas mujeres de su zona de confort, y obligarlas a convivir con gente nueva y distinta."], "es-MX")
+    assert tidy.wrap_lines(es, "es-MX") == es
+
+
+def test_library_fixes_translation_of_a_downloaded_english(tmp_path, capsys):
+    show, _ = _setup(tmp_path)
+    english = show / "Show - S01E01.en.srt"
+    english.write_text(ENGLISH.replace("Brought to you by PlexMind", "Downloaded"), encoding="utf-8")
+    broken = CHINESE.replace("謝謝。\n\n2", "謝謝。\n2")
+    (show / "Show - S01E01.zh.srt").write_text(broken, encoding="utf-8")
+    _library(tmp_path, True)
+    assert "files with run-together cues repaired: 1" in capsys.readouterr().out
+    zh = tidy.parse((show / "Show - S01E01.zh.srt").read_text(encoding="utf-8"))
+    assert len(zh) == 4 and len(zh[3]["lines"]) == 2 and zh[1]["end"] == 29.98   # wrapped and repaired, timing kept
+    assert "Downloaded" in english.read_text(encoding="utf-8")
+
+
+def test_library_twice_changes_nothing_the_second_time(tmp_path, capsys):
+    _setup(tmp_path)
+    _library(tmp_path, True)
+    capsys.readouterr()
+    _library(tmp_path, False)
+    assert "files changed: 0" in capsys.readouterr().out
+
+
+EMBEDDED = """51
+00:03:58,120 --> 00:03:59,120
+你在做什麼？5600:03:59,120 --> 00:04:00,120嗎啡。5700:04:00,120 --> 00:04:01,120我不想要。
+5800:04:01,120 --> 00:04:02,120你得用這個。
+
+56
+00:03:59,120 --> 00:04:00,120
+嗎啡。
+"""
+
+
+def test_cues_written_inline_are_split_out_once():
+    cues = tidy.parse(EMBEDDED)
+    assert [(c["start"], c["lines"]) for c in cues] == [
+        (238.12, ["你在做什麼？"]), (239.12, ["嗎啡。"]), (240.12, ["我不想要。"]), (241.12, ["你得用這個。"])]
+    assert tidy.run_on(EMBEDDED) and not tidy.run_on(tidy.render(cues))
+
+
+def test_a_time_mentioned_in_dialogue_is_not_a_cue():
+    text = "1\n00:00:01,000 --> 00:00:03,000\nMeet me at 10:30, OK?\n"
+    assert tidy.parse(text)[0]["lines"] == ["Meet me at 10:30, OK?"]
