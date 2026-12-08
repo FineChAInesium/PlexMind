@@ -53,11 +53,34 @@ def _stamp(value: float) -> str:
     return f"{ms // 3600000:02d}:{ms // 60000 % 60:02d}:{ms // 1000 % 60:02d},{ms % 1000:03d}"
 
 
+_TIMING_LINE = re.compile(r"^\s*\d+:\d{2}:\d{2}[,.]\d{1,3}\s*-->\s*\d+:\d{2}:\d{2}[,.]\d{1,3}")
+
+
+def _split_run_on(block: str) -> list[str]:
+    """A block holding several cues with no blank line between them (some
+    older translations): split it before each "number / timing" pair, so the
+    numbers and timings do not end up on screen as text."""
+    lines = block.split("\n")
+    starts = [i for i in range(1, len(lines) - 1)
+              if lines[i].strip().isdigit() and _TIMING_LINE.match(lines[i + 1])]
+    if not starts or not any(_TIMING_LINE.match(line) for line in lines[:starts[0]]):
+        return [block]
+    edges = [0] + starts + [len(lines)]
+    return ["\n".join(lines[a:b]) for a, b in zip(edges, edges[1:])]
+
+
+def run_on(text: str) -> bool:
+    """True if some cues in TEXT run together without a blank line."""
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    return any(len(_split_run_on(block)) > 1 for block in re.split(r"\n[ \t]*\n", text.strip()))
+
+
 def parse(text: str) -> list[dict]:
     """Cues as {start, end, lines}; a cue keeps its own line breaks."""
     cues = []
     text = text.lstrip("﻿").replace("\r\n", "\n").replace("\r", "\n")
-    for block in re.split(r"\n{2,}", text.strip()):
+    blocks = [part for block in re.split(r"\n[ \t]*\n", text.strip()) for part in _split_run_on(block)]
+    for block in blocks:
         lines = block.strip().split("\n")
         at = next((i for i, line in enumerate(lines) if "-->" in line), None)
         if at is None:
@@ -149,7 +172,8 @@ def tidy_english(cues: list[dict], drop_foreign_script: bool = True, strict: boo
             changes[round(cue["start"], 3)] = None
             continue
         limit = reading_seconds(text)
-        if duration > limit:
+        if duration > limit + 0.01:   # a line trimmed before reads back a hair over
+            limit = round(limit, 3)
             cue = {**cue, "end": cue["start"] + limit}
             changes[round(cue["start"], 3)] = cue["end"]
         out.append(cue)
@@ -297,7 +321,7 @@ def library(apply: bool) -> int:
     search = (os.getenv("WATERMARK_SEARCH") or "PlexMind").strip().casefold()
     totals = {"english files": 0, "english lines dropped": 0, "english lines shortened": 0,
               "translation lines retimed or dropped": 0, "files rewrapped": 0, "lines rewrapped": 0,
-              "files changed": 0}
+              "files changed": 0, "files with run-together cues repaired": 0}
     # Every file is copied here before it is rewritten, under its full path.
     backup_dir = Path(os.getenv("DATA_DIR", "/app/data")) / "quarantine" / f"tidy-backups-{time.strftime('%Y%m%d-%H%M%S')}"
     for root in roots:
@@ -321,7 +345,7 @@ def library(apply: bool) -> int:
             totals["english lines dropped"] += sum(1 for v in changes.values() if v is None)
             totals["english lines shortened"] += sum(1 for v in changes.values() if v is not None)
             new, wrapped = wrap(new, "en")
-            files = [(english, cues, new, bool(changes) or bool(wrapped), wrapped)]
+            files = [(english, cues, new, bool(changes) or bool(wrapped) or run_on(text), wrapped)]
             for other in english.parent.glob(f"{glob_escape(stem)}.*.srt"):
                 if other == english:
                     continue
@@ -336,13 +360,15 @@ def library(apply: bool) -> int:
                 tnew, retimed = apply_changes(tcues, changes)
                 totals["translation lines retimed or dropped"] += retimed
                 tnew, twrapped = wrap(tnew, lang)
-                files.append((other, tcues, tnew, bool(retimed) or bool(twrapped), twrapped))
+                files.append((other, tcues, tnew, bool(retimed) or bool(twrapped) or run_on(other_text), twrapped))
             for path, old, new_cues, changed, wrapped_count in files:
                 if wrapped_count:
                     totals["files rewrapped"] += 1
                     totals["lines rewrapped"] += wrapped_count
                 if changed and new_cues:
                     totals["files changed"] += 1
+                    if run_on(path.read_text(encoding="utf-8", errors="replace")):
+                        totals["files with run-together cues repaired"] += 1
                     if apply:
                         try:
                             backup = backup_dir / path.relative_to(path.anchor)

@@ -223,3 +223,47 @@ def test_cli_wrap_and_english(tmp_path, capsys):
     assert tidy.main(["subtitle_tidy.py", "english", str(en)]) == 0
     assert capsys.readouterr().out.strip() == "2"
     assert len(tidy.parse(en.read_text(encoding="utf-8"))) == 3
+
+
+RUN_ON = """10
+00:00:42,000 --> 00:00:43,000
+-veronica green
+11
+00:00:43,000 --> 00:00:46,000
+你的開心露營look。
+12
+00:00:46,000 --> 00:00:49,000
+今夜的這套look。
+
+13
+00:00:51,000 --> 00:00:53,000
+這太耀眼了。
+"""
+
+
+def test_run_together_cues_are_split_apart():
+    cues = tidy.parse(RUN_ON)
+    assert [c["lines"] for c in cues] == [["-veronica green"], ["你的開心露營look。"], ["今夜的這套look。"], ["這太耀眼了。"]]
+    assert tidy.run_on(RUN_ON) and not tidy.run_on(tidy.render(cues))
+
+
+def test_a_number_alone_in_dialogue_is_not_a_cue_break():
+    text = "1\n00:00:01,000 --> 00:00:03,000\nPick a number.\n35\n\n2\n00:00:04,000 --> 00:00:05,000\nOK.\n"
+    assert [c["lines"] for c in tidy.parse(text)] == [["Pick a number.", "35"], ["OK."]]
+
+
+def test_second_pass_changes_nothing():
+    cues = [cue(10, 24, "Oh!"), cue(30, 60, "Thank you."), cue(61, 63, "Fine.")]
+    once, _ = tidy.tidy_english(cues)
+    again, changes = tidy.tidy_english(tidy.parse(tidy.render(once)))
+    assert changes == {}
+
+
+def test_library_repairs_run_together_translation(tmp_path, capsys):
+    show, _ = _setup(tmp_path)
+    broken = CHINESE.replace("謝謝。\n\n2", "謝謝。\n2")
+    (show / "Show - S01E01.zh.srt").write_text(broken, encoding="utf-8")
+    _library(tmp_path, True)
+    out = capsys.readouterr().out
+    assert "files with run-together cues repaired: 1" in out
+    assert not tidy.run_on((show / "Show - S01E01.zh.srt").read_text(encoding="utf-8"))
