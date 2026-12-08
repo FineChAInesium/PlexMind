@@ -109,11 +109,15 @@ def _local_accounts(server: PlexServer) -> list[dict]:
 
 
 def server_reachable(timeout: float = 3.0) -> tuple[bool, str]:
-    """(answers, reason) for a quick request to the Plex server itself."""
+    """(usable, reason) for a quick authenticated request to the Plex server.
+    /identity answers without a token, so it showed a revoked token as healthy."""
     try:
-        res = requests.get(f"{PLEX_URL.rstrip('/')}/identity", headers={"Accept": "application/json"}, timeout=timeout)
+        res = requests.get(f"{PLEX_URL.rstrip('/')}/library/sections",
+                           headers={"Accept": "application/json", "X-Plex-Token": PLEX_TOKEN}, timeout=timeout)
     except requests.RequestException as exc:
         return False, type(exc).__name__
+    if res.status_code in (401, 403):
+        return False, "Plex rejected PlexMind's token: sign in again or use Reconnect Plex"
     return (res.status_code == 200, "" if res.status_code == 200 else f"HTTP {res.status_code}")
 
 

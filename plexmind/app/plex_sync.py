@@ -35,7 +35,7 @@ PLAYLIST_MOVIES = "PlexMind Movies"
 PLAYLIST_TV = "PlexMind TV Pilot"
 # Picks nobody has touched are replaced once they are this old, so someone who
 # ignores one set still gets new ones instead of keeping it forever.
-REC_REFRESH_DAYS = int(os.getenv("REC_REFRESH_DAYS", "25"))
+REC_REFRESH_DAYS = int(os.getenv("REC_REFRESH_DAYS", "14"))
 
 log = logging.getLogger("plexmind.plex_sync")
 _track_lock = RLock()
@@ -285,6 +285,7 @@ def _sync_playlist(token: str, user_key: str, recs: list[dict]) -> dict:
                     ep = item.episodes()[0]
                     tv_items.append(ep)
                 except Exception:
+                    unmatched.append(rec.get("title", ""))   # a show with no episodes to pin
                     continue
             else:
                 movie_items.append(item)
@@ -370,7 +371,20 @@ def _sync_playlist(token: str, user_key: str, recs: list[dict]) -> dict:
 # Public API
 # ---------------------------------------------------------------------------
 
-def user_has_engaged_with_recs(user_id: str, user_token: str | None = None, now: datetime | None = None) -> bool:
+def mark_delivered(user_id: str, recs: list[dict], result: dict) -> list[str]:
+    """Suppress the picks that reached Plex, and only those. Returns them."""
+    from app import cache
+    mode = str(result.get("mode", ""))
+    if not mode or mode.endswith("_error") or mode in ("noop", "skipped"):
+        return []
+    missed = {str(t).lower() for t in result.get("unmatched") or []}
+    delivered = [r["title"] for r in recs if r["title"].lower() not in missed]
+    if delivered:
+        cache.mark_shown_recs(user_id, delivered)
+    return delivered
+
+
+def user_has_engaged_with_recs(user_id: str, user_token: str | None = None, now: datetime | None = None) -> bool | None:
     """Whether this user's PlexMind playlists are due to be replaced: True if
     there are none yet, if they watched anything from them, or if the set is
     older than REC_REFRESH_DAYS. False keeps a recent, untouched set.
@@ -394,8 +408,10 @@ def user_has_engaged_with_recs(user_id: str, user_token: str | None = None, now:
                     return True
         return False  # Playlists exist but nothing watched
     except Exception as exc:
-        log.warning("Could not verify recommendation engagement for %s; retaining current set: %s", user_id, exc)
-        return False
+        # Unknown, not "keep": a lasting Plex error used to read as
+        # "recs_unwatched" and quietly skip the user every month.
+        log.warning("Could not check %s's current picks: %s", user_id, exc)
+        return None
 
 
 def sync_to_plex(user_id: str, username: str, recs: list[dict], user_token: str | None = None) -> dict:
@@ -553,8 +569,11 @@ def remove_collection(user_id: str, username: str) -> None:
                 account = _get_account(token)
                 if not account:
                     raise RuntimeError("could not authenticate watchlist account")
+                # Ownership is recorded as guid:plex://..., which the library
+                # index never held: those picks were "removed" yet stayed listed.
+                watchlist = account.watchlist()
                 for identity in previous:
-                    item = index.get(identity)
+                    item = _watchlist_match(watchlist, identity) or index.get(identity)
                     if not item:
                         continue
                     try:

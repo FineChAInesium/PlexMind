@@ -112,8 +112,27 @@ def _save_feedback(data: dict) -> None:
 
 
 def get_user_feedback(user_id: str) -> list[dict]:
+    """The user's feedback, the latest entry per title only: a later "like"
+    replaces an earlier "dislike" instead of the dislike winning forever."""
     with _lock:
-        return _load_feedback().get(str(user_id), [])
+        entries = _load_feedback().get(str(user_id), [])
+    latest: dict[str, dict] = {}
+    for entry in entries:
+        latest[str(entry.get("title", "")).lower()] = entry
+    return list(latest.values())
+
+
+def remove_feedback(user_id: str, title: str | None = None) -> int:
+    """Forget the user's feedback on TITLE, or all of it. Returns entries removed."""
+    with _lock, _process_lock():
+        fb = _load_feedback()
+        uid = str(user_id)
+        before = fb.get(uid, [])
+        kept = [] if title is None else [e for e in before if str(e.get("title", "")).lower() != title.lower()]
+        fb[uid] = kept
+        _save_feedback(fb)
+        cache_invalidate(user_id)
+        return len(before) - len(kept)
 
 
 def add_feedback(user_id: str, title: str, rating: str, note: str = "") -> None:

@@ -174,8 +174,22 @@ def over(limits, margin=0.0):
     return hot
 
 
-def wait(limits, margin, poll=POLL_SECONDS, sleep=time.sleep, clock=time.monotonic):
+def max_hold_seconds(environ=os.environ):
+    """A hold longer than this gives up (exit 3), so a limit set below the
+    normal reading cannot keep a job and its locks forever. 0: no limit."""
+    try:
+        return max(0.0, float(environ.get("THROTTLE_MAX_HOLD_MINUTES", "120"))) * 60
+    except ValueError:
+        return 7200.0
+
+
+class HoldTooLong(Exception):
+    pass
+
+
+def wait(limits, margin, poll=POLL_SECONDS, sleep=time.sleep, clock=time.monotonic, max_hold=None):
     """LIMITS is a list, or a function returning the current list."""
+    max_hold = max_hold_seconds() if max_hold is None else max_hold
     current = limits if callable(limits) else (lambda: limits)
     hot = over(current())
     if not hot:
@@ -189,6 +203,10 @@ def wait(limits, margin, poll=POLL_SECONDS, sleep=time.sleep, clock=time.monoton
         if not hot:
             print(f"THROTTLE: resuming after {(clock() - started) / 60:.0f} min", flush=True)
             return
+        if max_hold and clock() - started >= max_hold:
+            print(f"THROTTLE: giving up after {max_hold / 60:.0f} min: {', '.join(hot)}. "
+                  "Check the limits on the Throttle page.", flush=True)
+            raise HoldTooLong()
         if clock() >= next_note:
             next_note = clock() + NOTE_SECONDS
             print(f"THROTTLE: still holding: {', '.join(hot)}", flush=True)
@@ -202,7 +220,10 @@ def main(argv):
         print("usage: resource_guard.py wait|status", file=sys.stderr)
         return 2
     if configured():
-        wait(configured, resume_margin())
+        try:
+            wait(configured, resume_margin())
+        except HoldTooLong:
+            return 3
     return 0
 
 

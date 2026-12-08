@@ -95,6 +95,8 @@
     <main class="flex-1 p-4 lg:p-6 xl:p-8">
       <!-- DASHBOARD -->
       <section id="page-dashboard" class="page space-y-6">
+        <div id="job-alerts" class="hidden rounded-2xl border border-amber-500/30 bg-amber-500/10 text-amber-100 text-sm p-4 space-y-2"></div>
+        <div id="tmdb-missing" class="hidden rounded-2xl border border-slate-600 bg-slate-800/60 text-slate-300 text-sm p-4">No TMDB_API_KEY is set: recommendations work, but without ratings, and genres come from Plex only. A free key is at themoviedb.org → Settings → API.</div>
         <!-- Health cards -->
         <div class="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
           <!-- Plex -->
@@ -538,6 +540,7 @@
             <div class="pt-2 flex items-center gap-3">
               <button type="submit" class="rounded-xl bg-violet-600 hover:bg-violet-500 px-5 py-2.5 text-sm font-medium flex items-center gap-2 shadow-glow"><i data-lucide="save" class="w-4 h-4"></i>Save Settings</button>
               <button type="button" id="test-conn" class="rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 px-4 py-2.5 text-sm font-medium">Test Connection</button>
+              <button type="button" id="reconnect-plex" title="Sign in with Plex again and pick the server: after a new server address, or when Plex rejects PlexMind's token" class="rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 px-4 py-2.5 text-sm font-medium">Reconnect Plex</button>
             </div>
           </form>
         </div>
@@ -689,9 +692,11 @@ async function fetchHealth() {
 }
 
 let translationTargetsLoaded = false;
+let SAVED_TARGETS = null;
 function showTranslationTargets(data) {
   const input = document.getElementById('target-langs');
   input.value = (data.languages || []).join(',');
+  SAVED_TARGETS = data.languages || [];
   const note = document.getElementById('target-langs-note');
   note.textContent = data.saved && data.saved.length
     ? `Saved: every run, scheduled ones too, uses these. Save it empty to go back to the server setting (${(data.server_default || []).join(',') || 'none'}).`
@@ -771,6 +776,8 @@ function updateHealthUI(h) {
   document.getElementById('llm-status').textContent = llmOk ? 'Ready' : llmStandby ? 'Standby (starts on demand)' : llmStarting ? 'Starting' : h ? 'Not ready' : 'Offline';
   document.getElementById('llm-label').textContent = h ? (h.llm || 'Configured model') : 'API Offline';
   document.getElementById('llm-model-display').value = h ? (h.llm || '') : '';
+  const tmdbNote = document.getElementById('tmdb-missing');
+  if (tmdbNote) tmdbNote.classList.toggle('hidden', !h || h.tmdb_configured !== false);
   document.getElementById('tl-model-label').textContent = h ? (h.llm || 'configured model') : 'configured model';
 
   // Whisper ASR
@@ -837,9 +844,16 @@ async function fetchSchedulerStatus() {
       document.getElementById('stat-schedule').textContent = '—';
     }
     // Pre-fill editor with current cron values
-    if (data.cron_day != null)    document.getElementById('sched-day').value    = data.cron_day;
-    if (data.cron_hour != null)   document.getElementById('sched-hour').value   = data.cron_hour;
-    if (data.cron_minute != null) document.getElementById('sched-minute').value = data.cron_minute;
+    // Fill the editor once, and never while someone is typing in it (the
+    // 30-second poll used to put the old value back mid-edit).
+    const editor = ['sched-day', 'sched-hour', 'sched-minute'].map(id => document.getElementById(id));
+    if (!editor.some(el => el === document.activeElement || el.dataset.dirty)) {
+      if (data.cron_day != null)    editor[0].value = data.cron_day;
+      if (data.cron_hour != null)   editor[1].value = data.cron_hour;
+      if (data.cron_minute != null) editor[2].value = data.cron_minute;
+    }
+    if (data.schedules) renderSchedules(data.schedules, data.script_timezone);
+    renderJobAlerts(data.alerts || {});
     const padHour = value => String(value).padStart(2, '0') + ':00';
     for (const [job, id] of [['translate', 'tl-window-label'], ['transcribe', 'tx-window-label']]) {
       const win = data.script_windows?.[job];
@@ -866,6 +880,71 @@ async function fetchSchedulerStatus() {
     document.getElementById('gpu-status').textContent = 'Reading delayed';
     document.getElementById('gpu-sub').textContent = `Could not read the GPU just now (${error.message || 'timeout'})`;
   }
+}
+
+// ─── Job schedules and alerts ──────────────────────────────────────────────
+let JOB_SCHEDULES = null;
+const WEEKDAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
+const SCHED_NOTES = {
+  'transcribe': 'Starts in this window each day and stops at the max runtime (0: when the backlog is done). Start uses the same max runtime.',
+  'translate': 'Starts in this window each day; a run keeps going through the backlog after the window closes unless the max runtime stops it. Start uses the same max runtime.',
+  'maintenance-audit': 'Reads the library and writes a report. Changes nothing.',
+  'maintenance-dupes': 'Moves duplicate subtitle files to quarantine.',
+  'maintenance-pgs': 'Moves image subtitles to quarantine where a text subtitle of the same language exists.',
+};
+function hourOptions(selected) {
+  return Array.from({ length: 24 }, (_, h) => `<option value="${h}" ${h === selected ? 'selected' : ''}>${String(h).padStart(2, '0')}:00</option>`).join('');
+}
+const SEL = 'bg-slate-900 border border-slate-700 rounded-lg px-2 py-1.5 text-xs focus:outline-none focus:ring-1 focus:ring-violet-500/50';
+function renderSchedules(schedules, tz) {
+  JOB_SCHEDULES = schedules;
+  document.querySelectorAll('[data-sched]').forEach(el => {
+    const job = el.dataset.sched, s = schedules[job];
+    if (!s || el.dataset.dirty) return;
+    const windowJob = 'start_hour' in s;
+    el.innerHTML = `<div class="space-y-2 text-xs">
+      ${windowJob ? `
+        <div class="flex items-center gap-2"><span class="text-slate-400 w-10">From</span><select data-f="start_hour" class="flex-1 ${SEL}">${hourOptions(s.start_hour)}</select></div>
+        <div class="flex items-center gap-2"><span class="text-slate-400 w-10">Until</span><select data-f="end_hour" class="flex-1 ${SEL}">${hourOptions(s.end_hour)}</select></div>
+        <label class="block text-slate-400">Max runtime, minutes (0 = until done)
+          <input data-f="max_runtime" type="number" min="0" max="10080" value="${s.max_runtime}" class="mt-1 w-full ${SEL}"></label>`
+      : `
+        <label class="flex items-center gap-2 text-slate-300"><input data-f="enabled" type="checkbox" class="accent-violet-500" ${s.enabled ? 'checked' : ''}> Run every week</label>
+        <div class="flex gap-2"><select data-f="weekday" class="flex-1 ${SEL}">${WEEKDAYS.map((d, i) => `<option value="${i}" ${i === s.weekday ? 'selected' : ''}>${d}</option>`).join('')}</select>
+          <select data-f="hour" class="w-24 ${SEL}">${hourOptions(s.hour)}</select></div>`}
+      <div class="text-slate-500 leading-relaxed">${escapeHtml(SCHED_NOTES[job] || '')} Times are ${escapeHtml(tz || 'server time')}.</div>
+      <button data-save class="w-full rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 py-1.5 font-medium">Save schedule</button>
+    </div>`;
+    el.querySelectorAll('[data-f]').forEach(input => input.addEventListener('input', () => { el.dataset.dirty = '1'; }));
+    el.querySelector('[data-save]').onclick = async () => {
+      const body = {};
+      el.querySelectorAll('[data-f]').forEach(input => {
+        body[input.dataset.f] = input.type === 'checkbox' ? input.checked : parseInt(input.value, 10);
+      });
+      try {
+        const res = await apiFetch(`${API_BASE}/api/scheduler/jobs/${job}`, {
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(8000) });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(typeof data.detail === 'string' ? data.detail : (data.detail?.[0]?.msg || `HTTP ${res.status}`));
+        delete el.dataset.dirty;
+        renderSchedules(data.schedules, tz);
+        toast('Schedule saved; it applies within 15 minutes');
+      } catch (error) { toast(`Could not save the schedule: ${error.message}`, 'error'); }
+    };
+  });
+}
+function initScheduleWidgets() {
+  document.querySelectorAll('[data-sched]').forEach(el => { el.innerHTML = '<div class="text-xs text-slate-500">Loading schedule…</div>'; });
+}
+const JOB_TITLES = { transcribe: 'Transcription', translate: 'Translation', 'maintenance-audit': 'Library audit', 'maintenance-dupes': 'Duplicate cleanup', 'maintenance-pgs': 'PGS cleanup' };
+function renderJobAlerts(alerts) {
+  const box = document.getElementById('job-alerts');
+  if (!box) return;
+  const entries = Object.entries(alerts);
+  box.classList.toggle('hidden', !entries.length);
+  box.innerHTML = entries.map(([job, a]) => `<div class="flex items-start gap-2"><i data-lucide="alert-triangle" class="w-4 h-4 mt-0.5 shrink-0"></i>
+    <div><b>${escapeHtml(JOB_TITLES[job] || job)}:</b> ${escapeHtml(a.message)} <span class="text-amber-200/70">(since ${escapeHtml(new Date((a.since || a.at) * 1000).toLocaleString())})</span></div></div>`).join('');
+  if (entries.length) lucide.createIcons({ nodes: [box] });
 }
 
 function modelLabel(model) {
@@ -961,10 +1040,13 @@ function renderModelSelector(data) {
   trialSelect.innerHTML = data.models.map(m => `<option value="${escapeHtml(m.id)}">${escapeHtml(m.id)}${m.id === data.current ? ' (in use)' : ''}</option>`).join('');
   trialSelect.value = keep && data.models.some(m => m.id === keep) ? keep
     : (data.models.find(m => m.id !== data.current) || data.models[0] || {}).id || '';
-  select.innerHTML = data.models.map(m => `<option value="${escapeHtml(m.id)}">${escapeHtml(modelLabel(m))}</option>`).join('');
+  const failed = id => trial.trials[id] && !trial.trials[id].verdict?.pass;
+  select.innerHTML = data.models.map(m => `<option value="${escapeHtml(m.id)}" ${failed(m.id) && m.id !== data.current ? 'disabled' : ''}>${escapeHtml(modelLabel(m))}${failed(m.id) ? ' (failed its trial)' : ''}</option>`).join('');
   select.value = data.current;
   select.disabled = data.models.length < 2;
-  note.textContent = data.models.length < 2
+  note.textContent = failed(data.current)
+    ? 'The model in use failed its Model Trial: translations may be rejected or wrong. Pick one that passed.'
+    : data.models.length < 2
     ? 'Only one model is available. Run llama.cpp with --models-dir to choose between several.'
     : data.live ? 'Translation switches at its next file. The first request after a switch takes longer while the model loads.'
     : 'llama.cpp is on standby, so this is the list from when it last ran.';
@@ -1058,11 +1140,17 @@ async function fetchStorage() {
     document.getElementById('storage-bar').style.width = d.used_pct + '%';
     document.getElementById('storage-label').textContent = `${usedTB} TB / ${totalTB} TB`;
     document.getElementById('storage-pct').textContent = `${d.used_pct}%`;
+    document.getElementById('storage-label').title = d.path ? `Disk holding ${d.path}` : '';
+    document.getElementById('storage-label').classList.remove('opacity-50');
     storageReadingLoaded = true;
   } catch {
     if (!storageReadingLoaded) {
       document.getElementById('storage-label').textContent = 'Temporarily unavailable';
       document.getElementById('storage-pct').textContent = '';
+    } else {
+      // Keep the last reading, but do not pass it off as current.
+      document.getElementById('storage-label').classList.add('opacity-50');
+      document.getElementById('storage-label').title = 'Last reading; the latest check failed';
     }
   }
 }
@@ -1185,7 +1273,12 @@ async function generateFor(userId, btn) {
       try { detail = (await sync.json()).detail || detail; } catch {}
       throw new Error(`generated ${recs.length}, but sending to Plex failed: ${detail}`);
     }
-    toast(`${recs.length} recommendations generated and sent to Plex for ${userId}`, 'success');
+    const result = await sync.json().catch(() => ({}));
+    if (result.status === 'partial') {
+      toast(`${recs.length} generated for ${userId}; ${result.delivered ?? 'some'} reached Plex, the rest are not in your library`, 'info');
+    } else {
+      toast(`${recs.length} recommendations generated and sent to Plex for ${userId}`, 'success');
+    }
   } catch (e) {
     toast(`Recommendations for ${userId}: ${e.message || 'unknown error'}`, 'error');
   }
@@ -1456,13 +1549,14 @@ const signin = {
     if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
     return data;
   },
-  async start() {
+  async start(reconnect = false) {
     // Open the window now, in the click, so popup blockers allow it.
     const popup = window.open('', 'plexmind-plex-auth', 'width=600,height=720');
     this.el('signin-btn').disabled = true;
     this.el('signin-servers').classList.add('hidden');
     try {
-      const pin = await this.post('/api/auth/plex/start');
+      const pin = await this.post('/api/auth/plex/start', reconnect ? { reconnect: true } : undefined);
+
       if (popup) popup.location = pin.auth_url;
       this.status('Waiting for you to approve PlexMind in the Plex window…');
       // A blocked pop-up leaves nothing to click, so always offer the link too.
@@ -1471,6 +1565,12 @@ const signin = {
       link.className = 'block mt-2 text-amber-400 hover:text-amber-300 underline';
       link.textContent = popup ? 'No Plex window? Open Plex sign-in' : 'Open Plex sign-in';
       this.el('signin-status').appendChild(link);
+      if (pin.env_token) {
+        const note = document.createElement('span');
+        note.className = 'block mt-2 text-amber-300';
+        note.textContent = 'PLEX_TOKEN is set in the container settings and wins over this sign-in: remove it there for the new connection to take effect.';
+        this.el('signin-status').appendChild(note);
+      }
       const deadline = Date.now() + 10 * 60 * 1000;
       while (Date.now() < deadline) {
         await new Promise(r => setTimeout(r, 2000));
@@ -1488,7 +1588,8 @@ const signin = {
     }
   },
   async done(result) {
-    if (result.status === 'signed_in') { this.status('Signed in'); location.reload(); return; }
+    if (result.status === 'signed_in' && !result.restarting) { this.status('Signed in'); location.reload(); return; }
+    if (result.status === 'signed_in') result = { ...result, status: 'configured', server: 'your server with a new token' };
     if (result.status === 'choose_server') {
       this.status('This account owns more than one server. Which one should PlexMind use?');
       const box = this.el('signin-servers');
@@ -1518,6 +1619,12 @@ document.addEventListener('DOMContentLoaded', async () => {
   lucide.createIcons();
   initNav();
   document.getElementById('signin-btn').onclick = () => signin.start();
+  document.getElementById('reconnect-plex').onclick = () => {
+    if (!confirm('Sign in with Plex again and choose the server PlexMind uses?')) return;
+    signin.show(true);
+    signin.el('signin-title').textContent = 'Reconnect PlexMind to Plex';
+    signin.start(true);
+  };
   document.getElementById('signin-apikey').onclick = () => {
     document.getElementById('signin').classList.add('hidden');
     showPage('settings');
@@ -1571,7 +1678,7 @@ document.addEventListener('DOMContentLoaded', async () => {
       note.textContent = usable
         ? `${data.configured_model} is downloaded and matches the ${data.sidecar_state || 'configured'} Whisper sidecar.`
         : (data.models?.length
-          ? `Model mismatch: desired ${data.configured_model || 'unknown'}, sidecar ${data.actual_sidecar_model || 'unknown'}. Recreate Whisper before transcription.`
+          ? `Model mismatch: desired ${data.configured_model || 'unknown'}, sidecar ${data.actual_sidecar_model || 'unknown'}. Transcription uses the sidecar's model until Whisper is recreated with ASR_MODEL set; transcription.`
           : 'No downloaded Whisper model was found; transcription is disabled.');
     } catch (error) {
       select.innerHTML = '<option>Model inventory unavailable</option>';
@@ -1794,6 +1901,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         const data = await res.json();
         document.getElementById('stat-schedule').textContent = fmtUtc(data.next_run_utc);
         document.getElementById('sched-editor').classList.add('hidden');
+        ['sched-day', 'sched-hour', 'sched-minute'].forEach(id => delete document.getElementById(id).dataset.dirty);
         toast(`Schedule saved — next run: ${fmtUtc(data.next_run_utc)}`, 'success');
       } catch (error) {
         toast(`Could not save the schedule: ${error.message}`, 'error');
@@ -1801,6 +1909,8 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
   );
 
+  ['sched-day', 'sched-hour', 'sched-minute'].forEach(id =>
+    document.getElementById(id).addEventListener('input', e => { e.target.dataset.dirty = '1'; }));
   document.getElementById('refresh-users').onclick = async () => {
     renderUsers(await fetchUsers());
     toast('Users refreshed', 'info');
@@ -1818,11 +1928,10 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   const scriptPollers = {};
   const scriptLogFailures = {};
-  // The max runtime shown under Schedule, as it is on screen right now.
+  // The saved max runtime (Schedule card); 0 runs until done.
   function getScriptDuration(job) {
-    const field = document.querySelector(`[data-sched="${job}"] [data-f="duration"]`);
-    const n = parseInt(field?.value ?? '0', 10);
-    return Number.isFinite(n) && n >= 0 ? n : 0;
+    const n = JOB_SCHEDULES?.[job]?.max_runtime;
+    return Number.isInteger(n) && n >= 0 ? n : 0;
   }
   const SCRIPT_LOG_JOBS = [
     { job: "recommendations", title: "Recommendations", page: "recommendations", log_file: "/app/data/recommendations.log", api: "recommendations" },
@@ -2005,8 +2114,12 @@ async function refreshScriptLog(job, logEl) {
   async function startScriptJob(job, logEl) {
     if (DEMO) { toast('Demo mode — deploy locally to start script jobs', 'info'); return; }
     const payload = { run_now: true, max_runtime_minutes: getScriptDuration(job) };
-    const languages = job === 'translate' ? document.getElementById('target-langs').value.trim() : '';
-    if (languages) payload.target_languages = languages;
+    // Runs use the saved languages: an unsaved edit in the box used to apply to this run only.
+    if (job === 'translate' && translationTargetsLoaded
+        && document.getElementById('target-langs').value.replace(/\s/g, '') !== (SAVED_TARGETS || []).join(',')) {
+      toast('Save the languages first, or put back the saved ones', 'error');
+      return;
+    }
     logEl.textContent = '';
     appendLogLine(logEl, `Starting ${job} job via scripts service...`);
     const res = await apiFetch(`${API_BASE}/api/scripts/${job}/start`, {
@@ -2067,133 +2180,9 @@ async function refreshScriptLog(job, logEl) {
   );
   document.getElementById('clear-tl-log').onclick = () => tlLog.textContent = 'Idle...';
 
-  // Schedule widgets
-  // Defaults for PlexMind-owned Unraid schedule helpers.
-  const SCHED_DEFAULTS = {
-    'transcribe':        { freq:'daily', time:'05:00', weekday:'1', monthday:'1', duration:'420', active:false },
-    'translate':         { freq:'daily', time:'23:00', weekday:'1', monthday:'1', duration:'240', active:false },
-    'maintenance-audit': { freq:'weekly', time:'04:00', weekday:'1', monthday:'1', active:false },
-    'maintenance-dupes': { freq:'weekly', time:'04:00', weekday:'1', monthday:'1', active:false },
-    'maintenance-pgs':   { freq:'weekly', time:'04:00', weekday:'1', monthday:'1', active:false },
-  };
-  const SCHED_META = {
-    'transcribe': 'The built-in worker uses its configured transcription window. This helper creates a separate external cron command; stop or watch logs here.',
-    'translate': 'The built-in worker uses its configured translation window. This helper creates a separate external cron command; stop or watch logs here.',
-    'maintenance-audit': 'Usually minutes; reads media folders and writes an audit report.',
-    'maintenance-dupes': 'Usually minutes; moves duplicate SRT files to quarantine.',
-    'maintenance-pgs': 'Usually minutes; moves PGS/image subtitles to quarantine when SRTs exist.',
-  };
-
-  function initScheduleWidgets() {
-    document.querySelectorAll('[data-sched]').forEach(el => {
-      const key = `pm_sched_${el.dataset.sched}`;
-      const job = el.dataset.sched;
-      const meta = SCHED_META[el.dataset.sched] || '';
-      const saved = JSON.parse(localStorage.getItem(key) || 'null') || SCHED_DEFAULTS[el.dataset.sched] || null;
-
-      function buildCron(freq, time, weekday, monthday) {
-        const [h, m] = time.split(':');
-        if (freq === 'daily')   return `${m} ${h} * * *`;
-        if (freq === 'weekly')  return `${m} ${h} * * ${weekday}`;
-        if (freq === 'monthly') return `${m} ${h} ${monthday} * *`;
-        return `${m} ${h} * * *`;
-      }
-
-      function commandWithDuration(job, duration) {
-        const maxRuntime = /^(?:0|[1-9]\d{0,3})$/.test(duration || '') ? duration : '0';
-        const body = JSON.stringify({ run_now: true, max_runtime_minutes: Number(maxRuntime) });
-        return `curl -fsS -X POST "\${PLEXMIND_URL:-http://127.0.0.1:8000}/api/scripts/${job}/start" -H "Content-Type: application/json" -H "X-API-Key: \${PLEXMIND_API_KEY:-}" --data '${body}'`;
-      }
-
-      function nextRun(freq, time, weekday, monthday) {
-        const now = new Date();
-        const [h, m] = time.split(':').map(Number);
-        const d = new Date(now);
-        d.setSeconds(0, 0);
-        d.setHours(h, m);
-        if (freq === 'daily') {
-          if (d <= now) d.setDate(d.getDate() + 1);
-        } else if (freq === 'weekly') {
-          const wd = parseInt(weekday);
-          const diff = (wd - d.getDay() + 7) % 7 || (d <= now ? 7 : 0);
-          d.setDate(d.getDate() + diff);
-        } else if (freq === 'monthly') {
-          const md = parseInt(monthday);
-          d.setDate(md);
-          if (d <= now) { d.setMonth(d.getMonth() + 1); d.setDate(md); }
-        }
-        return d.toLocaleString([], { weekday:'short', month:'short', day:'numeric', hour:'2-digit', minute:'2-digit' });
-      }
-
-      function render(vals) {
-        const freq = ['daily', 'weekly', 'monthly'].includes(vals?.freq) ? vals.freq : 'daily';
-        const time = /^\d{2}:\d{2}$/.test(vals?.time || '') ? vals.time : '03:00';
-        const weekday = /^[0-6]$/.test(vals?.weekday || '') ? vals.weekday : '1';
-        const monthday = /^(?:[1-9]|1\d|2[0-8])$/.test(vals?.monthday || '') ? vals.monthday : '1';
-        const active = !!vals?.active;
-        const defaultDuration = SCHED_DEFAULTS[el.dataset.sched]?.duration || '0';
-        const duration = /^(?:0|[1-9]\d{0,3})$/.test(vals?.duration || '') ? vals.duration : defaultDuration;
-        const cron = buildCron(freq, time, weekday, monthday);
-        const scheduledCmd = commandWithDuration(job, duration);
-        const safeCron = escapeHtml(cron);
-        const safeCmd = escapeHtml(scheduledCmd);
-        el.innerHTML = `
-          <div class="space-y-2 text-xs">
-            <div class="flex gap-2">
-              <select data-f="freq" class="flex-1 bg-slate-900 border border-slate-700 rounded-lg px-2 py-1.5 text-xs focus:outline-none focus:ring-1 focus:ring-violet-500/50">
-                <option value="daily" ${freq==='daily'?'selected':''}>Daily</option>
-                <option value="weekly" ${freq==='weekly'?'selected':''}>Weekly</option>
-                <option value="monthly" ${freq==='monthly'?'selected':''}>Monthly</option>
-              </select>
-              <input data-f="time" type="time" value="${time}" class="w-24 bg-slate-900 border border-slate-700 rounded-lg px-2 py-1.5 text-xs focus:outline-none focus:ring-1 focus:ring-violet-500/50">
-            </div>
-            <div data-extra class="${freq==='daily'?'hidden':''}">
-              ${freq==='weekly' ? `<select data-f="weekday" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-2 py-1.5 text-xs focus:outline-none focus:ring-1 focus:ring-violet-500/50">
-                <option value="1" ${weekday==='1'?'selected':''}>Monday</option><option value="2" ${weekday==='2'?'selected':''}>Tuesday</option>
-                <option value="3" ${weekday==='3'?'selected':''}>Wednesday</option><option value="4" ${weekday==='4'?'selected':''}>Thursday</option>
-                <option value="5" ${weekday==='5'?'selected':''}>Friday</option><option value="6" ${weekday==='6'?'selected':''}>Saturday</option>
-                <option value="0" ${weekday==='0'?'selected':''}>Sunday</option>
-              </select>` : ''}
-              ${freq==='monthly' ? `<input data-f="monthday" type="number" min="1" max="28" value="${monthday}" placeholder="Day of month (1–28)" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-2 py-1.5 text-xs focus:outline-none focus:ring-1 focus:ring-violet-500/50">` : ''}
-            </div>
-            <div class="text-slate-500">Start uses this max runtime too. 0 runs until done.</div>
-            <label class="block text-slate-500">Max runtime minutes
-              <input data-f="duration" type="number" min="0" max="9999" value="${duration}" class="mt-1 w-full bg-slate-900 border border-slate-700 rounded-lg px-2 py-1.5 text-xs focus:outline-none focus:ring-1 focus:ring-violet-500/50">
-            </label>
-            <button data-save class="w-full rounded-lg ${active?'bg-violet-600 hover:bg-violet-500':'bg-slate-900 hover:bg-slate-800 border border-slate-700'} py-1.5 font-medium flex items-center justify-center gap-1.5 transition">
-              <i data-lucide="${active?'copy':'clock'}" class="w-3 h-3"></i>${active?'Cron Command Ready':'Build Cron Command'}
-            </button>
-            ${active ? `<div class="text-slate-400">Example next cron time: <span class="text-slate-200">${escapeHtml(nextRun(freq,time,weekday,monthday))}</span></div>
-            ${meta ? `<div class="text-slate-500 leading-relaxed">${escapeHtml(meta)}</div>` : ''}
-            <div class="text-slate-500 leading-relaxed">Max runtime stops the script between files. Use 0 for no runtime cap.</div>
-            <div class="text-slate-500 leading-relaxed">This saves the cron line in this browser. Add the command to Unraid/cron; it starts through PlexMind instead of bypassing it.</div>
-            <div class="rounded-lg bg-slate-950 border border-slate-800 p-2 font-mono text-[10px] text-slate-400 break-all">${safeCron} ${safeCmd}</div>` : ''}
-          </div>`;
-        lucide.createIcons({ nodes: [el] });
-
-        el.querySelector('[data-f="freq"]').onchange = e => {
-          const v = JSON.parse(localStorage.getItem(key) || 'null') || { freq:'daily', time:'03:00', weekday:'1', monthday:'1', active:false };
-          v.freq = e.target.value; v.active = false;
-          localStorage.setItem(key, JSON.stringify(v));
-          render(v);
-        };
-        el.querySelector('[data-save]').onclick = () => {
-          const v = {
-            freq: el.querySelector('[data-f="freq"]').value,
-            time: el.querySelector('[data-f="time"]').value,
-            weekday: el.querySelector('[data-f="weekday"]')?.value || '1',
-            monthday: el.querySelector('[data-f="monthday"]')?.value || '1',
-            duration: el.querySelector('[data-f="duration"]')?.value || '0',
-            active: true,
-          };
-          localStorage.setItem(key, JSON.stringify(v));
-          render(v);
-          toast(`Cron command built — it is not installed until you add it to Unraid/cron`, 'success');
-        };
-      }
-      render(saved);
-    });
-  }
+  // Schedule widgets: the server's own schedule (job_schedules.json), which
+  // scheduled runs and Start both use. They used to build a cron line in
+  // this browser that changed nothing.
   initScheduleWidgets();
 
   async function startMaintenanceJob(job) {
@@ -2236,6 +2225,8 @@ async function refreshScriptLog(job, logEl) {
   document.getElementById('save-target-langs').onclick = withLoading(document.getElementById('save-target-langs'), saveTranslationTargets);
   document.getElementById('refresh-maint-report').onclick = withLoading(document.getElementById('refresh-maint-report'), loadMaintenanceReport);
   loadMaintenanceReport();
+  // Pick up the report a running or scheduled job writes, without a reload.
+  setInterval(() => { if (!document.hidden) loadMaintenanceReport(); }, 120000);
 
   // Subtitle sync
   const SYNC_LABELS = { ok: 'in sync', slightly_off: 'slightly off', partly_off: 'off in one part', shifted: 'shifted', stretched: 'drifting', different_cut: 'another cut', inconclusive: 'not enough speech', plexmind: 'made by PlexMind' };
@@ -2299,6 +2290,8 @@ async function refreshScriptLog(job, logEl) {
     e.preventDefault();
     const apiBaseUrl = document.getElementById('api-base-url').value.trim().replace(/\/$/, '');
     const apiKey = document.getElementById('api-key-input').value.trim();
+    if (apiBaseUrl && new URL(apiBaseUrl, location.href).origin !== location.origin
+        && !confirm(`${apiBaseUrl} is not this page's address. The login cookie only works on the same address, so you would need the API key on every visit, and CORS must allow this page. Save anyway?`)) return;
     API_BASE = apiBaseUrl;
     API_KEY  = apiKey;
     try {

@@ -1,4 +1,4 @@
-# PlexMind release line: v1.0.3
+# PlexMind release line: v1.0.4
 services:
   # ---------------------------------------------------------------------------
   # llama.cpp — Local LLM server (recommendations + translation)
@@ -76,7 +76,7 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
-    image: plexmind:1.0.3
+    image: plexmind:1.0.4
     container_name: plexmind
     restart: unless-stopped
     # Must exceed supervisor.py's 25 s drain plus 5 s for the broker, so the
@@ -93,6 +93,9 @@ services:
       net.unraid.docker.icon: "https://raw.githubusercontent.com/FineChAInesium/PlexMind/main/templates/icon.png"
     env_file:
       - .env
+    # So the default PLEX_URL (host.docker.internal) resolves on Linux too.
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     volumes:
       - ./data:/app/data
       - "${MOVIES_HOST_PATH:-${MOVIES_DIR:-/mnt/data/media/Movies}}:/media/movies"
@@ -137,7 +140,7 @@ services:
       - CANDIDATE_POOL_SIZE=${CANDIDATE_POOL_SIZE:-40}
       - ENRICH_PROVIDER_TIMEOUT_SECONDS=${ENRICH_PROVIDER_TIMEOUT_SECONDS:-45}
       - MIN_HISTORY_ITEMS=${MIN_HISTORY_ITEMS:-3}
-      - REC_REFRESH_DAYS=${REC_REFRESH_DAYS:-25}
+      - REC_REFRESH_DAYS=${REC_REFRESH_DAYS:-14}
       - SUPPRESSION_DAYS=${SUPPRESSION_DAYS:-60}
       - CACHE_TTL_SECONDS=${CACHE_TTL_SECONDS:-3600}
       - GPU_THRESHOLD_PCT=${GPU_THRESHOLD_PCT:-30}

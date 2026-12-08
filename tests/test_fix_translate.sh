@@ -25,15 +25,17 @@ EOF
 cat > "$FIXTURE/bin/curl" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
-out=""; wants_status=0; payload=""
+out=""; wants_status=0; payload=""; models=0
 while [ "$#" -gt 0 ]; do
   case "$1" in
     -o) out="$2"; shift 2 ;;
+    */v1/models) models=1; shift ;;
     -w) wants_status=1; shift 2 ;;
     -d) payload="${2#@}"; shift 2 ;;
     *) shift ;;
   esac
 done
+if [ "$models" = 1 ]; then status="${MOCK_MODELS_STATUS:-200}"; if [ -z "$out" ]; then printf '{"data":[]}'; elif [ "$out" != /dev/null ]; then printf '{"data":[]}' > "$out"; fi; [ "$wants_status" -eq 0 ] || printf '%s' "$status"; [ "$status" = 200 ] || [ "$wants_status" -eq 1 ] || exit 22; exit 0; fi
 if [ -z "$out" ]; then printf '{"data":[]}'; exit 0; fi
 count=$(( $(cat "$MOCK_COUNT_FILE" 2>/dev/null || echo 0) + 1 ))
 printf '%s\n' "$count" > "$MOCK_COUNT_FILE"

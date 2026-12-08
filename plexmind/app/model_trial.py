@@ -308,13 +308,45 @@ async def _chat(client: httpx.AsyncClient, payload: dict) -> tuple[str, dict, fl
     return content, data.get("timings") or {}, elapsed
 
 
-def _gpu_memory() -> dict:
+def _gpu_memory(baseline_mb: float | None = None) -> dict:
+    """GPU memory the model uses: the reading minus BASELINE_MB, what was in
+    use before it loaded (a Plex transcode, the desktop). Counting that too
+    failed models that fit."""
     info, _error = scheduler._nvidia_info_from_broker()
     if not info or not info.get("memory_total_mb"):
         return {"used_mb": None, "total_mb": None, "fraction": None}
     total = float(info["memory_total_mb"])
     used = total - float(info.get("memory_free_mb") or 0)
-    return {"used_mb": round(used), "total_mb": round(total), "fraction": round(used / total, 3)}
+    if baseline_mb is not None:
+        used = max(0.0, used - baseline_mb)
+    return {"used_mb": round(used), "total_mb": round(total), "fraction": round(used / total, 3),
+            "other_mb": round(baseline_mb) if baseline_mb is not None else None}
+
+
+async def _unload_models(client: httpx.AsyncClient) -> None:
+    """Ask llama.cpp's router to unload every model, and wait until it has."""
+    base = llm_client.LLAMA_CPP_URL.rstrip("/")
+    try:
+        listed = (await client.get(f"{base}/v1/models", timeout=10)).json().get("data") or []
+        loaded = [m["id"] for m in listed if ((m.get("status") or {}).get("value") or "loaded") == "loaded"]
+        for name in loaded:
+            await client.post(f"{base}/models/unload", json={"model": name}, timeout=30)
+        for _ in range(30):
+            if not loaded:
+                return
+            listed = (await client.get(f"{base}/v1/models", timeout=10)).json().get("data") or []
+            loaded = [m["id"] for m in listed if ((m.get("status") or {}).get("value") or "loaded") == "loaded"]
+            await asyncio.sleep(2)
+    except (httpx.HTTPError, ValueError, KeyError, AttributeError):
+        pass   # a server without the router: the reading includes what it holds
+
+
+async def _baseline_mb(client: httpx.AsyncClient) -> float | None:
+    await _unload_models(client)
+    info, _error = scheduler._nvidia_info_from_broker()
+    if not info or not info.get("memory_total_mb"):
+        return None
+    return float(info["memory_total_mb"]) - float(info.get("memory_free_mb") or 0)
 
 
 async def run_model(model: str, langs: list[str], progress=lambda step: None) -> dict:
@@ -331,6 +363,7 @@ async def run_model(model: str, langs: list[str], progress=lambda step: None) ->
             gen_seconds += n / per_s
 
     async with httpx.AsyncClient(timeout=REQUEST_TIMEOUT) as client:
+        baseline = await _baseline_mb(client)
         for lang in langs:
             totals = {"batches": 0, "batches_ok": 0, "cues": 0, "rejected": 0, "literal": [], "simplified": 0, "problems": []}
             for index, sources in enumerate(BATCHES, 1):
@@ -353,7 +386,7 @@ async def run_model(model: str, langs: list[str], progress=lambda step: None) ->
                     content, timings, elapsed = "", {}, 0.0
                 if result["first_reply_seconds"] is None:
                     result["first_reply_seconds"] = round(elapsed, 1)
-                    result["fit"] = _gpu_memory()
+                    result["fit"] = _gpu_memory(baseline)
                 count(timings)
                 scored = score_batch(lang, sources, content)
                 totals["batches"] += 1
@@ -385,7 +418,7 @@ async def run_model(model: str, langs: list[str], progress=lambda step: None) ->
 
     if generated and gen_seconds:
         result["tokens_per_second"] = round(generated / gen_seconds, 1)
-    latest = _gpu_memory()
+    latest = _gpu_memory(baseline)
     if latest["fraction"] is not None and (not result["fit"] or result["fit"]["fraction"] is None
                                            or latest["fraction"] > result["fit"]["fraction"]):
         result["fit"] = latest

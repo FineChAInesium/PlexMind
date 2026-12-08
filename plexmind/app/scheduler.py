@@ -242,7 +242,8 @@ def recommendation_log_status() -> dict:
 
 
 def _script_schedule_timezone() -> ZoneInfo:
-    tz_name = os.getenv("TZ", "UTC")
+    # Unraid passes the server's own TZ to every container; empty means UTC.
+    tz_name = os.getenv("TZ") or "UTC"
     try:
         return ZoneInfo(tz_name)
     except Exception:
@@ -288,6 +289,207 @@ def _held_script_lock() -> str | None:
         finally:
             os.close(fd)
     return None
+
+
+def _gpu_lock_held() -> bool:
+    try:
+        fd = os.open(DATA_DIR / "plexmind_gpu.lock", os.O_RDONLY)
+    except OSError:
+        return False
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        fcntl.flock(fd, fcntl.LOCK_UN)
+        return False
+    except BlockingIOError:
+        return True
+    finally:
+        os.close(fd)
+
+
+def batch_marker_active() -> bool:
+    """Whether a recommendation batch is really running. The batch writes its
+    marker only while it holds the GPU lock; a marker with the lock free was
+    left by a batch that was killed (a container stop), and would otherwise
+    defer every scheduled job for good."""
+    marker = Path(SENTINEL_PATH)
+    if not marker.exists():
+        return False
+    if _gpu_lock_held():
+        return True
+    try:
+        marker.unlink()
+        log.warning("Removed a leftover recommendation-batch marker; no batch holds the GPU lock.")
+    except OSError as exc:
+        log.warning("A leftover recommendation-batch marker could not be removed: %s", exc)
+        return True
+    return False
+
+
+# ---------------------------------------------------------------------------
+# Job schedules (shown and edited on the dashboard, read on every tick)
+# ---------------------------------------------------------------------------
+SCHEDULES_PATH = DATA_DIR / "job_schedules.json"
+MAINTENANCE_JOBS = ("maintenance-audit", "maintenance-dupes", "maintenance-pgs")
+# A maintenance run may start this many hours after its scheduled hour, if a
+# lock or the GPU made it wait.
+MAINTENANCE_GRACE_HOURS = 6
+# A scheduled job that failed is launched again this many times per window.
+LAUNCH_RETRIES = 3
+
+
+def _schedule_defaults() -> dict:
+    return {
+        "transcribe": {"start_hour": TRANSCRIBE_START_HOUR, "end_hour": TRANSCRIBE_END_HOUR, "max_runtime": 0},
+        "translate": {"start_hour": TRANSLATE_START_HOUR, "end_hour": TRANSLATE_END_HOUR, "max_runtime": 0},
+        # The audit only reads; the other two move files to quarantine, so they
+        # are off until someone turns them on.
+        "maintenance-audit": {"enabled": True, "weekday": 0, "hour": 4},
+        "maintenance-dupes": {"enabled": False, "weekday": 0, "hour": 4},
+        "maintenance-pgs": {"enabled": False, "weekday": 0, "hour": 4},
+    }
+
+
+def job_schedules() -> dict:
+    """Every job's schedule: saved on the dashboard, else the env defaults."""
+    try:
+        saved = _json.loads(SCHEDULES_PATH.read_text())
+        saved = saved if isinstance(saved, dict) else {}
+    except (OSError, ValueError):
+        saved = {}
+    merged = {}
+    for job, default in _schedule_defaults().items():
+        entry = dict(default)
+        for key, value in (saved.get(job) or {}).items():
+            if key in default and isinstance(value, type(default[key])):
+                entry[key] = value
+        merged[job] = entry
+    return merged
+
+
+def save_job_schedule(job: str, values: dict) -> dict:
+    defaults = _schedule_defaults()
+    if job not in defaults:
+        raise ValueError(f"unknown job {job}")
+    limits = {"start_hour": (0, 23), "end_hour": (0, 23), "hour": (0, 23), "weekday": (0, 6), "max_runtime": (0, 10080)}
+    entry = job_schedules()[job]
+    for key, value in values.items():
+        if key not in defaults[job]:
+            raise ValueError(f"{job} has no setting {key}")
+        if key == "enabled":
+            entry[key] = bool(value)
+            continue
+        low, high = limits[key]
+        if not isinstance(value, int) or not low <= value <= high:
+            raise ValueError(f"{key} must be a whole number from {low} to {high}")
+        entry[key] = value
+    with _SCHEDULE_STATE_LOCK:
+        try:
+            current = _json.loads(SCHEDULES_PATH.read_text())
+        except (OSError, ValueError):
+            current = {}
+        current[job] = entry
+        SCHEDULES_PATH.parent.mkdir(parents=True, exist_ok=True)
+        tmp = SCHEDULES_PATH.with_suffix(".json.tmp")
+        tmp.write_text(_json.dumps(current, indent=2))
+        os.replace(tmp, SCHEDULES_PATH)
+    return job_schedules()
+
+
+# ---------------------------------------------------------------------------
+# Alerts: what kept a scheduled job from running, for the dashboard
+# ---------------------------------------------------------------------------
+
+def _set_alert(job: str, message: str) -> None:
+    state = _load_schedule_state()
+    alerts = state.setdefault("alerts", {})
+    previous = alerts.get(job) or {}
+    alerts[job] = {"message": message, "since": previous.get("since") if previous.get("message") == message else time.time(),
+                   "at": time.time()}
+    _save_schedule_state(state)
+
+
+def _clear_alert(job: str) -> None:
+    state = _load_schedule_state()
+    if (state.get("alerts") or {}).pop(job, None) is not None:
+        _save_schedule_state(state)
+
+
+def alerts() -> dict:
+    return dict(_load_schedule_state().get("alerts") or {})
+
+
+async def _gpu_free(job: str, title: str) -> bool:
+    """Whether the GPU is free enough to launch JOB; defers (and says why) if not."""
+    info = await _sustained_gpu_info()
+    if info["pct"] is None:
+        # On-demand llama.cpp was the only probe and it is stopped: nothing of
+        # PlexMind's uses the GPU, so treat it as free instead of deferring forever.
+        if llama_lifecycle.ON_DEMAND and await llama_lifecycle.container_state() == "standby":
+            log.info("%s: GPU reading unavailable while llama.cpp is stopped; launching anyway.", title)
+            return True
+        log.warning("%s scheduled launch deferred — GPU telemetry unavailable: %s", title, info.get("probe_error"))
+        _set_alert(job, "Waiting: the GPU cannot be read (" + str(info.get("probe_error") or "no reading")[:160] + ")")
+        return False
+    if info["pct"] >= GPU_THRESHOLD_PCT:
+        log.info("%s scheduled launch deferred — GPU at %d%% (threshold %d%%).", title, info["pct"], GPU_THRESHOLD_PCT)
+        return False
+    return True
+
+
+def _record_launch(job: str, window_key: str) -> None:
+    state = _load_schedule_state()
+    launches = state.setdefault("launches", {})
+    previous = launches.get(job) or {}
+    tries = previous.get("tries", 0) + 1 if previous.get("window") == window_key else 1
+    launches[job] = {"window": window_key, "at": time.time(), "tries": tries}
+    _SCRIPT_LAST_WINDOW[job] = window_key
+    state["window_receipts"] = dict(_SCRIPT_LAST_WINDOW)
+    _save_schedule_state(state)
+
+
+async def _launch_failed_again(job: str, window_key: str) -> bool:
+    """True when the run launched for WINDOW_KEY ended in failure and may be
+    launched again (up to LAUNCH_RETRIES). A run that fails within minutes,
+    Whisper unreachable say, used to spend the whole window."""
+    launch = (_load_schedule_state().get("launches") or {}).get(job) or {}
+    if launch.get("window") != window_key or _SCRIPT_STATUS is None:
+        return False
+    try:
+        status = await _SCRIPT_STATUS(job)
+    except Exception:
+        return False
+    if status.get("running") or (status.get("last_finished_at") or 0) < launch.get("at", 0):
+        return False
+    if status.get("last_status") not in ("failed", "skipped_locked", "interrupted"):
+        if status.get("last_status") in ("completed", "completed_with_errors"):
+            _clear_alert(job)
+        return False
+    reason = f"the last run {status.get('last_status').replace('_', ' ')} (exit {status.get('last_returncode')})"
+    if launch.get("tries", 1) >= LAUNCH_RETRIES:
+        _set_alert(job, f"Gave up for this window: {reason}, {launch.get('tries')} times. See the job log.")
+        return False
+    log.warning("%s for window %s: %s; launching again.", job, window_key, reason)
+    _set_alert(job, f"Retrying: {reason}.")
+    return True
+
+
+def mark_window_done(job: str) -> None:
+    """The user stopped JOB inside its window: do not relaunch it there."""
+    hours = job_schedules().get(job) or {}
+    if "start_hour" not in hours:
+        return
+    key = _script_window_key(datetime.now(_script_schedule_timezone()), hours["start_hour"], hours["end_hour"])
+    if key:
+        state = _load_schedule_state()
+        launches = state.setdefault("launches", {})
+        launches[job] = {"window": key, "at": time.time(), "tries": LAUNCH_RETRIES}
+        _SCRIPT_LAST_WINDOW[job] = key
+        state["window_receipts"] = dict(_SCRIPT_LAST_WINDOW)
+        _save_schedule_state(state)
+
+
+async def _launch(job: str, max_runtime: int = 0) -> dict:
+    return await (_SCRIPT_LAUNCHER(job, max_runtime) if max_runtime else _SCRIPT_LAUNCHER(job))
 
 
 # ---------------------------------------------------------------------------
@@ -354,6 +556,8 @@ def _pause_over(paused: dict, now: datetime) -> bool:
         window = paused.get("window")
         return (_SCRIPT_LAST_WINDOW.get("transcribe") == window
                 or _script_window_key(now, TRANSCRIBE_START_HOUR, TRANSCRIBE_END_HOUR) != window)
+    if paused.get("for") in MAINTENANCE_JOBS:
+        return _SCRIPT_LAST_WINDOW.get(paused["for"]) == paused.get("window")
     if paused.get("for") == "recommendations":
         if not paused.get("job"):
             return False  # the job is being queued right now
@@ -370,15 +574,12 @@ async def _resume_paused_translation() -> bool:
         return False
     if not _pause_over(paused, datetime.now(_script_schedule_timezone())):
         return True
-    if Path(SENTINEL_PATH).exists() or _held_script_lock():
+    if batch_marker_active() or _held_script_lock():
         return True
-    info = await _sustained_gpu_info()
-    if info["pct"] is None or info["pct"] >= GPU_THRESHOLD_PCT:
-        log.info("Paused translation not resumed yet — GPU %s.",
-                 "telemetry unavailable" if info["pct"] is None else f"at {info['pct']}%")
+    if not await _gpu_free("translate", "Paused translation"):
         return True
     try:
-        result = await _SCRIPT_LAUNCHER("translate")
+        result = await _launch("translate", job_schedules()["translate"]["max_runtime"])
     except Exception as exc:
         log.error("Paused translation could not be resumed: %s", exc)
         return True
@@ -390,28 +591,29 @@ async def _resume_paused_translation() -> bool:
     return True
 
 
-async def _script_window_tick(job: str, title: str, start_hour: int, end_hour: int,
+async def _script_window_tick(job: str, title: str, start_hour: int | None = None, end_hour: int | None = None,
                               pauses_translation: bool = False) -> None:
     if job == "translate" and await _resume_paused_translation():
         return
+    schedule = job_schedules().get(job) or {}
+    start_hour = schedule.get("start_hour", 0) if start_hour is None else start_hour
+    end_hour = schedule.get("end_hour", 0) if end_hour is None else end_hour
     now = datetime.now(_script_schedule_timezone())
     window_key = _script_window_key(now, start_hour, end_hour)
     if window_key is None:
         return
     last_key = _SCRIPT_LAST_WINDOW.get(job)
-    if last_key == window_key:
+    if last_key == window_key and not await _launch_failed_again(job, window_key):
         return
 
-    # A backlog run from an earlier window is still going: this window is
-    # covered. Without this, its own GPU load deferred the launch all night.
-    if job == "translate" and await _translation_running():
-        _SCRIPT_LAST_WINDOW[job] = window_key
-        state = _load_schedule_state(); state["window_receipts"] = dict(_SCRIPT_LAST_WINDOW); _save_schedule_state(state)
+    # A run from an earlier window (or a manual one) is still going: this
+    # window is covered. Without this, its own GPU load deferred the launch.
+    if await _job_running(job):
+        _record_launch(job, window_key)
         log.info("%s is already running; window %s needs no new launch.", title, window_key)
         return
 
-    # Defer if recommendation batch is running (sentinel written by _do_run_all_users)
-    if Path(SENTINEL_PATH).exists():
+    if batch_marker_active():
         log.info("%s scheduled launch deferred — recommendation batch is in progress.", title)
         return
 
@@ -420,16 +622,7 @@ async def _script_window_tick(job: str, title: str, start_hour: int, end_hour: i
         # Whisper needs the GPU memory an idle llama.cpp still holds.
         await asyncio.to_thread(llama_lifecycle.reap_if_idle, None, 0)
 
-    # Defer if GPU is already busy — retry on next tick rather than stacking load
-    info = await _sustained_gpu_info()
-    if info["pct"] is None:
-        log.warning("%s scheduled launch deferred — GPU telemetry unavailable: %s", title, info.get("probe_error"))
-        return
-    if info["pct"] >= GPU_THRESHOLD_PCT:
-        log.info(
-            "%s scheduled launch deferred — GPU at %d%% (threshold %d%%).",
-            title, info["pct"], GPU_THRESHOLD_PCT,
-        )
+    if not await _gpu_free(job, title):
         return
 
     # Right before the launch, so a lock taken during the GPU sampling counts.
@@ -442,20 +635,73 @@ async def _script_window_tick(job: str, title: str, start_hour: int, end_hour: i
         log.error("%s scheduled launch deferred — no authoritative script launcher is configured.", title)
         return
     try:
-        result = await _SCRIPT_LAUNCHER(job)
+        result = await _launch(job, schedule.get("max_runtime", 0))
     except Exception as exc:
         log.error("%s scheduled launch failed through control plane: %s", title, exc)
+        _set_alert(job, f"Could not start: {exc}")
         return
     if result.get("status") == "started":
-        _SCRIPT_LAST_WINDOW[job] = window_key
-        state = _load_schedule_state(); state["window_receipts"] = dict(_SCRIPT_LAST_WINDOW); _save_schedule_state(state)
+        _record_launch(job, window_key)
         log.info("%s scheduled launch started for window %s.", title, window_key)
     elif result.get("status") == "already_running":
-        _SCRIPT_LAST_WINDOW[job] = window_key
-        state = _load_schedule_state(); state["window_receipts"] = dict(_SCRIPT_LAST_WINDOW); _save_schedule_state(state)
+        _record_launch(job, window_key)
         log.info("%s scheduled launch skipped because the job is already running.", title)
     else:
         log.warning("%s scheduled launch did not start: %s", title, result.get("detail", "unknown"))
+        _set_alert(job, f"Did not start: {result.get('detail', 'unknown')}")
+
+
+async def _job_running(job: str) -> bool:
+    if job == "translate":
+        return await _translation_running()
+    if _SCRIPT_STATUS is None:
+        return False
+    try:
+        return bool((await _SCRIPT_STATUS(job)).get("running"))
+    except Exception:
+        return False
+
+
+def _maintenance_window(now: datetime, schedule: dict) -> str | None:
+    """This week's run key while JOB's scheduled hour (plus grace) is on."""
+    if not schedule.get("enabled") or now.weekday() != schedule["weekday"]:
+        return None
+    if not schedule["hour"] <= now.hour < schedule["hour"] + MAINTENANCE_GRACE_HOURS:
+        return None
+    return now.date().isoformat()
+
+
+async def _maintenance_tick() -> None:
+    """Run the maintenance jobs on their saved weekly schedule."""
+    now = datetime.now(_script_schedule_timezone())
+    schedules = job_schedules()
+    for job in MAINTENANCE_JOBS:
+        key = _maintenance_window(now, schedules[job])
+        if key is None or _SCRIPT_LAST_WINDOW.get(job) == key:
+            continue
+        if await _job_running(job):
+            _record_launch(job, key)
+            continue
+        if batch_marker_active():
+            return
+        # Maintenance moves files, so it needs the media lock a long
+        # translation holds: pause translation, which resumes afterwards.
+        if _held_script_lock() and not await _pause_translation({"for": job, "window": key}):
+            log.info("%s deferred — %s is held by another job.", job, _held_script_lock())
+            return
+        if _held_script_lock() or _SCRIPT_LAUNCHER is None:
+            return
+        try:
+            result = await _launch(job)
+        except Exception as exc:
+            _set_alert(job, f"Could not start: {exc}")
+            return
+        if result.get("status") in ("started", "already_running"):
+            _record_launch(job, key)
+            log.info("%s started on its weekly schedule.", job)
+        else:
+            _set_alert(job, f"Did not start: {result.get('detail', 'unknown')}")
+        return  # one job per tick: they share the media lock
 
 # ---------------------------------------------------------------------------
 # GPU helpers
@@ -742,7 +988,13 @@ async def _do_run_all_users(triggered_by: str, on_progress=None) -> dict:
 
                 # Keep a recent set the user has not touched yet; older sets are replaced.
                 user_token = plex_client.get_user_token(uid)
-                if not plex_sync.user_has_engaged_with_recs(uid, user_token=user_token):
+                engaged = plex_sync.user_has_engaged_with_recs(uid, user_token=user_token)
+                if engaged is None:
+                    entry = {"user": username, "status": "error", "error": "could not read the user's current picks from Plex"}
+                    results.append(entry)
+                    await _emit({"type": "user", "index": i, **entry})
+                    continue
+                if not engaged:
                     log.info("  Skipping %s — current recs are under %d days old and unwatched, retaining playlist.", username, plex_sync.REC_REFRESH_DAYS)
                     entry = {"user": username, "status": "skipped", "reason": "recs_unwatched"}
                     results.append(entry)
@@ -776,6 +1028,7 @@ async def _do_run_all_users(triggered_by: str, on_progress=None) -> dict:
                         detail = sync_result.get("error", sync_result.get("reason", "noop"))
                     log.info("  %s → %d recs [%s] %s", username, len(recs), mode, detail)
                     sync_status = "error" if mode.endswith("_error") or mode.endswith("_partial") else "ok"
+                    plex_sync.mark_delivered(uid, recs, sync_result)
                     entry = {"user": username, "status": sync_status, "recs": len(recs), "sync": sync_result}
                     if sync_status == "error":
                         entry["error"] = f"Plex sync incomplete: {mode}"
@@ -788,7 +1041,9 @@ async def _do_run_all_users(triggered_by: str, on_progress=None) -> dict:
                 # Token errors and denied access are expected for shared-friend
                 # accounts; any other failure (Plex unreachable, say) is an error.
                 msg = str(exc)
-                if "Cannot obtain token" in msg or "401" in msg:
+                # Only a user who is not (or no longer) shared is a skip; a
+                # plex.tv outage is an error, so the batch counts as failed and retries.
+                if "not a managed or shared user" in msg or "401" in msg or "Unauthorized" in msg:
                     log.info("  Skipping %s — no token access: %s", username, msg.split(":")[0])
                     entry = {"user": username, "status": "skipped", "reason": "no_token"}
                 else:
@@ -849,13 +1104,7 @@ def start(app=None) -> None:
         id="transcribe_schedule",
         replace_existing=True,
         misfire_grace_time=900,
-        kwargs={
-            "job": "transcribe",
-            "title": "Transcription",
-            "start_hour": TRANSCRIBE_START_HOUR,
-            "end_hour": int(os.getenv("TRANSCRIBE_END_HOUR", "12")),
-            "pauses_translation": True,
-        },
+        kwargs={"job": "transcribe", "title": "Transcription", "pauses_translation": True},
     )
     scheduler.add_job(
         _monthly_retry_tick,
@@ -870,20 +1119,24 @@ def start(app=None) -> None:
         id="translate_schedule",
         replace_existing=True,
         misfire_grace_time=900,
-        kwargs={
-            "job": "translate",
-            "title": "Translation",
-            "start_hour": TRANSLATE_START_HOUR,
-            "end_hour": int(os.getenv("TRANSLATE_END_HOUR", "3")),
-        },
+        kwargs={"job": "translate", "title": "Translation"},
     )
+    scheduler.add_job(
+        _maintenance_tick,
+        CronTrigger(minute="3,18,33,48", timezone=script_tz),
+        id="maintenance_schedule",
+        replace_existing=True,
+        misfire_grace_time=900,
+    )
+    batch_marker_active()  # clear a marker a killed batch left behind
     scheduler.start()
+    s = job_schedules()
     log.info(
-        "Scheduler started — monthly recs use %s; transcription window %02d:00-%02d:00 and translation window %02d:00-%02d:00 in %s.",
+        "Scheduler started — monthly recs use %s; transcription window %02d:00-%02d:00 and translation window %02d:00-%02d:00 in %s; maintenance: %s.",
         scheduler.get_job("monthly_recs").trigger,
-        TRANSCRIBE_START_HOUR, TRANSCRIBE_END_HOUR,
-        TRANSLATE_START_HOUR, TRANSLATE_END_HOUR,
-        script_tz,
+        s["transcribe"]["start_hour"], s["transcribe"]["end_hour"],
+        s["translate"]["start_hour"], s["translate"]["end_hour"], script_tz,
+        ", ".join(f"{j.split('-')[1]} {'on' if s[j]['enabled'] else 'off'}" for j in MAINTENANCE_JOBS),
     )
 
 
@@ -927,7 +1180,7 @@ async def _monthly_retry_tick() -> None:
         return
     # Transcription or maintenance holds the locks: wait for the next hour
     # rather than spend a retry on a batch that would skip again.
-    if Path(SENTINEL_PATH).exists() or (_held_script_lock() and not await _translation_running()):
+    if batch_marker_active() or (_held_script_lock() and not await _translation_running()):
         return
     log.info("Monthly recommendation batch was skipped or failed; queueing a retry.")
     await _scheduled_run("monthly_retry")

@@ -58,3 +58,18 @@ def test_every_job_the_controller_starts_gets_the_saved_languages():
     source = (ROOT / "scripts" / "control_server.py").read_text(encoding="utf-8")
     start = source.index('if action == "start":')
     assert 'env["TARGET_LANGUAGES"] = ",".join(_saved_target_languages())' in source[start:start + 900]
+
+def test_one_empty_or_odd_line_is_redone_alone_not_the_whole_batch():
+    import importlib.util as _u
+    from pathlib import Path as _P
+    _s = _u.spec_from_file_location("translation_cue", _P(__file__).resolve().parents[1] / "scripts" / "translation_cue.py")
+    tc = _u.module_from_spec(_s); _s.loader.exec_module(tc)
+    sources = ["The bride will finally have a name for her doubts tonight.", "Thank you, everyone.",
+               "So we can all go to the round table happy."]
+    # The Traitors (IT) on the server: good lines, the last one came back empty.
+    items, reasons = tc.validate_batch(sources, '["新娘今晚終於能為她的疑慮找到一個名字。", "謝謝大家。", ""]', "zh")
+    assert items is not None
+    assert reasons[0] is None and reasons[1] is None and reasons[2] is not None
+    # A real shift (one line far too long next to one far too short) still condemns the batch.
+    items, reason = tc.validate_batch([sources[0], "Thank you so much, everyone, for coming back tonight.", "Okay."], '["新娘今晚終於能為她的疑慮找到一個名字。謝謝大家今晚回來，我們都很開心地一起去圓桌會議了，真的非常感謝每一位朋友。", "", "好。"]', "zh")
+    assert items is None

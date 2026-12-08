@@ -1,7 +1,7 @@
 #!/bin/bash
 # ==============================================================================
 # transcribe.sh — Library Transcription Backfill
-# Version: 1.0.3 — PlexMind release line
+# Version: 1.0.4 — PlexMind release line
 #
 # Scans Movies and TV directories, transcribes via Whisper ASR API.
 # Features: language profiling, bilingual VIP handling, hallucination
@@ -111,7 +111,7 @@ trap cleanup EXIT
 # --- CALCULATE PENDING JOBS ---
 calculate_pending_jobs() {
     log "Pre-scanning for pending jobs..."
-    local TEMP_TOTAL=0 TEMP_PENDING=0
+    local TEMP_TOTAL=0 TEMP_PENDING=0 TEMP_BLOCKED=0
 
     while IFS= read -r -d '' VIDEO_FILE; do
         TEMP_TOTAL=$((TEMP_TOTAL+1))
@@ -121,15 +121,18 @@ calculate_pending_jobs() {
         BASENAME_NO_EXT="${VBASE%.*}"
 
         # A transient failure with retries left is still pending work.
-        [ -f "${DIR_PATH}/${BASENAME_NO_EXT}.ai.failed" ] \
-            && ! failed_marker_retryable "${DIR_PATH}/${BASENAME_NO_EXT}.ai.failed" && continue
+        if [ -f "${DIR_PATH}/${BASENAME_NO_EXT}.ai.failed" ] \
+                && ! failed_marker_retryable "${DIR_PATH}/${BASENAME_NO_EXT}.ai.failed"; then
+            TEMP_BLOCKED=$((TEMP_BLOCKED+1))
+            continue
+        fi
 
-        has_full_subtitle "${DIR_PATH}/${BASENAME_NO_EXT}" \
+        transcript_settled "$VIDEO_FILE" "${DIR_PATH}/${BASENAME_NO_EXT}" \
             || existing_subtitle_source "$VIDEO_FILE" "${TRANSCRIPTION_LANGUAGE:-en}" >/dev/null \
             || TEMP_PENDING=$((TEMP_PENDING+1))
     done < <(find "${ALL_MEDIA_DIRS[@]}" -type f \( -iname "*.mkv" -o -iname "*.mp4" -o -iname "*.avi" -o -iname "*.mov" -o -iname "*.wmv" -o -iname "*.m4v" \) -print0 2>/dev/null)
 
-    log "LIBRARY: ${TEMP_TOTAL} videos, ${TEMP_PENDING} pending"
+    log "LIBRARY: ${TEMP_TOTAL} videos, ${TEMP_PENDING} pending, ${TEMP_BLOCKED} held back by failure markers"
 
     local TOTAL_LP=$(( LIFETIME_ENGLISH_PROCESSED + LIFETIME_BILINGUAL_PROCESSED + LIFETIME_FOREIGN_PROCESSED ))
     if [ "$TOTAL_LP" -gt 0 ] && [ "$LIFETIME_PROCESSING_SECONDS" -gt 0 ]; then
@@ -140,7 +143,13 @@ calculate_pending_jobs() {
         log "ETA: ${S} (Avg ${AVG}s/video)"
     fi
 
-    [ "$TEMP_PENDING" -eq 0 ] && { log "Library fully transcribed!"; run_subtitle_sync; exit 0; }
+    if [ "$TEMP_PENDING" -eq 0 ]; then
+        log "Library fully transcribed, except ${TEMP_BLOCKED} video(s) held back by failure markers."
+        run_subtitle_sync
+        # Videos that keep failing must show as an error, not "completed".
+        [ "$TEMP_BLOCKED" -gt 0 ] && exit 2
+        exit 0
+    fi
 }
 
 # --- SUBTITLE SYNC CHECK ---
@@ -149,7 +158,9 @@ calculate_pending_jobs() {
 # plain shift or frame-rate drift, and transcribe again any video whose
 # subtitle was for another cut.
 run_subtitle_sync() {
-    local list="/tmp/plexmind-retranscribe-$$" deadline="" video count
+    # In DATA_DIR, not /tmp: a video whose subtitle was moved away must still be
+    # transcribed after a restart or a stop (see SYNC_PENDING below).
+    local list="${DATA_DIR}/subtitle_sync_retranscribe.txt" deadline="" video count
     if [ "${MAX_RUNTIME_MINUTES:-0}" -gt 0 ] 2>/dev/null; then
         deadline=$((SCRIPT_STARTED_AT + MAX_RUNTIME_MINUTES * 60))
     fi
@@ -336,11 +347,37 @@ record_transient_failure() {
         exit 1
     fi
     FILES_SINCE_HEALTH_CHECK=0
+    # Whisper answers but every upload fails (out of GPU memory, say): after a
+    # few in a row it is Whisper, not the videos. Stop without spending their
+    # retries; a whole backlog used to be quarantined in three nights.
+    CONSECUTIVE_UPLOAD_FAILURES=$((CONSECUTIVE_UPLOAD_FAILURES + 1))
+    if [ "$CONSECUTIVE_UPLOAD_FAILURES" -ge "${WHISPER_FAILURE_LIMIT:-3}" ]; then
+        log "FATAL: ${CONSECUTIVE_UPLOAD_FAILURES} Whisper uploads failed in a row (${REASON}); stopping. ${VIDEO_FILE##*/} is not marked failed."
+        local m
+        for m in "${UPLOAD_FAILURE_MARKERS[@]}"; do unwrite_failed_marker "$m"; done
+        exit 1
+    fi
+    UPLOAD_FAILURE_MARKERS+=("$MARKER_FILE")
     write_failed_marker "$MARKER_FILE" "$REASON"; FAILED_THIS_RUN=$((FAILED_THIS_RUN+1))
     read_failed_marker "$MARKER_FILE"
     if [ "$MARKER_COUNT" -ge "$MAX_RETRIES_SOFT" ]; then
         quarantine_video "$VIDEO_FILE" "$REASON"
     fi
+}
+
+CONSECUTIVE_UPLOAD_FAILURES=0
+UPLOAD_FAILURE_MARKERS=()
+# Takes back the failure count a run's breaker-stopped uploads added.
+unwrite_failed_marker() {
+    local marker="$1" MARKER_REASON MARKER_COUNT
+    [ -f "$marker" ] || return 0
+    read_failed_marker "$marker"
+    if [ "${MARKER_COUNT:-1}" -le 1 ]; then
+        rm -f "$marker"
+    else
+        printf '%s\n%s\n' "$MARKER_REASON" "$((MARKER_COUNT - 1))" > "$marker"
+    fi
+    FAILED_THIS_RUN=$((FAILED_THIS_RUN > 0 ? FAILED_THIS_RUN - 1 : 0))
 }
 
 # --- PROCESS VIDEO ---
@@ -361,7 +398,7 @@ process_video() {
     # --- EXISTING SUBS CHECK ---
     # A subtitle (from an earlier run, or from Bazarr) settles the video, so
     # a failure marker left beside it is stale.
-    if has_full_subtitle "${DIR_PATH}/${BASENAME_NO_EXT}"; then
+    if transcript_settled "$VIDEO_FILE" "${DIR_PATH}/${BASENAME_NO_EXT}"; then
         rm -f "$FAILED_MARKER_FILE"
         SKIPPED_EXISTING=$((SKIPPED_EXISTING+1)); return
     fi
@@ -637,6 +674,7 @@ PYEOF
     mv "${TEMP_OUTPUT_FILE}" "${FINAL_OUTPUT_FILE}" || return
     # The transcript is final here; the bilingual pass below is best-effort.
     rm -f "$FAILED_MARKER_FILE"
+    CONSECUTIVE_UPLOAD_FAILURES=0; UPLOAD_FAILURE_MARKERS=()
     log "SUCCESS: ${FINAL_OUTPUT_FILE}"
 
     # --- BILINGUAL VIP: detect non-Latin → rename + translate pass ---
@@ -734,7 +772,7 @@ PYEOF
 # MAIN
 # ==============================================================================
 log "========================================================="
-log "Transcription Backfill v1.0.3 (containerized)"
+log "Transcription Backfill v1.0.4 (containerized)"
 log "Schedule: launched by PlexMind; max runtime: ${MAX_RUNTIME_MINUTES:-0}m; retention: ${LOG_RETENTION_DAYS}d; RUN_NOW=${RUN_NOW}"
 log "========================================================="
 check_dependencies curl ffmpeg ffprobe python3
@@ -759,13 +797,22 @@ resume_partial "${MOVIE_DIR}" "${TV_DIR}" >/dev/null
 check_runtime
 calculate_pending_jobs
 
+# With a time cap, keep part of it (15%, at most 30 min) for the subtitle
+# sync check, which used to be skipped by any run that did not finish.
+SYNC_RESERVE=0
+if [ "${MAX_RUNTIME_MINUTES:-0}" -gt 0 ] 2>/dev/null; then
+    SYNC_RESERVE=$(( MAX_RUNTIME_MINUTES * 9 ))   # 15% of the cap, in seconds
+    [ "$SYNC_RESERVE" -gt 1800 ] && SYNC_RESERVE=1800
+fi
 while IFS= read -r -d '' VIDEO_FILE; do
-    check_runtime
+    if [ "$(runtime_left "$SYNC_RESERVE")" -le 0 ]; then
+        log "Leaving the rest of the run's time for the subtitle sync check."
+        break
+    fi
     TOTAL_SCANNED=$((TOTAL_SCANNED+1))
-    process_video "$VIDEO_FILE"
+    process_video "$VIDEO_FILE" < /dev/null
 done < <(find "${ALL_MEDIA_DIRS[@]}" -type f \( -iname "*.mkv" -o -iname "*.mp4" -o -iname "*.avi" -o -iname "*.mov" -o -iname "*.wmv" -o -iname "*.m4v" \) -print0 2>/dev/null)
 
-check_runtime
 run_subtitle_sync
 
 if [ "$SKIPPED_FAILED" -gt 0 ] || [ "$FAILED_THIS_RUN" -gt 0 ]; then

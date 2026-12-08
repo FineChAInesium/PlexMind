@@ -174,6 +174,31 @@ async def reachable_url(client: httpx.AsyncClient, server: dict, token: str) -> 
     return None
 
 
+async def server_identity(client: httpx.AsyncClient, url: str) -> str | None:
+    """The machine identifier of the Plex server at URL. /identity needs no
+    token, so this works even when PlexMind's own token was revoked."""
+    try:
+        res = await client.get(f"{url.rstrip('/')}/identity", headers={"Accept": "application/json"}, timeout=5.0)
+        if res.status_code == 200:
+            return (res.json().get("MediaContainer") or {}).get("machineIdentifier")
+    except (httpx.HTTPError, ValueError):
+        pass
+    return None
+
+
+async def token_valid(client: httpx.AsyncClient, token: str) -> bool | None:
+    """True/False if plex.tv accepts/rejects TOKEN, None if it cannot be asked."""
+    if not token:
+        return False
+    try:
+        res = await client.get(f"{PLEX_TV}/api/v2/user", headers=_headers(token), timeout=8.0)
+    except httpx.HTTPError:
+        return None
+    if res.status_code in (401, 403):
+        return False
+    return True if res.status_code == 200 else None
+
+
 # --- in-flight sign-ins ----------------------------------------------------
 
 class PendingPins:
@@ -184,13 +209,14 @@ class PendingPins:
     def __init__(self) -> None:
         self._pins: dict[str, dict] = {}
 
-    def add(self, pin: dict) -> str:
+    def add(self, pin: dict, mode: str = "login") -> str:
+        """MODE: setup (no Plex yet), login, or reconnect (owner re-picks the server)."""
         self.prune()
         if len(self._pins) >= 64:
             oldest = min(self._pins, key=lambda key: self._pins[key]["created"])
             self._pins.pop(oldest, None)
         secret = secrets.token_urlsafe(32)
-        self._pins[secret] = {"id": pin["id"], "created": time.time(), "token": None, "servers": None}
+        self._pins[secret] = {"id": pin["id"], "created": time.time(), "token": None, "servers": None, "mode": mode}
         return secret
 
     def get(self, secret: str | None) -> dict | None:

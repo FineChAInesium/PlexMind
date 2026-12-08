@@ -51,16 +51,24 @@ def is_junk(text):
     return bool(re.search(r"^\s*\]|`", text))
 
 
-def looks_shifted(source, output, lang):
-    """A translation far too long or short for its English usually holds a
-    neighbouring cue's words. Limits fit Chinese and Spanish only."""
+def length_misfit(source, output, lang):
+    """+1 if a translation is far too long for its English, -1 if far too
+    short, else 0. Limits fit Chinese and Spanish only."""
     english = len(re.sub(r"<[^>]+>|\{[^}]*\}|\s", "", source))
     length = len(re.sub(r"<[^>]+>|\{[^}]*\}|\s", "", output))
     if lang == "zh":
-        return length > english * 0.8 + 6 or (english >= 25 and length < english * 0.2)
-    if lang.startswith("es"):
-        return length > english * 1.6 + 12 or (english >= 25 and length < english * 0.5)
-    return False
+        long, short = length > english * 0.8 + 6, english >= 25 and length < english * 0.2
+    elif lang.startswith("es"):
+        long, short = length > english * 1.6 + 12, english >= 25 and length < english * 0.5
+    else:
+        return 0
+    return 1 if long else (-1 if short else 0)
+
+
+def looks_shifted(source, output, lang):
+    """A translation far too long or short for its English usually holds a
+    neighbouring cue's words."""
+    return length_misfit(source, output, lang) != 0
 
 
 def validate(source, output, lang):
@@ -147,11 +155,17 @@ def validate_batch(sources, content, lang):
     if reason:
         return None, reason
     items = [normalize_item(item) for item in items]
-    # Shifted lines run together, so one bad fit condemns the whole reply: a
-    # batch redone one cue per request cannot move words between cues.
-    if any(is_junk(item) or looks_shifted(source, item, lang) for source, item in zip(sources, items)):
+    if any(is_junk(item) for item in items):
         return None, "shifted_or_junk_items"
-    return items, [unicode_problem(item) or validate(source, item, lang) for source, item in zip(sources, items)]
+    # A real shift moves words between neighbours: one line too long next to
+    # one too short. That condemns the whole reply. One odd or empty line on
+    # its own does not: only it is redone (rejecting the batch for it threw
+    # away hundreds of good translations a day).
+    fits = [length_misfit(source, item, lang) for source, item in zip(sources, items)]
+    if any(a and b and a != b for a, b in zip(fits, fits[1:])):
+        return None, "shifted_or_junk_items"
+    return items, [("length_out_of_range" if fit else None) or unicode_problem(item) or validate(source, item, lang)
+                   for source, item, fit in zip(sources, items, fits)]
 
 
 PAUSE_SECONDS = 2.0     # a gap this long between cues ends the thought

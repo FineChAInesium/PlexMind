@@ -113,12 +113,20 @@ def join_networks(name, call=docker_call):
         mode = ((info or {}).get("HostConfig") or {}).get("NetworkMode") or ""
         if mode == "host" or mode.startswith("container:"):
             return []
+        own = own_networks(call)
+        if not own:
+            print(f"[broker] could not find PlexMind's own networks (set PLEXMIND_CONTAINER_NAME if the "
+                  f"container is not called plexmind); {name}'s network is not checked", flush=True)
+            return []
         joined = []
-        for network in sorted(own_networks(call) - _networks(info)):
+        for network in sorted(own - _networks(info)):
             status, _ = call("POST", f"/networks/{network}/connect", {"Container": name})
             if status == 200:
                 joined.append(network)
                 print(f"[broker] connected {name} to network {network}", flush=True)
+            else:
+                print(f"[broker] could not connect {name} to network {network} (HTTP {status}); "
+                      f"PlexMind may not reach it by name", flush=True)
         return joined
     except (OSError, ValueError) as exc:
         print(f"[broker] could not check networks of {name}: {exc}", flush=True)

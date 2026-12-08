@@ -52,7 +52,7 @@ def plex_tv(token="owner-token", account_id=42, servers=(SERVER,), configured_to
 
 def test_first_run_sign_in_connects_the_owned_server_and_logs_in():
     with plex_tv() as (state, data):
-        client = TestClient(main.app)
+        client = TestClient(main.app, client=("192.168.1.10", 50000))
         assert client.get("/api/auth/status").json() == {"signed_in": False, "plex_configured": False}
         start = client.post("/api/auth/plex/start")
         assert start.json()["setup"] is True
@@ -69,16 +69,16 @@ def test_first_run_sign_in_connects_the_owned_server_and_logs_in():
 
 def test_poll_needs_the_browser_that_started_the_sign_in():
     with plex_tv() as (state, _data):
-        TestClient(main.app).post("/api/auth/plex/start")
+        TestClient(main.app, client=("192.168.1.10", 50000)).post("/api/auth/plex/start")
         state["token"] = "owner-token"
-        stranger = TestClient(main.app)
+        stranger = TestClient(main.app, client=("192.168.1.11", 50000))
         assert stranger.post("/api/auth/plex/poll").status_code == 410
         assert stranger.get("/api/auth/status").json()["signed_in"] is False
 
 
 def test_after_setup_only_the_server_owner_can_sign_in():
     with plex_tv(configured_token="owner-token") as (state, data):
-        client = TestClient(main.app)
+        client = TestClient(main.app, client=("192.168.1.10", 50000))
         assert client.post("/api/auth/plex/start").json()["setup"] is False
         state["token"] = "someone-elses-token"
         denied = client.post("/api/auth/plex/poll")
@@ -96,7 +96,7 @@ def test_after_setup_only_the_server_owner_can_sign_in():
 def test_several_servers_are_offered_before_one_is_saved():
     second = {**SERVER, "id": "srv-2", "name": "Cabin"}
     with plex_tv(servers=(SERVER, second)) as (state, data):
-        client = TestClient(main.app)
+        client = TestClient(main.app, client=("192.168.1.10", 50000))
         client.post("/api/auth/plex/start")
         state["token"] = "owner-token"
         offered = client.post("/api/auth/plex/poll").json()
@@ -111,7 +111,7 @@ def test_several_servers_are_offered_before_one_is_saved():
 
 def test_an_account_without_a_server_cannot_set_up():
     with plex_tv(servers=()) as (state, data):
-        client = TestClient(main.app)
+        client = TestClient(main.app, client=("192.168.1.10", 50000))
         client.post("/api/auth/plex/start")
         state["token"] = "owner-token"
         assert client.post("/api/auth/plex/poll").status_code == 400
@@ -120,7 +120,7 @@ def test_an_account_without_a_server_cannot_set_up():
 
 def test_unreachable_server_is_reported_not_saved():
     with plex_tv(reachable=None) as (state, data):
-        client = TestClient(main.app)
+        client = TestClient(main.app, client=("192.168.1.10", 50000))
         client.post("/api/auth/plex/start")
         state["token"] = "owner-token"
         failed = client.post("/api/auth/plex/poll")
@@ -149,3 +149,32 @@ def test_pending_sign_ins_expire():
     pins._pins[secret]["created"] -= plex_auth.PIN_LIFETIME_SECONDS + 1
     assert pins.get(secret) is None
     assert pins.get(None) is None
+
+
+def test_first_run_setup_is_refused_from_outside_the_home_network():
+    with plex_tv() as (_state, _data):
+        res = TestClient(main.app, client=("8.8.8.8", 50000)).post("/api/auth/plex/start")
+    assert res.status_code == 403
+
+
+def test_the_owner_is_recognised_by_the_server_id_even_with_a_revoked_token():
+    from unittest.mock import AsyncMock, patch as p2
+    with plex_tv(configured_token="revoked") as (state, _data), \
+            p2.object(plex_auth, "server_identity", AsyncMock(return_value="srv-1")):
+        client = TestClient(main.app, client=("192.168.1.10", 50000))
+        client.post("/api/auth/plex/start")
+        state["token"] = "owner-token"
+        assert client.post("/api/auth/plex/poll").json()["status"] == "signed_in"
+
+
+def test_a_signed_in_owner_can_reconnect_plex():
+    with plex_tv(configured_token="owner-token") as (state, data):
+        client = TestClient(main.app, client=("192.168.1.10", 50000))
+        assert client.post("/api/auth/plex/start", json={"reconnect": True}).status_code == 403   # not signed in
+        client.post("/api/auth/plex/start")
+        state["token"] = "owner-token"
+        client.post("/api/auth/plex/poll")                       # signed in now
+        started = client.post("/api/auth/plex/start", json={"reconnect": True})
+        assert started.json()["mode"] == "reconnect"
+        done = client.post("/api/auth/plex/poll").json()
+        assert done["status"] == "configured" and (data / "plex_auth.json").exists()

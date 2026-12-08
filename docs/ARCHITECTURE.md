@@ -45,7 +45,7 @@ Data
 
 TV picks are pilot episodes, so people can sample a show without a whole season
 landing in their lists. A user's picks are kept while they are under
-`REC_REFRESH_DAYS` (25) old and untouched; older ones are replaced.
+`REC_REFRESH_DAYS` (14) old and untouched; older ones are replaced.
 
 ## Scheduling
 

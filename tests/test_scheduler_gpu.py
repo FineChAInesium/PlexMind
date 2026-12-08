@@ -243,7 +243,8 @@ def test_scheduled_launch_is_not_deferred_while_on_demand_llama_is_stopped(tmp_p
         tick()
     assert calls == ["translate"]
     state = json.loads((tmp_path / "scheduler_state.json").read_text())
-    assert state == {"window_receipts": {"translate": "test-window"}}
+    assert state["window_receipts"] == {"translate": "test-window"}
+    assert state["launches"]["translate"]["window"] == "test-window"
 
 
 def test_scheduled_launch_ignores_a_spike_but_defers_for_sustained_load(tmp_path):

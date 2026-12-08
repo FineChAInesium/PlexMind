@@ -64,7 +64,7 @@ Values shown are the defaults.
 | `MAX_RECOMMENDATIONS` | Picks per user. | `10` |
 | `CANDIDATE_POOL_SIZE` | Prefiltered candidate count before LLM. | `40` |
 | `MIN_HISTORY_ITEMS` | Minimum watch history before batch generation. | `3` |
-| `REC_REFRESH_DAYS` | A user's picks are kept while they are newer than this and untouched; older ones are replaced even if none were watched. | `25` |
+| `REC_REFRESH_DAYS` | A user's picks are kept while they are newer than this and untouched; older ones are replaced even if none were watched. A mid-month refresh no longer delays the next monthly one. | `14` |
 | `SUPPRESSION_DAYS` | Days before a shown recommendation can return. | `60` |
 | `GPU_THRESHOLD_PCT` | Pause batch work at or above this GPU utilization. | `30` |
 | `GPU_BACKOFF_MINUTES` | Wait time before checking a busy GPU again. | `30` |
@@ -82,7 +82,7 @@ Values shown are the defaults.
 | `TRANSCRIBE_START_HOUR` / `TRANSCRIBE_END_HOUR` | Window in which PlexMind starts transcription. A running translation is paused for it and resumes afterwards. | `5` / `12` |
 | `TRANSLATE_START_HOUR` / `TRANSLATE_END_HOUR` | Window in which PlexMind starts translation. A run keeps going through the backlog after the window closes (set `MAX_RUNTIME_MINUTES` to cap it), pausing for transcription and the monthly recommendation batch. | `23` / `3` |
 | `MONTHLY_RETRY_HOURS` / `MONTHLY_RETRY_LIMIT` | A monthly recommendation batch that was skipped or failed is retried hourly, up to this many times within this many hours. | `72` / `12` |
-| `TZ` | Timezone used by the PlexMind script scheduler and logs. | `UTC` |
+| `TZ` | Timezone used by the PlexMind script scheduler and logs. Unraid sets it to the server's timezone. | `UTC` |
 
 The dashboard's **Throttle** page sets the `THROTTLE_*` limits too; once saved there they replace the ones here, and running jobs pick them up.
 
@@ -110,7 +110,7 @@ MOVIES_HOST_PATH=/path/to/Movies
 TV_HOST_PATH=/path/to/TV Shows
 
 # Optional persistent cache paths for bundled sidecars
-LLAMA_CPP_MODELS_DIR=/mnt/cache/appdata/llama-cpp/models
+LLAMA_CPP_MODELS_DIR=./models   # setup.sh uses /mnt/user/appdata/llama-cpp/models on Unraid
 # Host port for the bundled llama.cpp service.
 LLAMA_CPP_HOST_PORT=11435
 # Host address that port listens on. PlexMind reaches llama.cpp over the Docker
@@ -183,7 +183,7 @@ CANDIDATE_POOL_SIZE=40
 # Minimum watch history items to generate recommendations
 MIN_HISTORY_ITEMS=3
 # Replace a user's picks once they are this many days old, even if none were watched
-REC_REFRESH_DAYS=25
+REC_REFRESH_DAYS=14
 
 # Days before a recommendation can reappear
 SUPPRESSION_DAYS=60
@@ -195,7 +195,7 @@ CACHE_TTL_SECONDS=3600
 GPU_THRESHOLD_PCT=30
 
 # Minutes to wait before re-checking GPU utilization
-GPU_BACKOFF_MINUTES=5
+GPU_BACKOFF_MINUTES=30
 
 # The GPU only counts as busy when this many readings, this many seconds apart,
 # are all at or above GPU_THRESHOLD_PCT (ignores momentary spikes, e.g.

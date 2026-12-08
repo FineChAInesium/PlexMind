@@ -160,8 +160,10 @@ async def _provider_results(name: str, awaitable, fallback_len: int) -> list:
     return [None] * fallback_len
 
 
-async def _enrich_all(items: list[tuple[str, int | None, str]]) -> list[dict]:
-    """Enrich (title, year, media_type) list from TMDB + TVDB + OMDB concurrently."""
+async def _enrich_all(items: list[tuple[str, int | None, str]], plex_genres: list | None = None) -> list[dict]:
+    """Enrich (title, year, media_type) list from TMDB + TVDB + OMDB concurrently.
+    PLEX_GENRES (one list per item) fill in when no provider answers, so
+    matching still works without a TMDB key."""
     if not items:
         return []
 
@@ -195,6 +197,8 @@ async def _enrich_all(items: list[tuple[str, int | None, str]]) -> list[dict]:
             genres += tvdb["genres"]
         if omdb and omdb.get("genre_tags"):
             genres += omdb["genre_tags"]
+        if not genres and plex_genres and i < len(plex_genres) and plex_genres[i]:
+            genres += list(plex_genres[i])
 
         entry: dict = {
             "title": title,
@@ -593,7 +597,8 @@ async def get_recommendations(user_id: str, force: bool = False) -> list[dict]:
     feedback = await asyncio.to_thread(cache.get_user_feedback, user_id)
     history_batch = [(i.title, i.year, i.media_type) for i in history]
     history_meta, feedback_meta = await asyncio.gather(
-        _enrich_all(history_batch) if history_batch else asyncio.sleep(0, result=[]),
+        _enrich_all(history_batch, [list(getattr(i, "genres", None) or []) for i in history])
+        if history_batch else asyncio.sleep(0, result=[]),
         _enrich_feedback(feedback),
     )
 
@@ -613,7 +618,8 @@ async def get_recommendations(user_id: str, force: bool = False) -> list[dict]:
             return set()
 
     enrich_batch = [(d["title"], d["year"], d["media_type"]) for d in shortlist]
-    library_meta, trending_titles = await asyncio.gather(_enrich_all(enrich_batch), _get_trending_titles())
+    library_meta, trending_titles = await asyncio.gather(
+        _enrich_all(enrich_batch, [d.get("plex_genres") or [] for d in shortlist]), _get_trending_titles())
     for meta, source in zip(library_meta, shortlist):
         meta["rating_key"] = source.get("rating_key")
 
@@ -736,8 +742,7 @@ async def get_recommendations(user_id: str, force: bool = False) -> list[dict]:
         return []  # nothing to show: keep the previous cache and Plex set
 
     await asyncio.to_thread(cache.cache_set, user_id, recs)
-
-    # 11. Mark shown (for future suppression)
-    await asyncio.to_thread(cache.mark_shown_recs, user_id, [r["title"] for r in recs])
-
+    # Suppression (cache.mark_shown_recs) happens once picks reach Plex
+    # (plex_sync.mark_delivered): generating alone, or a failed sync, used to
+    # hide each user's best candidates for SUPPRESSION_DAYS.
     return recs

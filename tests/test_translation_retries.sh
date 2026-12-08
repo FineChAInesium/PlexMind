@@ -26,15 +26,17 @@ EOF
 cat > "$FIXTURE/bin/curl" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
-out=""; wants_status=0; payload=""
+out=""; wants_status=0; payload=""; models=0
 while [ "$#" -gt 0 ]; do
   case "$1" in
     -o) out="$2"; shift 2 ;;
+    */v1/models) models=1; shift ;;
     -w) wants_status=1; shift 2 ;;
     -d) payload="${2#@}"; shift 2 ;;
     *) shift ;;
   esac
 done
+if [ "$models" = 1 ]; then status="${MOCK_MODELS_STATUS:-200}"; if [ -z "$out" ]; then printf '{"data":[]}'; elif [ "$out" != /dev/null ]; then printf '{"data":[]}' > "$out"; fi; [ "$wants_status" -eq 0 ] || printf '%s' "$status"; [ "$status" = 200 ] || [ "$wants_status" -eq 1 ] || exit 22; exit 0; fi
 if [ -z "$out" ]; then printf '{"data":[]}'; exit 0; fi
 count_file="${MOCK_COUNT_FILE}"
 count=$(( $(cat "$count_file" 2>/dev/null || echo 0) + 1 ))
@@ -174,6 +176,14 @@ run_translate "$FIXTURE/movies/Down" TARGET_LANGUAGES=es-MX MOCK_HTTP_STATUS=500
 if grep -qF 'Where are you going' "$FIXTURE/movies/Down/Down.es-MX.temp" 2>/dev/null; then
   fail "source text used as filler when llama.cpp was failing"
 fi
+
+# llama.cpp itself gone (its model list does not answer): stop the run, and
+# do not mark the file failed, since nothing is wrong with it.
+mkdir -p "$FIXTURE/movies/Gone"
+srt_cues 2 > "$FIXTURE/movies/Gone/Gone.en.srt"
+run_translate "$FIXTURE/movies/Gone" TARGET_LANGUAGES=es-MX MOCK_HTTP_STATUS=500 MOCK_MODELS_STATUS=503 HEALTH_RETRY_SECONDS=0
+[ "$RC" -eq 1 ] || fail "llama-down run exited $RC"
+[ ! -e "$FIXTURE/movies/Gone/Gone.es-MX.failed" ] || fail "file marked failed while llama.cpp was down"
 grep -q 'request failed after 3 attempts' "$FIXTURE/data/translation.log" || fail "request failure not logged"
 
 # The watermark cue is copied verbatim and never sent to the model; Chinese

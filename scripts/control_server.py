@@ -375,6 +375,7 @@ class Handler(BaseHTTPRequestHandler):
                 "free_bytes": usage.free,
                 "used_pct": round(usage.used / usage.total * 100, 1),
                 "source": "media",
+                "path": storage_path,
             })
         if parts == ["jobs"]:
             return self._json(200, {"mode": "remote", "jobs": [_status(job) for job in JOBS]})

@@ -3,7 +3,7 @@
 
 umask 077
 # common_lib.sh — Shared Infrastructure for Transcription/Translation Pipeline
-# Version: 1.0.3 — PlexMind release line
+# Version: 1.0.4 — PlexMind release line
 #
 # Source this file from any pipeline script:
 #   source /app/lib.sh || { echo "FATAL: Cannot load lib.sh"; exit 1; }
@@ -167,12 +167,47 @@ has_full_subtitle() {
     return 1
 }
 
+# True if BASE has a full sidecar subtitle in LANG (base code: "en" matches
+# .en.srt, .en.hi.srt, .eng.srt), or an untagged BASE.srt when LANG is "en".
+has_subtitle_in() {
+    local base="$1" want="$2" f rest tag
+    shopt -s nullglob nocaseglob
+    local subs=( "${base}".srt "${base}".*.srt )
+    shopt -u nullglob nocaseglob
+    for f in "${subs[@]}"; do
+        [ -e "$f" ] || continue
+        rest="${f:${#base}}"; rest="${rest%.*}"; rest="${rest,,}"
+        [[ "$rest" =~ ^(\.[a-z0-9_-]+)?(\.(sdh|hi|cc))?$ ]] || continue
+        [[ "$rest" == *.forced* || "$rest" == .ai || "$rest" == .ai-* ]] && continue
+        if [ -z "$rest" ] || [[ "$rest" =~ ^\.(sdh|hi|cc)$ ]]; then
+            [ "$want" = "en" ] && return 0
+            continue
+        fi
+        tag="${rest#.}"; tag="${tag%%.*}"
+        [ "$(normalize_lang_code "$tag")" = "$want" ] && return 0
+    done
+    return 1
+}
+
+# True if transcription has nothing to add for VIDEO (path BASE without its
+# extension): an English or untagged subtitle beside it, or one in the
+# language of its audio. A subtitle in some other language (Bazarr's Spanish
+# on an English show) does not count: that left videos without English.
+transcript_settled() {
+    local video="$1" base="$2" tag audio
+    has_subtitle_in "$base" en && return 0
+    has_full_subtitle "$base" || return 1   # nothing beside it at all
+    read -r _ tag <<< "$(pick_audio_track "$video" < /dev/null)"
+    audio=$(normalize_lang_code "${tag:--}")
+    [ -n "$audio" ] && [ "$audio" != "-" ] && [ "$audio" != "en" ] && has_subtitle_in "$base" "$audio"
+}
+
 # Prints where (embedded / Plex) and succeeds if VIDEO already has a full,
 # not forced, subtitle in LANG that Plex can show: a track inside the file,
 # or one Plex lists for it, including subtitles Plex downloaded itself.
 # Sidecar .srt files are has_full_subtitle's job. See subtitle_inventory.py.
 existing_subtitle_source() {
-    python3 "$(script_helper subtitle_inventory.py)" has "$2" "$1" 2>/dev/null
+    python3 "$(script_helper subtitle_inventory.py)" has "$2" "$1" 2>/dev/null < /dev/null
 }
 
 # Prints where (embedded / Plex) and succeeds if VIDEO has a full subtitle in
@@ -513,11 +548,16 @@ throttle_if_needed() {
     [ -n "${THROTTLE_GPU_TEMP:-}${THROTTLE_CPU_TEMP:-}${THROTTLE_NVME_TEMP:-}${THROTTLE_DISK_TEMP:-}${THROTTLE_RAM_PCT:-}" ] \
         || [ -f "${DATA_DIR}/throttle_limits.json" ] || return 0
     [ "${EPOCHSECONDS:-$(date +%s)}" -ge "$THROTTLE_NEXT_CHECK" ] || return 0
-    local line
+    local line held_too_long=0
     # Not a pipe: `read` lets a Stop's trap run while the job is held.
     while IFS= read -r line; do
         log "$line"
-    done < <(python3 "$(script_helper resource_guard.py)" wait 2>/dev/null)
+        [[ "$line" == "THROTTLE: giving up"* ]] && held_too_long=1
+    done < <(python3 "$(script_helper resource_guard.py)" wait 2>/dev/null < /dev/null)
+    if [ "$held_too_long" = 1 ]; then
+        log "Stopping: held by the throttle for too long. The next run tries again."
+        exit 75
+    fi
     THROTTLE_NEXT_CHECK=$(( ${EPOCHSECONDS:-$(date +%s)} + ${THROTTLE_CHECK_SECONDS:-30} ))
 }
 
@@ -531,10 +571,19 @@ check_runtime() {
     limit=$((MAX_RUNTIME_MINUTES * 60))
     if [ "$elapsed" -ge "$limit" ]; then
         log "Max runtime reached (${MAX_RUNTIME_MINUTES}m). Exiting cleanly before starting more work."
+        # Failures this run must still show: exit 0 used to report "completed".
+        [ "${FAILED_THIS_RUN:-0}" -gt 0 ] 2>/dev/null && exit 2
         exit 0
     fi
 }
 
+# Seconds left before MAX_RUNTIME_MINUTES less RESERVE seconds; a large
+# number when there is no cap.
+runtime_left() {
+    local reserve="${1:-0}"
+    [ "${MAX_RUNTIME_MINUTES:-0}" -gt 0 ] 2>/dev/null || { echo 999999999; return; }
+    echo $(( MAX_RUNTIME_MINUTES * 60 - reserve - (${EPOCHSECONDS:-$(date +%s)} - SCRIPT_STARTED_AT) ))
+}
 # ==============================================================================
 # FAILURE MARKERS & RETRY
 # ==============================================================================

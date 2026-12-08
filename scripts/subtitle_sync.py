@@ -603,7 +603,9 @@ def scan(retranscribe_file: str | None, deadline: float | None) -> int:
     if changed_videos:
         refresh_plex(changed_videos)
     if retranscribe_file:
-        Path(retranscribe_file).write_text("".join(v + "\n" for v in retranscribe))
+        # Appended: videos left from a run that stopped before transcribing them stay listed.
+        with Path(retranscribe_file).open("a", encoding="utf-8") as handle:
+            handle.write("".join(v + "\n" for v in retranscribe))
     log(f"Checked {checked} subtitle(s); {len(retranscribe)} video(s) need a new transcript.")
     return 0
 

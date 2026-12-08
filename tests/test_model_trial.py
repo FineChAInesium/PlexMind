@@ -1,3 +1,4 @@
+from unittest.mock import AsyncMock
 import asyncio
 import json
 import os
@@ -116,7 +117,8 @@ def test_run_model_uses_the_named_model_and_reads_llama_timings():
     json_dumps = lambda value: json.dumps(value, ensure_ascii=False)
     loads = json.loads
     with patch("httpx.AsyncClient.post", fake_post), \
-            patch.object(model_trial, "_gpu_memory", lambda: {"used_mb": 9000, "total_mb": 12288, "fraction": 0.732}):
+            patch.object(model_trial, "_baseline_mb", AsyncMock(return_value=1200.0)), \
+            patch.object(model_trial, "_gpu_memory", lambda baseline: {"used_mb": 9000, "total_mb": 12288, "fraction": 0.732}):
         result = asyncio.run(model_trial.run_model("candidate-Q4", ["zh", "es-MX"]))
     assert {payload["model"] for payload in sent} == {"candidate-Q4"}
     assert len(sent) == 2 * len(model_trial.BATCHES) + 1
@@ -143,3 +145,11 @@ def test_a_model_that_failed_its_trial_cannot_be_selected():
             refused = client.post("/api/models", json={"model": "big-Q8"}, headers={"X-API-Key": "k"})
             assert refused.status_code == 409 and "98%" in refused.json()["detail"]
             assert client.post("/api/models", json={"model": "small-Q4"}, headers={"X-API-Key": "k"}).status_code == 200
+
+
+def test_fit_counts_only_the_models_own_memory():
+    from unittest.mock import patch as p2
+    from app import scheduler
+    with p2.object(scheduler, "_nvidia_info_from_broker", return_value=({"memory_total_mb": 12288, "memory_free_mb": 2288}, None)):
+        fit = model_trial._gpu_memory(3000.0)    # a Plex transcode held 3 GB before the model loaded
+    assert fit["used_mb"] == 7000 and fit["other_mb"] == 3000 and fit["fraction"] == round(7000 / 12288, 3)

@@ -83,17 +83,22 @@ detect_gpu() {
 
 # The language model for recommendations and translation, by GPU memory.
 # Sizes and SHA-256 checksums are from Hugging Face; the download is checked.
+# Thresholds follow the dashboard's Model Advisor (estimated need at an 8K
+# context must be at most 80% of the card), so both agree on what fits.
 pick_model() {
     MODEL_NAME=""
-    if (( GPU_VRAM_MB >= 11500 )); then
+    if (( GPU_VRAM_MB >= 11110 )); then
         MODEL_NAME=gemma-4-12b-it-Q5_K_M; MODEL_REPO=unsloth/gemma-4-12b-it-GGUF
         MODEL_SIZE=8413576000; MODEL_SHA=32c554c7d1338a23837ae39b3db482213a4a642f96df3b2619f516a2375d16cd
-    elif (( GPU_VRAM_MB >= 9500 )); then
+    elif (( GPU_VRAM_MB >= 10560 )); then
         MODEL_NAME=Qwen3.5-9B-Q5_K_M; MODEL_REPO=unsloth/Qwen3.5-9B-GGUF
         MODEL_SIZE=6577841376; MODEL_SHA=dc2a39aef291f91a9116ad214058da0d86eb648743a124bd8c333787c4b9c91c
     elif (( GPU_VRAM_MB >= 7500 )); then
         MODEL_NAME=Qwen3-8B-Q4_K_M; MODEL_REPO=Qwen/Qwen3-8B-GGUF
         MODEL_SIZE=5027783488; MODEL_SHA=d98cdcbd03e17ce47681435b5150e34c1417f50b5c0019dd560e4882c5745785
+    fi
+    if [[ -n "$MODEL_NAME" ]] && (( GPU_VRAM_MB < 8690 )); then
+        warn "${MODEL_NAME} is tight on this card: the Model Advisor will call it a squeeze. Run the Model Trial on the dashboard to measure the real fit."
     fi
     if [[ -n "$MODEL_NAME" ]]; then
         ok "Model for this GPU: ${MODEL_NAME} ($(( MODEL_SIZE / 1000000000 )).$(( MODEL_SIZE / 100000000 % 10 )) GB download)"
@@ -160,7 +165,8 @@ plex_sign_in() {
     local saved="${DATA_DIR}/plex_auth.json"
     if [[ -s "$saved" ]] && jq -e '.token and .url' "$saved" >/dev/null 2>&1; then
         PLEX_URL=$(jq -r .url "$saved"); PLEX_TOKEN=$(jq -r .token "$saved")
-        if curl -fsS -m 5 -H "X-Plex-Token: ${PLEX_TOKEN}" "${PLEX_URL}/identity" >/dev/null 2>&1; then
+        # /library/sections needs a valid token; /identity answered even for a revoked one.
+        if curl -fsS -m 5 -H "X-Plex-Token: ${PLEX_TOKEN}" "${PLEX_URL}/library/sections" >/dev/null 2>&1; then
             ok "Already connected to Plex: $(jq -r '.server_name // .url' "$saved")"
             return 0
         fi
@@ -294,8 +300,13 @@ write_env() {
 # Plex: signed in with Plex (data/plex_auth.json). API key: data/secrets.json.
 EOF
     fi
-    # An old placeholder token would override the Plex sign-in.
+    # A PLEX_TOKEN or PLEX_URL in .env overrides the Plex sign-in. Keep them,
+    # commented out, so a revoked token from an older install cannot win.
     sed -i '/^PLEX_TOKEN=YOUR_PLEX_TOKEN_HERE$/d' .env
+    if grep -qE '^(PLEX_TOKEN|PLEX_URL)=.' .env; then
+        sed -i -E 's/^(PLEX_TOKEN|PLEX_URL)=/# replaced by sign in with Plex: \1=/' .env
+        warn "Commented out PLEX_TOKEN/PLEX_URL in .env: the Plex sign-in is used instead."
+    fi
     set_env MOVIES_HOST_PATH "$MOVIES_HOST_PATH"
     set_env TV_HOST_PATH "$TV_HOST_PATH"
     set_env TARGET_LANGUAGES "$TARGET_LANGS"
@@ -314,6 +325,13 @@ EOF
 start_services() {
     chown -R "${APP_UID}:${APP_UID}" "$DATA_DIR" 2>/dev/null || warn "Could not hand ${DATA_DIR} to UID ${APP_UID}; make sure it can write there."
     info "Starting PlexMind..."
+    if [[ "$HAS_NVIDIA" != true ]]; then
+        # The bundled llama.cpp and Whisper containers reserve an NVIDIA GPU,
+        # so compose cannot start them here: start PlexMind on its own.
+        ${COMPOSE_CMD} up -d --no-deps plexmind
+        warn "Started without llama.cpp and Whisper (no NVIDIA GPU). Point LLAMA_CPP_URL and WHISPER_URL in .env at servers that have one."
+        return 0
+    fi
     ${COMPOSE_CMD} up -d plexmind
     # Whisper is created now and started by PlexMind only while transcribing.
     ${COMPOSE_CMD} --profile whisper create whisper
@@ -351,6 +369,14 @@ main() {
     fi
     check_dependencies need-compose
     detect_gpu
+    if [[ "$HAS_NVIDIA" != true ]]; then
+        echo -e "  The bundled llama.cpp and Whisper containers need an NVIDIA GPU and the NVIDIA"
+        echo -e "  container toolkit. Without one, PlexMind starts alone and needs llama.cpp and"
+        echo -e "  Whisper running on another machine (LLAMA_CPP_URL, WHISPER_URL in .env)."
+        local go_on
+        go_on=$(ask "Continue without a GPU? (y/n)" "n")
+        [[ "$go_on" =~ ^[Yy] ]] || { info "Stopped; nothing was changed."; return 1; }
+    fi
     pick_model
     mkdir -p "$DATA_DIR"
     echo -e "\n${BOLD}1. Plex${NC}"

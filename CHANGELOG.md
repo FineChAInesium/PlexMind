@@ -1,5 +1,46 @@
 # Changelog
 
+## v1.0.4 - 2026-12-08
+
+Fixes from an audit of the whole suite for problems like the Whisper outage: things that stop working without saying so.
+
+- Scheduled jobs:
+  - A recommendation batch killed mid-run (a container restart) left a marker that deferred every scheduled transcription and translation for good. A marker is now ignored and removed when no batch holds the GPU lock.
+  - With llama.cpp on demand and stopped, the GPU often cannot be read; that no longer blocks scheduled jobs. Otherwise a job that cannot start says why on the dashboard.
+  - A scheduled run that fails is started again, up to 3 times in its window, instead of the window counting as used at launch. Stopping a job by hand still ends it for that window.
+  - Weekly maintenance runs on its own: the library audit by default (Monday 04:00); duplicate and image-subtitle cleanup can be turned on.
+  - The Schedule cards on the dashboard now change the real schedule (hours, max runtime, maintenance day and hour). They used to build a cron line in the browser that changed nothing. Start uses the saved max runtime.
+  - A job held by the resource guard gives up after `THROTTLE_MAX_HOLD_MINUTES` (120) instead of waiting forever.
+  - Problems show on the dashboard as alerts.
+- Transcription:
+  - A video counts as transcribed only with an English subtitle, not with a subtitle in any language.
+  - After 3 Whisper failures in a row the run stops, instead of marking every remaining video failed.
+  - The run keeps time for the subtitle sync check at the end, so a max runtime no longer skips it.
+- Translation:
+  - The saved languages apply to every run, including one already running, and Start refuses unsaved edits instead of using them once.
+  - If llama.cpp itself stops answering, the run stops without marking the file failed.
+  - A translation counts as existing only for that exact language.
+  - One line of an odd length no longer rejects a whole batch: only that line is redone (929 batches were rejected in 3 days).
+  - Old failure diagnostics are deleted after 14 days.
+- Recommendations:
+  - Picks count as shown only once they reached Plex. Generating alone, or a failed sync, hid them for weeks.
+  - Generate & send says when nothing or only part reached Plex.
+  - Removing your Watchlist picks now removes them; it used to only forget them.
+  - Your ratings in Plex count for you (the webhook used your plex.tv id, not "admin"). A later rating replaces an earlier one, and feedback can be removed.
+  - Picks refresh after 14 days without being watched (was 25), and a failed check no longer counts as "keep".
+  - Without a TMDB key, genres come from Plex and the dashboard says ratings are missing.
+  - Dashboard requests that need the model wait while a transcription, translation or batch holds the GPU.
+- Plex sign-in:
+  - The health check uses PlexMind's token, so a revoked token shows as a problem instead of healthy.
+  - The owner can still sign in after the token was revoked, and that sign-in replaces it. **Reconnect Plex** picks the server again.
+  - First-time setup only works from your home network.
+  - setup.sh comments out an old `PLEX_TOKEN`/`PLEX_URL` in `.env`, which would override the sign-in, and compose maps `host.docker.internal` on Linux.
+- Setup and models:
+  - setup.sh explains and stops on a server without an NVIDIA GPU, or starts PlexMind alone if you continue. Its model choice matches the dashboard's Model Advisor.
+  - The Model Trial measures only the tried model's memory, not what other programs held.
+  - The dashboard marks models that failed their trial and warns if the one in use did.
+- The Unraid template no longer sets `TZ` to New York; Unraid passes the server's timezone.
+
 ## v1.0.3 - 2026-12-08
 
 - Subtitle sync check, after its first runs on a real library:

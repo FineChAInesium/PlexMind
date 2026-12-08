@@ -1,7 +1,7 @@
 #!/bin/bash
 # ==============================================================================
 # translate.sh — SRT Translation Backfill via llama.cpp LLM
-# Version: 1.0.3 — PlexMind release line
+# Version: 1.0.4 — PlexMind release line
 #
 # Finds .en.srt files, translates to target languages using llama.cpp's OpenAI-compatible chat API.
 # A video with no .en.srt is translated from an English text subtitle inside the
@@ -50,6 +50,7 @@ WHISPER_API_URL="${WHISPER_API_URL:-http://whisper:9000/asr}"
 
 # Target languages (comma-separated env var → array)
 IFS=',' read -ra TARGET_LANGUAGES <<< "${TARGET_LANGUAGES:-zh,es-MX}"
+TARGET_LANGUAGES_FROM_ENV="$(IFS=,; echo "${TARGET_LANGUAGES[*]}")"
 
 HEALTH_CHECK_INTERVAL="${HEALTH_CHECK_INTERVAL:-5}"
 LOG_RETENTION_DAYS="${LOG_RETENTION_DAYS:-7}"
@@ -107,6 +108,20 @@ refresh_llm_model() {
     if [ -n "$saved" ] && [ "$saved" != "$LLAMA_CPP_MODEL" ]; then
         LLAMA_CPP_MODEL="$saved"
         log "MODEL: now using ${saved}."
+    fi
+}
+
+# Languages saved on the dashboard, picked up between files so a change
+# reaches a translation that is already running (it can run for weeks).
+refresh_target_languages() {
+    local saved
+    saved=$(jq -r '.target_languages // empty | if type == "array" then join(",") else . end' \
+        "${DATA_DIR}/translation_settings.json" 2>/dev/null)
+    [ -n "$saved" ] || saved="${TARGET_LANGUAGES_FROM_ENV}"
+    [[ "$saved" =~ ^[a-z]{2,3}(-[A-Za-z]{2,8})?(,[a-z]{2,3}(-[A-Za-z]{2,8})?){0,9}$ ]] || return 0
+    if [ "$saved" != "$(IFS=,; echo "${TARGET_LANGUAGES[*]}")" ]; then
+        IFS=',' read -ra TARGET_LANGUAGES <<< "$saved"
+        log "LANGUAGES: now translating into ${saved}."
     fi
 }
 
@@ -178,8 +193,8 @@ health_check_llama_cpp() {
     STATUS=$(curl -s -o /dev/null -w "%{http_code}" --connect-timeout 5 "${LLAMA_CPP_API_URL%/v1/chat/completions}/v1/models" 2>/dev/null)
     if [ "$STATUS" -eq 200 ]; then return 0; fi
 
-    log "HEALTH CHECK: llama.cpp unresponsive (HTTP ${STATUS}). Waiting 60s..."
-    sleep 60
+    log "HEALTH CHECK: llama.cpp unresponsive (HTTP ${STATUS}). Waiting ${HEALTH_RETRY_SECONDS:-60}s..."
+    sleep "${HEALTH_RETRY_SECONDS:-60}"
     STATUS=$(curl -s -o /dev/null -w "%{http_code}" --connect-timeout 5 "${LLAMA_CPP_API_URL%/v1/chat/completions}/v1/models" 2>/dev/null)
     if [ "$STATUS" -eq 200 ]; then
         log "HEALTH CHECK: llama.cpp recovered."; return 0
@@ -201,12 +216,17 @@ split_source_path() {
 
 # --- WHAT IS LEFT TO DO ---
 # True if BASE in DIR already has an .srt in target language LANG.
+# Only this video's own files: BASE.LANG.srt, BASE.LANG.<flag>.srt or
+# BASE.<flag>.LANG.srt. A loose BASE*.LANG.srt also matched a neighbour
+# (Show - S01E1 for S01E10, Movie for "Movie - Extended") and skipped it for good.
 translation_exists() {
-    local dir="$1" base="$2" lang="$3"
+    local dir="$1" base="$2" lang="$3" f
     shopt -s nullglob nocaseglob
-    local ex=( "${dir}/${base}"*.${lang}.srt "${dir}/${base}.${lang}"*.srt )
+    local ex=( "${dir}/${base}.${lang}.srt" "${dir}/${base}.${lang}".{hi,sdh,cc,forced}.srt
+               "${dir}/${base}".{hi,sdh,cc,forced}".${lang}.srt" )
     shopt -u nullglob nocaseglob
-    [ ${#ex[@]} -gt 0 ]
+    for f in "${ex[@]}"; do [ -e "$f" ] && return 0; done
+    return 1
 }
 
 # True if LANG is still to do: no .srt yet, and no failure still waiting out
@@ -529,10 +549,7 @@ process_subtitle() {
         rm -f "$FAILED_MARKER_FILE"
     fi
 
-    shopt -s nullglob nocaseglob
-    local EX=( "${DIR_PATH}/${BASENAME_NO_EXT}"*.${TARGET_LANG}.srt "${DIR_PATH}/${BASENAME_NO_EXT}.${TARGET_LANG}"*.srt )
-    shopt -u nullglob nocaseglob
-    if [ ${#EX[@]} -gt 0 ]; then SKIPPED_EXISTING=$((SKIPPED_EXISTING+1)); return; fi
+    if translation_exists "$DIR_PATH" "$BASENAME_NO_EXT" "$TARGET_LANG"; then SKIPPED_EXISTING=$((SKIPPED_EXISTING+1)); return; fi
     # So does a subtitle in this language Plex can already show: a track
     # inside the video, or one Plex lists (including ones Plex downloaded).
     local VIDEO_FILE
@@ -758,6 +775,11 @@ PYEOF
             FAILED_THIS_RUN=$((FAILED_THIS_RUN+1)); touch "$FAILED_MARKER_FILE"
         fi
     else
+        # llama.cpp itself went away: that says nothing about this file.
+        if ! health_check_llama_cpp; then
+            log "FATAL: llama.cpp stopped answering; partial output kept, ${SOURCE_FILE##*/} not marked failed."
+            exit 1
+        fi
         log "ERROR: Chunk failure; partial output retained for resume."; FAILED_THIS_RUN=$((FAILED_THIS_RUN+1)); touch "$FAILED_MARKER_FILE"
     fi
 }
@@ -803,7 +825,7 @@ translate_from_existing_source() {
 # MAIN
 # ==============================================================================
 log "========================================================="
-log "Translation Backfill v1.0.3 (containerized)"
+log "Translation Backfill v1.0.4 (containerized)"
 log "Schedule: launched by PlexMind; max runtime: ${MAX_RUNTIME_MINUTES:-0}m; retention: ${LOG_RETENTION_DAYS}d; RUN_NOW=${RUN_NOW}"
 log "========================================================="
 check_dependencies curl jq python3
@@ -821,6 +843,9 @@ fi
 
 ALL_MEDIA_DIRS=("${MOVIE_DIR}" "${TV_DIR}")
 validate_media_directories || exit 1
+# Rejected-batch diagnostics are for looking into a problem, not an archive:
+# keep two weeks (they piled up to tens of thousands of files).
+find "${DATA_DIR:-/app/data}/translation-failures" -type f -name '*.json' -mtime +14 -delete 2>/dev/null || true
 if [ "${LLAMA_ON_DEMAND:-0}" = "1" ]; then
     # Hold a shared lease for the whole run so the idle reaper never stops
     # llama.cpp mid-translation (it needs the exclusive lock to stop it).
@@ -860,6 +885,11 @@ rm -f "$QUEUE_SUMMARY"
 
 for WORK_ITEM in "${WORK_QUEUE[@]}"; do
     check_runtime
+    if [ ! -e "$WORK_ITEM" ]; then
+        log "SKIP: ${WORK_ITEM##*/} has moved or gone since the queue was made."
+        continue
+    fi
+    refresh_target_languages
     TOTAL_FILES_SCANNED=$((TOTAL_FILES_SCANNED+1))
     case "$WORK_ITEM" in
         *.[sS][rR][tT])

@@ -16,19 +16,20 @@ docker exec plexmind cat /app/data/secrets.json
 | `/health` | GET | API, Plex and LLM readiness; `llm_state` is `ready`, `standby`, `starting` or `fault`. |
 | `/health/live` | GET | Liveness only. |
 | `/api/auth/status` | GET | Whether this browser is signed in, and whether Plex is connected. |
-| `/api/auth/plex/start`, `/poll`, `/server` | POST | Sign in with Plex (used by the dashboard). |
+| `/api/auth/plex/start`, `/poll`, `/server` | POST | Sign in with Plex (used by the dashboard). `{"reconnect": true}` on start lets a signed-in owner pick the server again. |
 | `/api/session` | POST/DELETE | Exchange the API key for a session cookie, or sign out. `DELETE ?everywhere=true` signs out every browser. |
 | `/api/users` | GET | Plex users. |
 | `/api/users/{id}/history` | GET | Watch history. |
 | `/api/users/{id}/recommendations?force=true` | GET | Generate or fetch picks. |
-| `/api/users/{id}/feedback` | GET/POST | Like, dislike or watched feedback. |
+| `/api/users/{id}/feedback` | GET/POST/DELETE | Like, dislike or watched feedback; the latest per title counts. DELETE `?title=` forgets one title, without it all. |
 | `/api/users/{id}/sync` | POST/DELETE | Send picks to Plex, or remove them. |
 | `/api/run-all` | POST | Start the all-user batch (3 per hour). |
 | `/api/jobs/{job_id}/status`, `/events` | GET | Batch status, or a live SSE stream. |
 | `/api/models` | GET/POST | Models available, and choose one. |
 | `/api/models/trial` | GET/POST | Model Trial results, or start one. |
 | `/api/model-advisor` | GET | Built-in model suggestions ranked for this GPU. |
-| `/api/scheduler/status`, `/configure` | GET/POST | Next run, GPU readings; change the monthly schedule. |
+| `/api/scheduler/status`, `/configure` | GET/POST | Next run, GPU readings, job schedules and alerts; change the monthly schedule. |
+| `/api/scheduler/jobs/{job}` | POST | Save a job's schedule: `start_hour`, `end_hour`, `max_runtime` for transcribe/translate; `enabled`, `weekday` (0 = Monday), `hour` for maintenance jobs. |
 | `/api/scripts/{job}/status`, `/log`, `/start`, `/stop` | GET/POST | Transcription, translation and maintenance jobs. |
 | `/api/maintenance/report` | GET | Latest maintenance audit report. |
 | `/webhook?webhook_secret=...` | POST | Plex webhook (LAN only). |

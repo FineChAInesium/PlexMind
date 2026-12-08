@@ -134,9 +134,12 @@ async def lifespan(app: FastAPI):
     else:
         print(f"LLM ready: {llm_client.current_model()} @ {llm_client.LLAMA_CPP_URL}")
 
-    async def _launch_scheduled_script(job: str) -> dict:
+    async def _launch_scheduled_script(job: str, max_runtime: int = 0) -> dict:
+        payload = {"run_now": True}
+        if max_runtime:
+            payload["max_runtime_minutes"] = max_runtime
         try:
-            return await _scripts_request("POST", f"/jobs/{job}/start", json={"run_now": True})
+            return await _scripts_request("POST", f"/jobs/{job}/start", json=payload)
         except HTTPException as exc:
             if exc.status_code == 409:
                 return {"status": "already_running"}
@@ -163,7 +166,7 @@ limiter = Limiter(key_func=get_remote_address)
 app = FastAPI(
     title="PlexMind",
     description="llama.cpp powered movie/TV recommendation engine for Plex",
-    version="1.0.3",
+    version="1.0.4",
     lifespan=lifespan,
 )
 app.state.limiter = limiter
@@ -336,6 +339,17 @@ async def _owner_account_id(client: httpx.AsyncClient) -> str:
     return _OWNER_ID["id"]
 
 
+async def _is_owner(client: httpx.AsyncClient, pending: dict) -> bool:
+    """Whether the signing-in account owns the Plex server PlexMind uses.
+    Checked against the server's own identifier first, which needs no token,
+    so the owner can still sign in after PlexMind's token was revoked."""
+    identity = await plex_auth.server_identity(client, os.getenv("PLEX_URL", ""))
+    if identity:
+        servers = await plex_auth.owned_servers(client, pending["token"])
+        pending["servers"] = servers
+        return any(s["id"] == identity for s in servers)
+    return str(pending["account"].get("id", "")) == await _owner_account_id(client)
+
 def _session_valid(request: Request) -> bool:
     cookie = request.cookies.get(_API_KEY_COOKIE, "")
     return bool(cookie and _SESSIONS.get(_session_id(cookie), 0) > time.time())
@@ -349,16 +363,34 @@ async def auth_status(request: Request):
     }
 
 
+class PlexSignInStart(BaseModel):
+    reconnect: bool = False
+
+
 @app.post("/api/auth/plex/start", include_in_schema=False)
 @limiter.limit("10/minute")
-async def plex_sign_in_start(request: Request):
+async def plex_sign_in_start(request: Request, body: PlexSignInStart | None = None):
+    reconnect = bool(body and body.reconnect)
+    if reconnect:
+        # Re-picking the server (a new address, a revoked token) is for a signed-in owner.
+        await _require_key(request, request.headers.get("X-API-Key"))
+        mode = "reconnect"
+    elif not plex_auth.configured():
+        # Whoever finishes first-run setup gets the dashboard: only from the
+        # home network, never from a forwarded port.
+        if not _is_lan(request.client.host if request.client else ""):
+            raise HTTPException(status_code=403, detail="First-time setup only works from your home network")
+        mode = "setup"
+    else:
+        mode = "login"
     try:
         async with httpx.AsyncClient(timeout=10.0) as client:
             pin = await plex_auth.create_pin(client)
     except httpx.HTTPError as exc:
         raise HTTPException(status_code=502, detail=f"Could not reach plex.tv: {type(exc).__name__}")
-    secret = _PENDING_PINS.add(pin)
-    response = JSONResponse({"auth_url": pin["auth_url"], "setup": not plex_auth.configured()})
+    secret = _PENDING_PINS.add(pin, mode)
+    response = JSONResponse({"auth_url": pin["auth_url"], "setup": mode != "login", "mode": mode,
+                             "env_token": bool(reconnect and os.getenv("PLEX_TOKEN") and not plex_auth.saved().get("token") == os.getenv("PLEX_TOKEN"))})
     response.set_cookie(
         _PLEX_PIN_COOKIE, secret, httponly=True, samesite="strict",
         secure=_secure_cookie(), max_age=plex_auth.PIN_LIFETIME_SECONDS,
@@ -398,13 +430,20 @@ async def plex_sign_in_poll(request: Request):
                 pending["token"] = token
                 pending["account"] = await plex_auth.account(client, token)
 
-            if plex_auth.configured():
-                if str(pending["account"].get("id", "")) != await _owner_account_id(client):
+            if pending.get("mode", "login") == "login" and plex_auth.configured():
+                if not await _is_owner(client, pending):
                     _PENDING_PINS.drop(request.cookies.get(_PLEX_PIN_COOKIE))
                     raise HTTPException(status_code=403, detail="Only the owner of this Plex server can sign in to PlexMind")
+                # PlexMind's saved token was revoked: the owner just signed in,
+                # so use their fresh token (it used to fail every job with 401).
+                saved = plex_auth.saved()
+                if saved.get("token") and saved.get("token") == os.getenv("PLEX_TOKEN", "") \
+                        and await plex_auth.token_valid(client, saved["token"]) is False:
+                    plex_auth.save(saved["url"], pending["token"], pending["account"], saved.get("server_name", ""))
+                    return _finish_sign_in(request, {"status": "signed_in", "token_refreshed": True, "restarting": True})
                 return _finish_sign_in(request, {"status": "signed_in"})
 
-            servers = await plex_auth.owned_servers(client, pending["token"])
+            servers = pending.get("servers") or await plex_auth.owned_servers(client, pending["token"])
             if not servers:
                 _PENDING_PINS.drop(request.cookies.get(_PLEX_PIN_COOKIE))
                 raise HTTPException(status_code=400, detail="This Plex account does not own a Plex server")
@@ -412,6 +451,10 @@ async def plex_sign_in_poll(request: Request):
             if len(servers) == 1:
                 return await _connect_server(request, client, pending, servers[0])
             return {"status": "choose_server", "servers": [{"id": s["id"], "name": s["name"]} for s in servers]}
+    except httpx.HTTPStatusError as exc:
+        if exc.response.status_code in (401, 403):
+            raise HTTPException(status_code=403, detail="Plex rejected this sign-in or PlexMind's saved token; try again, or Reconnect Plex")
+        raise HTTPException(status_code=502, detail=f"plex.tv answered HTTP {exc.response.status_code}")
     except httpx.HTTPError as exc:
         raise HTTPException(status_code=502, detail=f"Could not reach plex.tv: {type(exc).__name__}")
 
@@ -424,7 +467,7 @@ class PlexServerChoice(BaseModel):
 @limiter.limit("10/minute")
 async def plex_sign_in_server(request: Request, choice: PlexServerChoice):
     pending = _PENDING_PINS.get(request.cookies.get(_PLEX_PIN_COOKIE))
-    if not pending or not pending.get("servers") or plex_auth.configured():
+    if not pending or not pending.get("servers") or pending.get("mode") not in ("setup", "reconnect"):
         raise HTTPException(status_code=410, detail="This sign-in expired; start again")
     server = next((s for s in pending["servers"] if s["id"] == choice.server_id), None)
     if not server:
@@ -651,6 +694,8 @@ async def health():
         "whisper": whisper,
         "scripts": scripts,
         "recommendation_worker_ready": recommendation_worker_ready,
+        # Without TMDB, picks have no ratings or posters and genres come from Plex only.
+        "tmdb_configured": bool(tmdb_client.TMDB_API_KEY),
     }
 
 
@@ -710,6 +755,16 @@ def recommendation_log(lines: int = Query(200, ge=1, le=500)):
     }
 
 
+async def _llm_gate(user_id: str, force: bool) -> None:
+    """Refuse a dashboard request that needs the LLM while a media job or the
+    batch holds the GPU lock: it used to load a model next to Whisper or a
+    translation and run the GPU out of memory. Cached picks are still served."""
+    if not force and await asyncio.to_thread(cache.cache_get, user_id) is not None:
+        return
+    if await asyncio.to_thread(scheduler._gpu_lock_held):
+        raise HTTPException(status_code=409, detail="A transcription, translation or recommendation run is using the GPU; try again when it finishes")
+
+
 @app.get("/api/users/{user_id}/recommendations", response_model=list[RecommendationItem])
 @limiter.limit("20/minute")
 async def user_recommendations(
@@ -723,6 +778,7 @@ async def user_recommendations(
     Results are cached per-user and invalidated on new feedback.
     """
     _validate_user_id(user_id)
+    await _llm_gate(user_id, force)
     try:
         recs = await recommender.get_recommendations(user_id, force=force)
     except RuntimeError as exc:
@@ -743,6 +799,13 @@ def user_feedback(user_id: str, body: FeedbackRequest, _: None = Depends(_requir
     return {"status": "ok", "user_id": user_id, "title": body.title, "rating": body.rating}
 
 
+@app.delete("/api/users/{user_id}/feedback")
+def delete_feedback(user_id: str, title: str | None = Query(None, max_length=300), _: None = Depends(_require_key)):
+    """Forget the user's feedback on TITLE, or all of it (a dislike used to be permanent)."""
+    _validate_user_id(user_id)
+    return {"status": "ok", "removed": cache.remove_feedback(user_id, title)}
+
+
 @app.get("/api/users/{user_id}/feedback")
 def get_feedback(user_id: str, _: None = Depends(_require_key)):
     """Return all feedback entries for a user."""
@@ -761,6 +824,7 @@ async def sync_plex(user_id: str, force: bool = Query(False), _: None = Depends(
     Re-runs recommendation generation if force=True or cache is empty.
     """
     _validate_user_id(user_id)
+    await _llm_gate(user_id, force)
     recs = await recommender.get_recommendations(user_id, force=force)
     if not recs:
         raise HTTPException(status_code=404, detail="No recommendations to sync — generate them first.")
@@ -774,7 +838,14 @@ async def sync_plex(user_id: str, force: bool = Query(False), _: None = Depends(
         result = await asyncio.to_thread(_sync)
     except Exception as exc:
         raise HTTPException(status_code=502, detail=f"Plex sync failed: {exc}")
-    return {"status": "ok", "user_id": user_id, **result}
+    mode = str(result.get("mode", ""))
+    if not mode or mode.endswith("_error"):
+        # The dashboard used to say "sent to Plex" whenever this returned at all.
+        raise HTTPException(status_code=502, detail=f"Picks were made but did not reach Plex: "
+                                                    f"{result.get('error') or result.get('reason') or mode or 'unknown'}")
+    delivered = await asyncio.to_thread(plex_sync.mark_delivered, user_id, recs, result)
+    status = "partial" if mode.endswith("_partial") or result.get("unmatched") else "ok"
+    return {"status": status, "user_id": user_id, "delivered": len(delivered), **result}
 
 
 @app.delete("/api/users/{user_id}/sync")
@@ -985,6 +1056,8 @@ async def script_job_stop(job: str):
     job = _validate_script_job(job)
     if job == "translate":
         scheduler.clear_translation_pause()  # a stop by the user is not resumed
+    # A stop inside the job's window is final for that window, not a failure to retry.
+    scheduler.mark_window_done(job)
     return await _scripts_request("POST", f"/jobs/{job}/stop")
 
 
@@ -1021,17 +1094,30 @@ def scheduler_status():
         "cron_hour": cron_hour,
         "cron_minute": cron_minute,
         "script_timezone": os.getenv("TZ", "UTC"),
-        "script_windows": {
-            "transcribe": {
-                "start_hour": int(os.getenv("TRANSCRIBE_START_HOUR", "5")),
-                "end_hour": int(os.getenv("TRANSCRIBE_END_HOUR", "12")),
-            },
-            "translate": {
-                "start_hour": int(os.getenv("TRANSLATE_START_HOUR", "23")),
-                "end_hour": int(os.getenv("TRANSLATE_END_HOUR", "3")),
-            },
-        },
+        "script_windows": {job: {"start_hour": s["start_hour"], "end_hour": s["end_hour"], "max_runtime": s["max_runtime"]}
+                           for job, s in scheduler.job_schedules().items() if "start_hour" in s},
+        "schedules": scheduler.job_schedules(),
+        "alerts": scheduler.alerts(),
     }
+
+
+class JobSchedule(BaseModel):
+    start_hour: int | None = Field(None, ge=0, le=23)
+    end_hour: int | None = Field(None, ge=0, le=23)
+    max_runtime: int | None = Field(None, ge=0, le=10080)
+    enabled: bool | None = None
+    weekday: int | None = Field(None, ge=0, le=6)
+    hour: int | None = Field(None, ge=0, le=23)
+
+
+@app.post("/api/scheduler/jobs/{job}", dependencies=[Depends(_require_key)])
+def save_job_schedule(job: str, body: JobSchedule):
+    """Save when JOB runs. Takes effect at the next scheduler tick (15 min)."""
+    values = {k: v for k, v in body.model_dump().items() if v is not None}
+    try:
+        return {"schedules": scheduler.save_job_schedule(job, values)}
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
 @app.post("/api/scheduler/configure", dependencies=[Depends(_require_key)])
@@ -1202,8 +1288,9 @@ def maintenance_report():
     """The newest library audit or maintenance report, as text."""
     folder = Path(os.getenv("REPORT_DIR") or Path(os.getenv("DATA_DIR", "/app/data")) / "reports")
     try:
+        # The newest audit first: a later cleanup summary used to hide it.
         reports = sorted((p for p in folder.iterdir() if p.is_file() and p.suffix in (".txt", ".md")),
-                         key=lambda p: p.stat().st_mtime, reverse=True) if folder.is_dir() else []
+                         key=lambda p: (p.name.startswith("audit_"), p.stat().st_mtime), reverse=True) if folder.is_dir() else []
         if not reports:
             return {"name": None, "text": "", "updated": None, "truncated": False}
         newest = reports[0]
@@ -1307,10 +1394,19 @@ async def plex_webhook(request: Request, _: None = Depends(_require_webhook_key)
         title = media.get("title", "")
         account = payload.get("Account", {})
         user_id = str(account.get("id") or "admin")
+        # Plex sends the server owner as account 1 (or their plex.tv id);
+        # PlexMind keeps the owner's picks and feedback under "admin".
+        if user_id in ("1", str(plex_auth.saved().get("account_id") or "-")):
+            user_id = "admin"
         rating_val = payload.get("rating")
         if title and rating_val is not None:
             try:
-                rating_str = "like" if float(rating_val) >= 7.0 else "dislike"
+                # 3 stars and up is a like, 2 or fewer a dislike (taste.DISLIKED_RATING);
+                # 2.5 stars says little either way.
+                value = float(rating_val)
+                if 4.0 < value < 6.0:
+                    return {"status": "ok", "action": "none", "title": title}
+                rating_str = "like" if value >= 6.0 else "dislike"
                 cache.add_feedback(user_id, title, rating_str,
                                    note=f"Plex rating {float(rating_val):.0f}/10")
                 print(f"[webhook] media.rate — '{title}' rated {rating_val}/10 by {user_id} → {rating_str}")
