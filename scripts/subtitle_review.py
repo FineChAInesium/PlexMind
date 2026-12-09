@@ -11,13 +11,15 @@ Names and made-up lines in Whisper transcripts, using the show's cast from Plex.
       Ask the LLM (llama.cpp) to point out, in an English Whisper transcript,
       names misheard as something else ("Portia" for Porsha), clear mishearings
       and lines Whisper made up ("Thanks for watching!"). Every proposed edit
-      is checked in code before it counts:
-      - a fix may only change a few words, or put in a name from the cast;
-      - swearing is never removed or changed;
-      - only short lines may be dropped, and only a few per file;
-      - timing never changes.
-      Without --apply nothing is written; with --report every proposal, kept
-      or rejected and why, goes to DIR/review.jsonl and DIR/review.md.
+      is checked in code. Kept (written with --apply): cast names spelled
+      alike, non-words spelled almost like a real word (from English
+      subtitles people wrote, in the library), and lines in another script.
+      Only suggested: other fixes and drops, which were often wrong in
+      trials. Swearing is never removed, changed or put in; timing never
+      changes. REVIEW_VERIFY=1 asks the LLM a second time about each kept
+      edit (off: in a trial it mostly doubted correct names).
+      Without --apply nothing is written; with --report every proposal, kept,
+      suggested or rejected and why, goes to DIR/review.jsonl and DIR/review.md.
 
   subtitle_review.py sample N [--report DIR]
       `review` (report only) on N PlexMind English transcripts, one per show.
@@ -57,6 +59,10 @@ MAX_DROP_WORDS = 12
 MAX_WORDS_CHANGED = 2
 MIN_SIMILARITY = 0.6
 NAME_LENGTH_RATIO = 0.7
+NON_WORD_SIMILARITY = 0.75
+WORDS_FILE = DATA_DIR / "english_words-2.txt"  # new name when how it is built changes
+WORDS_TTL = 30 * 86400
+WORDS_SAMPLE = 3000
 
 
 # --- Cast from Plex ------------------------------------------------------------
@@ -140,22 +146,35 @@ def name_tokens(names: list[str]) -> set[str]:
 
 # --- LLM -----------------------------------------------------------------------
 
+# Counter-examples are mistakes Gemma made in a 30-episode trial.
 SYSTEM = (
     "You proofread English subtitles that speech recognition (Whisper) wrote for a TV show or movie. "
-    "You cannot hear the audio, so report only errors you are sure of from the text itself:\n"
-    "- name: a person's name written wrongly, when a cast name is clearly meant "
-    "(\"Portia\" for Porsha, \"Kelly\" for Kelli). Use the spelling from the cast list, and the cast "
-    "name that sounds most like what was written.\n"
-    "- fix: one word misheard as a similar-sounding word, where the right word is unmistakable "
-    "(\"man case\" for \"man cave\").\n"
-    "- drop: a line nobody in the scene said: speech recognition filler such as "
-    "\"Thanks for watching!\", \"Please subscribe\", \"Subtitles by ...\", or a list of names.\n"
+    "You cannot hear the audio, so report only errors you are sure of from the text itself.\n\n"
+    "- name: a cast member's name spelled wrongly: the written word sounds like the cast name and is "
+    "plainly meant to be that person. Use the cast list's spelling.\n"
+    "  Yes: \"Portia\" -> Porsha, \"Kristen\" -> Kristin, \"Joellen\" -> Jo-Ellen, \"Ramesh\" -> Romesh.\n"
+    "  No: a nickname or short form is what people call each other: never \"Rob\" -> Robyn, "
+    "\"Ant\" -> Anthony, \"Dev\" -> Devin, \"Juju\" -> Jujubee.\n"
+    "  No: never put a different person in: \"Sutton Brown\" -> Stracke, \"George\" -> Greg. Someone "
+    "not in the cast list may be named; leave them.\n"
+    "  No: a name already spelled as in the cast list is right.\n"
+    "- fix: a word that is not a real word, or makes the line nonsense, written for a real word that "
+    "sounds almost the same.\n"
+    "  Yes: \"bobshells\" -> bombshells, \"ChatGVT\" -> ChatGPT, \"traders\" -> traitors on The Traitors.\n"
+    "  No: a real word that makes sense, even if another would fit better: never \"hotel\" -> house, "
+    "\"avocado\" -> advocate, \"meaning\" -> means, \"Two\" -> Too, \"sleep\" -> slept.\n"
+    "- drop: a line nobody in the scene said, only: video-outro filler (\"Thanks for watching!\", "
+    "\"Please subscribe\", \"Subtitles by ...\") or garbled text mixing languages.\n"
+    "  No: sound captions (SIGH, (LAUGHS), CHEERING), and ordinary lines such as \"Thanks, Chief.\", "
+    "\"Coming up next.\" or \"We'll be right back.\": people say those.\n\n"
     "Spoken English is often ungrammatical on purpose: never correct grammar, dialect, slang, swearing, "
     "jokes, innuendo, filler words, stutters, repetition or punctuation. Never rewrite a line. "
     "Ignore lines in context_before and context_after. Most chunks need no edits: then return an empty list. "
     "Reply with JSON only: {\"edits\": [{\"id\": <line id>, \"action\": \"name\"|\"fix\"|\"drop\", "
     "\"wrong\": <the wrong word exactly as written in the line, \"\" for drop>, "
-    "\"right\": <what it should be, \"\" for drop>, \"reason\": <a few words>}]}"
+    "\"right\": <what it should be, \"\" for drop>, "
+    "\"sounds_like\": <how the wrong and right words sound alike, \"\" for drop>, "
+    "\"sure\": <true only if there is no other reading>, \"reason\": <a few words>}]}"
 )
 
 SCHEMA = {
@@ -163,9 +182,29 @@ SCHEMA = {
     "properties": {"edits": {"type": "array", "items": {
         "type": "object",
         "properties": {"id": {"type": "integer"}, "action": {"type": "string", "enum": ["name", "fix", "drop"]},
-                       "wrong": {"type": "string"}, "right": {"type": "string"}, "reason": {"type": "string"}},
-        "required": ["id", "action", "wrong", "right", "reason"]}}},
+                       "wrong": {"type": "string"}, "right": {"type": "string"},
+                       "sounds_like": {"type": "string"}, "sure": {"type": "boolean"},
+                       "reason": {"type": "string"}},
+        "required": ["id", "action", "wrong", "right", "sounds_like", "sure", "reason"]}}},
     "required": ["edits"],
+}
+
+# A second, separate look at each edit the checks kept.
+VERIFY = (
+    "Speech recognition (Whisper) wrote these English subtitles; a proofreader proposed the changes "
+    "below. For each one, decide whether it is certain that the subtitle is wrong and the change is "
+    "right. Say no if the original could be what was said: a real word that makes sense, a nickname, "
+    "a person not in the cast list, or a line someone could have said. Reply with JSON only: "
+    "{\"verdicts\": [{\"n\": <change number>, \"ok\": true|false, \"reason\": <a few words>}]}"
+)
+
+VERIFY_SCHEMA = {
+    "type": "object",
+    "properties": {"verdicts": {"type": "array", "items": {
+        "type": "object",
+        "properties": {"n": {"type": "integer"}, "ok": {"type": "boolean"}, "reason": {"type": "string"}},
+        "required": ["n", "ok", "reason"]}}},
+    "required": ["verdicts"],
 }
 
 
@@ -236,11 +275,11 @@ def mark_llama_used() -> None:
         pass
 
 
-def llm_post(messages: list[dict]) -> str:
+def llm_post(messages: list[dict], schema: dict | None = None) -> str:
     url = _llama_base() + "/v1/chat/completions"
-    body = {"model": _model(), "stream": False, "temperature": 0, "max_tokens": 1024,
+    body = {"model": _model(), "stream": False, "temperature": 0, "max_tokens": 2048,
             "chat_template_kwargs": {"enable_thinking": False}, "messages": messages,
-            "response_format": {"type": "json_schema", "json_schema": {"name": "edits", "schema": SCHEMA}}}
+            "response_format": {"type": "json_schema", "json_schema": {"name": "reply", "schema": schema or SCHEMA}}}
     for attempt in range(2):
         request = urllib.request.Request(url, data=json.dumps(body).encode(), method="POST",
                                          headers={"Content-Type": "application/json"})
@@ -257,7 +296,7 @@ def llm_post(messages: list[dict]) -> str:
     return ""
 
 
-def parse_edits(content: str) -> list[dict]:
+def parse_edits(content: str, key: str = "edits") -> list[dict]:
     content = re.sub(r"(?s)^\s*<think>.*?</think>", "", content or "").strip()
     content = re.sub(r"^```(?:json)?\s*|\s*```$", "", content)
     try:
@@ -268,7 +307,7 @@ def parse_edits(content: str) -> list[dict]:
             data = json.loads(match.group(0)) if match else {}
         except ValueError:
             return []
-    edits = data.get("edits") if isinstance(data, dict) else None
+    edits = data.get(key) if isinstance(data, dict) else None
     return [e for e in edits if isinstance(e, dict)] if isinstance(edits, list) else []
 
 
@@ -312,10 +351,59 @@ def _name_form(a: str, b: str) -> bool:
     return min(len(a), len(b)) / max(len(a), len(b), 1) < NAME_LENGTH_RATIO
 
 
-def check(old: str, edit: dict, cast: set[str]) -> tuple[str, str, str]:
+def _subtitle_words(text: str) -> set[str]:
+    text = re.sub(r"<[^>]+>|\{[^}]*\}|^\d+$|^\d\d:\d\d:\d\d[,.]\d+ --> .*$", " ", text, flags=re.M)
+    return {w for w in re.findall(r"[a-z]+", text.casefold()) if len(w) > 1 or w in ("a", "i")}
+
+
+def english_words(roots: list[Path] | None = None, sample: int = WORDS_SAMPLE) -> set[str]:
+    """Words in English subtitles that people wrote (not
+    PlexMind's transcripts), from up to SAMPLE files in the library: real
+    spoken English, slang included, without Whisper's typos. Cached for a
+    month in WORDS_FILE; empty if the library has none."""
+    try:
+        if WORDS_FILE.stat().st_mtime > time.time() - WORDS_TTL:
+            return set(WORDS_FILE.read_text(encoding="utf-8").split())
+    except OSError:
+        pass
+    roots = roots or [Path(os.getenv("TV_DIR", "/media/tv")), Path(os.getenv("MOVIE_DIR", "/media/movies"))]
+    search = (os.getenv("WATERMARK_SEARCH") or "PlexMind").strip().casefold()
+    files = sorted(p for root in roots if root.is_dir() for p in root.rglob("*.en.srt"))
+    random.Random(7).shuffle(files)
+    seen: dict[str, int] = {}
+    used = 0
+    for path in files:
+        if used >= sample:
+            break
+        try:
+            text = path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        if (search and search in text.casefold()) or tidy.is_legacy_watermark_text(text) \
+                or re.search(r"(?i)brought to you by", text):
+            continue  # a transcript: its words are what we are checking
+        used += 1
+        for word in _subtitle_words(text):
+            seen[word] = seen.get(word, 0) + 1
+    words = set(seen)  # even a word seen once is real: "logarithms" must not count as a typo
+    if words:
+        try:
+            WORDS_FILE.write_text("\n".join(sorted(words)) + "\n", encoding="utf-8")
+        except OSError:
+            pass
+    return words
+
+
+def _is_word(word: str, words: set[str]) -> bool:
+    parts = [p for p in re.split(r"[-’']", word.casefold()) if p]
+    return bool(parts) and all(p in words for p in parts)
+
+
+def check(old: str, edit: dict, cast: set[str], words: set[str] | None = None) -> tuple[str, str, str]:
     """(status, why, new text) for one proposed edit; status is "accepted"
     (applied with --apply), "suggested" (report only), "rejected" or
-    "no change"."""
+    "no change". WORDS, English as people write it in subtitles, lets a
+    non-word become a real word ("bobshells" -> bombshells)."""
     action = edit.get("action")
     wrong = " ".join(str(edit.get("wrong") or "").split())
     right = " ".join(str(edit.get("right") or "").split())
@@ -353,6 +441,8 @@ def check(old: str, edit: dict, cast: set[str]) -> tuple[str, str, str]:
     lost = {w.casefold() for w in PROFANITY.findall(old)} - {w.casefold() for w in PROFANITY.findall(new)}
     if lost:
         return "rejected", f"changes swearing ({', '.join(sorted(lost))})", old
+    if {w.casefold() for w in PROFANITY.findall(new)} - {w.casefold() for w in PROFANITY.findall(old)}:
+        return "rejected", "puts in swearing", old
     w_core, r_core = _core(wrong), _core(right)
     r_tokens = [_core(t) for t in r_core.split()]
     if cast and r_tokens and all(t.casefold() in cast for t in r_tokens):
@@ -386,16 +476,51 @@ def check(old: str, edit: dict, cast: set[str]) -> tuple[str, str, str]:
         return "rejected", "word ending only (grammar)", old
     if _similar(w_core, r_core) < MIN_SIMILARITY:
         return "rejected", "does not sound alike", old
-    # About half of these were right in the trial ("bobshells" -> bombshells,
-    # but "hotel" -> house): a person decides.
+    # About half of these were right in the trial: "bobshells" -> bombshells,
+    # but "hotel" -> house. A non-word that is spelled almost like a real one
+    # is kept; a real word swapped for another is for a person to decide.
+    if r_core.casefold() in w_core.casefold():
+        # "nosypeacock" -> peacock loses a word: a person decides
+        return "suggested", "drops part of the word", new
+    if (words and not _is_word(w_core, words) and _is_word(r_core, words)
+            and _similar(w_core, r_core) >= NON_WORD_SIMILARITY):
+        return "accepted", "not a word", new
     return "suggested", "similar-sounding word", new
 
 
 # --- Review --------------------------------------------------------------------
 
-def review(cues: list[dict], info: dict, post=llm_post) -> list[dict]:
+def _verify(pending: list[list], current: dict[int, str], names: list[str], post) -> None:
+    """Ask the LLM again, about each edit the checks kept, whether it is
+    certain; one it doubts becomes a suggestion."""
+    kept = [p for p in pending if p[2] == "accepted"]
+    if not kept:
+        return
+    changes = []
+    for n, (cue_id, edit, _status, _why) in enumerate(kept, 1):
+        change = ("remove this line" if edit.get("action") == "drop"
+                  else f"{edit.get('wrong')!s} -> {edit.get('right')!s}")
+        changes.append({"n": n, "before": current.get(cue_id - 1, ""), "line": current[cue_id],
+                        "after": current.get(cue_id + 1, ""), "change": change})
+    try:
+        content = post([{"role": "system", "content": VERIFY},
+                        {"role": "user", "content": json.dumps({"cast": names[:40], "changes": changes},
+                                                               ensure_ascii=False)}], schema=VERIFY_SCHEMA)
+        verdicts = {v.get("n"): v for v in parse_edits(content, "verdicts")}
+    except Exception:
+        verdicts = None
+    for n, entry in enumerate(kept, 1):
+        verdict = verdicts.get(n) if verdicts is not None else {"ok": False, "reason": "no answer"}
+        if verdict is None or verdict.get("ok") is not True:
+            reason = str((verdict or {}).get("reason") or "no verdict")[:80]
+            entry[2], entry[3] = "suggested", f"{entry[3]} (second check: {reason})"
+
+
+def review(cues: list[dict], info: dict, post=llm_post, words: set[str] | None = None,
+           verify: bool = False) -> list[dict]:
     """Every proposal for CUES as {id, start, old, new, action, wrong, right,
-    reason, status, why}; "new" is the line after all accepted edits so far."""
+    reason, status, why}; "new" is the line after all accepted edits so far.
+    With VERIFY, the LLM looks again at each edit the checks kept."""
     names = info.get("names") or []
     cast = name_tokens(names)
     ids = [i for i, cue in enumerate(cues) if not tidy.is_watermark(cue)]
@@ -417,14 +542,27 @@ def review(cues: list[dict], info: dict, post=llm_post) -> list[dict]:
                 break  # llama.cpp is down: stop asking
             continue
         allowed = {i + 1 for i in chunk}
+        pending = []
         for edit in parse_edits(content):
             cue_id = edit.get("id")
             if not isinstance(cue_id, int) or cue_id not in allowed:
                 continue
-            old = current[cue_id]
-            status, why, new = check(old, edit, cast)
+            status, why, _new = check(current[cue_id], edit, cast, words)
             if status == "no change":
                 continue
+            if status == "accepted" and edit.get("sure") is False:
+                status, why = "suggested", f"{why} (model unsure)"
+            pending.append([cue_id, edit, status, why])
+        if verify:
+            _verify(pending, current, names, post)
+        for cue_id, edit, status, why in pending:
+            # again, on the line as earlier edits in this chunk left it
+            old = current[cue_id]
+            again, again_why, new = check(old, edit, cast, words)
+            if again == "no change":
+                continue
+            if again == "rejected":
+                status, why = again, again_why
             if status == "accepted":
                 current[cue_id] = new
             results.append(_row(cues, cue_id, old, new, edit, status, why))
@@ -534,7 +672,7 @@ def review_file(srt: Path, video: str | None, do_apply: bool, report: Path | Non
     cues = tidy.parse(text)
     info = glossary(video) if video else {}
     started = time.time()
-    results = review(cues, info)
+    results = review(cues, info, words=english_words(), verify=os.getenv("REVIEW_VERIFY", "0") == "1")
     if report:
         write_report(report, [(srt.name, results)])
     n = _counts(results)

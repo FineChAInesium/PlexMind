@@ -216,3 +216,64 @@ def test_parse_edits_reads_fenced_or_wrapped_json():
     assert review.parse_edits('```json\n{"edits": [{"id": 1}]}\n```') == [{"id": 1}]
     assert review.parse_edits('Sure! {"edits": []} done') == []
     assert review.parse_edits("not json") == []
+
+
+# --- word list, "sure" and the second check -----------------------------------------------
+
+WORDS = {"i", "just", "need", "a", "man", "cave", "case", "the", "bombshells", "are", "here", "hotel", "house"}
+
+
+def test_a_non_word_spelled_like_a_real_word_is_kept():
+    status, why, new = review.check("The bobshells are here.", edit("fix", "bobshells", "bombshells"), TOKENS, WORDS)
+    assert (status, why, new) == ("accepted", "not a word", "The bombshells are here.")
+
+
+def test_a_real_word_swapped_for_another_is_only_suggested():
+    assert review.check("I need a man case.", edit("fix", "case", "cave"), TOKENS, WORDS)[0] == "suggested"
+    # nothing known about the words: a person decides
+    assert review.check("The bobshells are here.", edit("fix", "bobshells", "bombshells"), TOKENS)[0] == "suggested"
+
+
+def test_swearing_is_never_put_in():
+    assert review.check("Oh Shatin.", edit("fix", "Shatin", "Shitting"), TOKENS)[1] == "puts in swearing"
+
+
+def test_an_edit_the_model_is_unsure_of_is_only_suggested():
+    cues = [cue(10, "Portia is here."), cue(12, "Hi.")]
+    results = review.review(cues, {"names": CAST}, post=fake_llm({1: dict(edit("name", "Portia", "Porsha"), sure=False)}))
+    assert results[0]["status"] == "suggested" and "unsure" in results[0]["why"]
+
+
+def test_the_second_check_turns_doubted_edits_into_suggestions():
+    cues = [cue(10, "Portia is here."), cue(12, "Shamia too.")]
+    first = fake_llm({1: edit("name", "Portia", "Porsha"), 2: edit("name", "Shamia", "Shamea")})
+
+    def post(messages, schema=None):
+        if schema is not review.VERIFY_SCHEMA:
+            return first(messages)
+        changes = json.loads(messages[1]["content"])["changes"]
+        assert [c["change"] for c in changes] == ["Portia -> Porsha", "Shamia -> Shamea"]
+        return json.dumps({"verdicts": [{"n": 1, "ok": True, "reason": "r"}, {"n": 2, "ok": False, "reason": "unclear"}]})
+
+    results = review.review(cues, {"names": CAST}, post=post, verify=True)
+    assert [(r["status"], r["new"]) for r in results] == [("accepted", "Porsha is here."), ("suggested", "Shamea too.")]
+    assert [c["lines"] for c in review.apply(cues, results)] == [["Porsha is here."], ["Shamia too."]]
+
+
+def test_english_words_come_from_subtitles_people_wrote(tmp_path):
+    show = tmp_path / "Show"
+    show.mkdir()
+    for n in (1, 2):
+        (show / f"S01E0{n}.en.srt").write_text(f"1\n00:00:01,000 --> 00:00:02,000\n<i>The bombshells</i> arrive {n}x.\n",
+                                              encoding="utf-8")
+    (show / "S01E03.en.srt").write_text("1\n00:00:00,000 --> 00:00:05,000\n{\\an8}<i>Brought to you by PlexMind</i>\n\n"
+                                        "2\n00:00:06,000 --> 00:00:07,000\nThe bobshells arrive.\n", encoding="utf-8")
+    with patch.object(review, "WORDS_FILE", tmp_path / "words.txt"):
+        words = review.english_words([tmp_path])
+        assert {"the", "bombshells", "arrive"} <= words and "bobshells" not in words
+        assert (tmp_path / "words.txt").exists() and review.english_words([tmp_path / "none"]) == words  # cached
+
+def test_a_fix_that_only_deletes_part_of_a_word_is_suggested():
+    words = WORDS | {"peacock", "nosy"}
+    assert review.check("You nosypeacock!", edit("fix", "nosypeacock", "peacock"), TOKENS, words)[:2] == \
+        ("suggested", "drops part of the word")
