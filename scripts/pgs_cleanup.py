@@ -35,6 +35,8 @@ PARTIAL_RE = re.compile(r"\.(ai|ai-[a-z]{2,3}(-[a-z0-9]{2,8})?|translate_tmp)\.s
 CUE_RE = re.compile(r"\d{2}:\d{2}:\d{2}[,.]\d{3}\s*-->\s*\d{2}:\d{2}:\d{2}[,.]\d{3}")
 MIN_REPLACEMENT_CUES = int(os.getenv("PGS_MIN_REPLACEMENT_CUES", "20"))
 WATERMARK_SEARCH = os.getenv("WATERMARK_SEARCH", "PlexMind")
+# PlexMind's watermark before the rename ("Brought to you by Fine ChAInesium").
+LEGACY_WATERMARK = re.compile(r"fine\s*chainesium", re.I)
 
 
 def classify(stem):
@@ -79,7 +81,8 @@ def text_tracks(root, names, allow_generated=False):
         key = classify(name[:-4])
         if len(CUE_RE.findall(content)) < (1 if "forced" in key[2] else MIN_REPLACEMENT_CUES):
             continue
-        if not allow_generated and WATERMARK_SEARCH and WATERMARK_SEARCH in "\n".join(content.splitlines()[:15]):
+        head = "\n".join(content.splitlines()[:15])
+        if not allow_generated and ((WATERMARK_SEARCH and WATERMARK_SEARCH in head) or LEGACY_WATERMARK.search(head)):
             continue
         tracks[key].append(name)
     return tracks

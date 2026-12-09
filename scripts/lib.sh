@@ -1013,7 +1013,9 @@ apply_watermark() {
         # Not `head | grep -q`: under pipefail grep's early exit fails head
         # with SIGPIPE. The quoted pattern matches literally.
         case "$(head -n 15 "$SUB_FILE")" in
-            *"$WATERMARK_SEARCH"*) ;;
+            # "Fine ChAInesium": the watermark before the rename; the tidy
+            # library pass replaces it, so do not stack a second one on it.
+            *"$WATERMARK_SEARCH"*|*"Fine ChAInesium"*) ;;
             *) prepend_watermark "$SUB_FILE" || return 1 ;;
         esac
     fi

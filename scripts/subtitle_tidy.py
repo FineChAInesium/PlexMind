@@ -20,12 +20,17 @@ screen, lines Whisper made up, and line breaks.
       a line for Chinese, 42 for other languages. Prints how many lines
       changed.
 
-  subtitle_tidy.py library [--apply]
+  subtitle_tidy.py library [--apply] [--watermark-only]
       One-time pass over PlexMind's existing subtitles (the ones with its
       watermark) in MOVIE_DIR and TV_DIR: `english` on each .en.srt, the same
-      timing changes on its translations, then `wrap` on all of them. With
+      timing changes on its translations, then `wrap` on all of them. The
+      legacy "Brought to you by Fine ChAInesium" watermark counts as
+      PlexMind's, and its cue gets the current WATERMARK_TEXT (same timing). With
       --apply each changed file is first copied to
       DATA_DIR/quarantine/tidy-backups-<time>/; without it, only counts.
+      --watermark-only changes nothing but the legacy watermark: in every
+      .srt its line becomes WATERMARK_TEXT (a second one, in a file that
+      already has a current watermark, is removed); every other byte stays.
 """
 from __future__ import annotations
 
@@ -139,9 +144,59 @@ def plain(cue: dict) -> str:
     return re.sub(r"<[^>]+>|\{[^}]*\}", "", " ".join(cue["lines"])).strip()
 
 
-def is_watermark(cue: dict) -> bool:
+# The watermark PlexMind wrote before its rename, "{\an8}<i>Brought to you by
+# Fine ChAInesium</i>". Many copies have a BEL (0x07) where "\a" was, or lost
+# the "\a" altogether ("{n8}"), so the tag shows on screen, and older
+# translations translated it ("Traído por Fine ChAInesium", "由 Fine ChAInesium
+# 呈獻"). Found by the name, whatever became of the tag and the words.
+LEGACY_WATERMARK = re.compile(r"fine\s*chainesium", re.I)
+DEFAULT_WATERMARK_TEXT = "{\\an8}<i>Brought to you by PlexMind</i>"
+
+
+def watermark_text() -> str:
+    """The watermark cue's text now, as lib.sh writes it."""
+    return os.getenv("WATERMARK_TEXT") or DEFAULT_WATERMARK_TEXT
+
+
+def is_legacy_watermark_text(text: str) -> bool:
+    return bool(LEGACY_WATERMARK.search(text))
+
+
+def has_watermark(text: str) -> bool:
+    """True if TEXT (a cue or a whole file) carries PlexMind's watermark,
+    current or legacy."""
     search = (os.getenv("WATERMARK_SEARCH") or "PlexMind").strip().casefold()
-    return bool(search) and search in " ".join(cue["lines"]).casefold()
+    return (bool(search) and search in text.casefold()) or is_legacy_watermark_text(text)
+
+
+def is_watermark(cue: dict) -> bool:
+    return has_watermark(" ".join(cue["lines"]))
+
+
+def repair_legacy_watermark(cues: list[dict]) -> tuple[list[dict], int]:
+    """Give a legacy watermark cue the current WATERMARK_TEXT, keeping its
+    timing; drop it instead if the file already has a current watermark.
+    Every other cue is left as it is. Returns the cues and how many changed."""
+    mark = [line for line in watermark_text().split("\n") if line.strip()]
+    legacy = [any(is_legacy_watermark_text(line) for line in c["lines"]) and c["lines"] != mark for c in cues]
+    if not any(legacy):
+        return cues, 0
+    kept = any(is_watermark(c) and not old for c, old in zip(cues, legacy))
+    out = []
+    for cue, old in zip(cues, legacy):
+        if not old:
+            out.append(cue)
+            continue
+        lines = []
+        for line in cue["lines"]:
+            if not is_legacy_watermark_text(line):
+                lines.append(line)          # anything else in the cue stays
+            elif not kept:                  # the first one becomes the current watermark
+                lines += mark
+                kept = True
+        if lines:
+            out.append({**cue, "lines": lines})
+    return out, sum(legacy)
 
 
 def styled(cue: dict) -> bool:
@@ -355,10 +410,10 @@ def lang_of(path: Path) -> str:
 
 def library(apply: bool) -> int:
     roots = [Path(p) for p in (os.getenv("MOVIE_DIR", "/media/movies"), os.getenv("TV_DIR", "/media/tv")) if p]
-    search = (os.getenv("WATERMARK_SEARCH") or "PlexMind").strip().casefold()
     totals = {"english files": 0, "english lines dropped": 0, "english lines shortened": 0,
               "translation lines retimed or dropped": 0, "files rewrapped": 0, "lines rewrapped": 0,
-              "files changed": 0, "files with run-together cues repaired": 0}
+              "files changed": 0, "files with run-together cues repaired": 0,
+              "legacy watermarks replaced": 0}
     # Every file is copied here before it is rewritten, under its full path.
     handled: set = set()
     backup_dir = Path(os.getenv("DATA_DIR", "/app/data")) / "quarantine" / f"tidy-backups-{time.strftime('%Y%m%d-%H%M%S')}"
@@ -368,7 +423,7 @@ def library(apply: bool) -> int:
                 text = english.read_text(encoding="utf-8", errors="replace")
             except OSError:
                 continue
-            if not search or search not in text.casefold():
+            if not has_watermark(text):
                 continue
             stem = english.name[:-len(".en.srt")]
             if any(english.parent.glob(f"{glob_escape(stem)}.*.temp")):
@@ -379,11 +434,13 @@ def library(apply: bool) -> int:
                 continue
             totals["english files"] += 1
             cues = parse(text)
-            new, changes = tidy_english(cues, strict=False)
+            new, legacy = repair_legacy_watermark(cues)
+            totals["legacy watermarks replaced"] += legacy
+            new, changes = tidy_english(new, strict=False)
             totals["english lines dropped"] += sum(1 for v in changes.values() if v is None)
             totals["english lines shortened"] += sum(1 for v in changes.values() if v is not None)
             new, wrapped = wrap(new, "en")
-            files = [(english, cues, new, bool(changes) or bool(wrapped) or run_on(text), wrapped)]
+            files = [(english, cues, new, bool(legacy) or bool(changes) or bool(wrapped) or run_on(text), wrapped)]
             for other in english.parent.glob(f"{glob_escape(stem)}.*.srt"):
                 if other == english:
                     continue
@@ -392,13 +449,15 @@ def library(apply: bool) -> int:
                     other_text = other.read_text(encoding="utf-8", errors="replace")
                 except OSError:
                     continue
-                if search not in other_text.casefold():
+                if not has_watermark(other_text):
                     continue   # not PlexMind's: leave it alone
                 tcues = parse(other_text)
-                tnew, retimed = apply_changes(tcues, changes)
+                tnew, tlegacy = repair_legacy_watermark(tcues)
+                totals["legacy watermarks replaced"] += tlegacy
+                tnew, retimed = apply_changes(tnew, changes)
                 totals["translation lines retimed or dropped"] += retimed
                 tnew, twrapped = wrap(tnew, lang)
-                files.append((other, tcues, tnew, bool(retimed) or bool(twrapped) or run_on(other_text), twrapped))
+                files.append((other, tcues, tnew, bool(tlegacy) or bool(retimed) or bool(twrapped) or run_on(other_text), twrapped))
             handled.update(p for p, *_ in files)
             for path, old, new_cues, changed, wrapped_count in files:
                 if wrapped_count:
@@ -431,12 +490,14 @@ def library(apply: bool) -> int:
                 text = path.read_text(encoding="utf-8", errors="replace")
             except OSError:
                 continue
-            if not search or search not in text.casefold():
+            if not has_watermark(text):
                 continue
-            new_cues, wrapped = wrap(parse(text), lang)
+            new_cues, legacy = repair_legacy_watermark(parse(text))
+            new_cues, wrapped = wrap(new_cues, lang)
             repaired = run_on(text)
-            if not (wrapped or repaired) or not new_cues:
+            if not (legacy or wrapped or repaired) or not new_cues:
                 continue
+            totals["legacy watermarks replaced"] += legacy
             totals["files rewrapped"] += bool(wrapped)
             totals["lines rewrapped"] += wrapped
             totals["files changed"] += 1
@@ -451,6 +512,92 @@ def library(apply: bool) -> int:
                     print(f"could not write {path}: {exc}", file=sys.stderr)
     for key, value in totals.items():
         print(f"{key}: {value}")
+    print(f"applied; originals copied to {backup_dir}" if apply else "dry run: nothing written")
+    return 0
+
+
+def replace_legacy_watermark_text(text: str) -> tuple[str, int, int]:
+    """TEXT (a whole .srt) with each legacy watermark cue's text replaced by
+    WATERMARK_TEXT, its number and timing as they were; a legacy cue in a file
+    that already has a current watermark, or after the first, is removed.
+    Everything else is kept byte for byte. Returns (text, replaced, removed)."""
+    search = (os.getenv("WATERMARK_SEARCH") or "PlexMind").strip().casefold()
+    have_current = bool(search) and search in text.casefold()
+    parts = re.split(r"(\r?\n[ \t]*\r?\n)", text)    # blocks, with the blank lines between them
+    nl = "\r\n" if "\r\n" in text else "\n"
+    out: list[str] = []
+    replaced = removed = 0
+    for i in range(0, len(parts), 2):
+        block, sep = parts[i], parts[i + 1] if i + 1 < len(parts) else ""
+        lines = block.split(nl) if nl in block else block.split("\n")
+        at = next((n for n, line in enumerate(lines) if "-->" in line), None)
+        if at is None or not any(is_legacy_watermark_text(line) for line in lines[at + 1:]):
+            out.append(block + sep)
+            continue
+        mark = [] if have_current else [line for line in watermark_text().split("\n") if line.strip()]
+        body = []
+        for line in lines[at + 1:]:
+            if is_legacy_watermark_text(line):
+                body += mark
+                mark = []
+            else:
+                body.append(line)
+        if any(line.strip() for line in body):
+            out.append(nl.join(lines[:at + 1] + body) + sep)
+        if have_current:
+            removed += 1                 # nothing else in it: the block goes, blank line and all
+        else:
+            replaced += 1
+            have_current = True
+    return "".join(out), replaced, removed
+
+
+def library_watermarks(apply: bool) -> int:
+    """The legacy watermark repair alone, over every .srt in MOVIE_DIR and
+    TV_DIR. A changed file is first copied to DATA_DIR/quarantine/."""
+    roots = [Path(p) for p in (os.getenv("MOVIE_DIR", "/media/movies"), os.getenv("TV_DIR", "/media/tv")) if p]
+    backup_dir = Path(os.getenv("DATA_DIR", "/app/data")) / "quarantine" / f"watermark-backups-{time.strftime('%Y%m%d-%H%M%S')}"
+    totals = {"files with a legacy watermark": 0, "legacy watermarks replaced": 0,
+              "duplicate legacy watermarks removed": 0, "skipped (translation in progress)": 0}
+    by_lang: dict[str, int] = {}
+    for root in roots:
+        for path in root.rglob("*.srt"):
+            try:
+                raw = path.read_bytes()
+            except OSError:
+                continue
+            if b"chainesium" not in raw.lower():
+                continue
+            try:
+                text = raw.decode("utf-8")
+            except UnicodeDecodeError:
+                print(f"not UTF-8, left as is: {path}", file=sys.stderr)
+                continue
+            new, replaced, removed = replace_legacy_watermark_text(text)
+            if new == text:
+                continue
+            lang = lang_of(path)
+            stem = path.name[:-len(f".{lang}.srt")] if lang else path.name[:-len(".srt")]
+            if any(path.parent.glob(f"{glob_escape(stem)}.*.temp")):
+                totals["skipped (translation in progress)"] += 1
+                continue
+            totals["files with a legacy watermark"] += 1
+            totals["legacy watermarks replaced"] += replaced
+            totals["duplicate legacy watermarks removed"] += removed
+            by_lang[lang] = by_lang.get(lang, 0) + 1
+            if apply:
+                try:
+                    backup = backup_dir / path.relative_to(path.anchor)
+                    backup.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(path, backup)
+                    with open(path, "r+b") as handle:      # in place: keeps owner and mode
+                        handle.write(new.encode("utf-8"))
+                        handle.truncate()
+                except OSError as exc:
+                    print(f"could not write {path}: {exc}", file=sys.stderr)
+    for key, value in totals.items():
+        print(f"{key}: {value}")
+    print("by language: " + ", ".join(f"{k or '?'} {v}" for k, v in sorted(by_lang.items(), key=lambda kv: -kv[1])))
     print(f"applied; originals copied to {backup_dir}" if apply else "dry run: nothing written")
     return 0
 
@@ -474,7 +621,9 @@ def main(argv: list[str]) -> int:
             _write(argv[2], new)
         print(changed)
         return 0
-    if len(argv) in (2, 3) and argv[1] == "library":
+    if 2 <= len(argv) <= 4 and argv[1] == "library" and set(argv[2:]) <= {"--apply", "--watermark-only"}:
+        if "--watermark-only" in argv:
+            return library_watermarks("--apply" in argv)
         return library("--apply" in argv)
     print(__doc__, file=sys.stderr)
     return 2

@@ -319,3 +319,140 @@ def test_cues_written_inline_are_split_out_once():
 def test_a_time_mentioned_in_dialogue_is_not_a_cue():
     text = "1\n00:00:01,000 --> 00:00:03,000\nMeet me at 10:30, OK?\n"
     assert tidy.parse(text)[0]["lines"] == ["Meet me at 10:30, OK?"]
+
+
+# --- legacy watermark --------------------------------------------------------------
+
+LEGACY_BEL = "{\x07n8}<i>Brought to you by Fine ChAInesium</i>"
+LEGACY = "{\\an8}<i>Brought to you by Fine ChAInesium</i>"
+LEGACY_FILE = (
+    "1\n00:00:00,000 --> 00:00:05,000\n" + LEGACY_BEL + "\n\n"
+    "2\n00:00:06,000 --> 00:00:08,500\nHola.\n\n"
+    "3\n00:00:09,000 --> 00:00:11,000\n¿Dónde estás?\n\n"
+)
+
+
+def test_legacy_watermark_is_recognised_in_every_form():
+    with patch.dict(os.environ, {"WATERMARK_SEARCH": "PlexMind"}):
+        for text in (LEGACY_BEL, LEGACY, "{n8}<i>Brought to you by Fine ChAInesium</i>",
+                     "{\\an8<i>Brought to you by Fine ChAInesium</i>}"):
+            assert tidy.is_watermark(cue(0, 5, text)), text
+        assert not tidy.is_watermark(cue(0, 5, "Brought to you by the letter B."))
+
+
+def test_legacy_watermark_gets_the_current_text_and_keeps_its_timing():
+    cues = [cue(0, 5, LEGACY_BEL), cue(6, 8.5, "Hola."), cue(9, 11, "¿Dónde estás?")]
+    with patch.dict(os.environ, {"WATERMARK_SEARCH": "PlexMind"}):
+        os.environ.pop("WATERMARK_TEXT", None)
+        new, n = tidy.repair_legacy_watermark(cues)
+    assert n == 1
+    assert new[0] == WATERMARK
+    assert new[1:] == cues[1:]
+
+
+def test_legacy_watermark_uses_configured_watermark_text():
+    with patch.dict(os.environ, {"WATERMARK_SEARCH": "Bob", "WATERMARK_TEXT": "Subs by Bob"}):
+        new, n = tidy.repair_legacy_watermark([cue(0, 5, LEGACY)])
+    assert n == 1 and new == [cue(0, 5, "Subs by Bob")]
+
+
+def test_legacy_watermark_next_to_a_current_one_is_dropped():
+    cues = [cue(0, 5, LEGACY_BEL), WATERMARK, cue(6, 8, "Hi.")]
+    with patch.dict(os.environ, {"WATERMARK_SEARCH": "PlexMind"}):
+        os.environ.pop("WATERMARK_TEXT", None)
+        new, n = tidy.repair_legacy_watermark(cues)
+    assert n == 1 and new == [WATERMARK, cue(6, 8, "Hi.")]
+
+
+def test_current_watermark_alone_is_left_alone():
+    cues = [WATERMARK, cue(6, 8, "Hi.")]
+    with patch.dict(os.environ, {"WATERMARK_SEARCH": "PlexMind"}):
+        os.environ.pop("WATERMARK_TEXT", None)
+        assert tidy.repair_legacy_watermark(cues) == (cues, 0)
+
+
+def test_library_legacy_mark(tmp_path, capsys, monkeypatch):
+    # Short names: the quarantine copy repeats the whole path (Windows MAX_PATH).
+    movie = tmp_path / "movies" / "F"
+    movie.mkdir(parents=True)
+    (tmp_path / "tv").mkdir()
+    path = movie / "F.es.srt"
+    path.write_text(LEGACY_FILE, encoding="utf-8")
+    monkeypatch.delenv("WATERMARK_TEXT", raising=False)
+    _library(tmp_path, False)
+    out = capsys.readouterr().out
+    assert "legacy watermarks replaced: 1" in out and "files changed: 1" in out
+    assert path.read_text(encoding="utf-8") == LEGACY_FILE           # dry run
+    _library(tmp_path, True)
+    assert "legacy watermarks replaced: 1" in capsys.readouterr().out
+    new = tidy.parse(path.read_text(encoding="utf-8"))
+    old = tidy.parse(LEGACY_FILE)
+    assert new[0] == WATERMARK
+    assert new[1:] == old[1:]
+    assert "\x07" not in path.read_text(encoding="utf-8")
+    backup = next((tmp_path / "data" / "quarantine").rglob("F.es.srt"))
+    assert backup.read_text(encoding="utf-8") == LEGACY_FILE
+    _library(tmp_path, False)                                         # settled in one pass
+    assert "files changed: 0" in capsys.readouterr().out
+
+
+def test_library_legacy_pair(tmp_path, capsys, monkeypatch):
+    show = tmp_path / "tv" / "Show"
+    show.mkdir(parents=True)
+    (tmp_path / "movies").mkdir()
+    english = "1\n00:00:00,000 --> 00:00:05,000\n" + LEGACY_BEL + "\n\n2\n00:00:06,000 --> 00:00:08,000\nHi.\n\n"
+    (show / "Show - S01E01.en.srt").write_text(english, encoding="utf-8")
+    (show / "Show - S01E01.es.srt").write_text(LEGACY_FILE, encoding="utf-8")
+    monkeypatch.delenv("WATERMARK_TEXT", raising=False)
+    _library(tmp_path, True)
+    out = capsys.readouterr().out
+    assert "english files: 1" in out and "legacy watermarks replaced: 2" in out
+    for name in ("Show - S01E01.en.srt", "Show - S01E01.es.srt"):
+        assert tidy.parse((show / name).read_text(encoding="utf-8"))[0] == WATERMARK
+
+def test_translated_legacy_watermarks_are_recognised():
+    with patch.dict(os.environ, {"WATERMARK_SEARCH": "PlexMind"}):
+        for text in ("Traído por Fine ChAInesium", "由 Fine ChAInesium 呈獻",
+                     "{\x07n8}<i>Te lo presenta Fine ChAInesium</i>",
+                     "{\\an8}<i>由 Fine ChAInesium 呈現</i><i>由 Fine ChAInesium 呈現</i>}"):
+            assert tidy.is_watermark(cue(0, 5, text)), text
+
+
+def test_raw_repair_changes_only_the_watermark_line(monkeypatch):
+    monkeypatch.setenv("WATERMARK_SEARCH", "PlexMind")
+    monkeypatch.delenv("WATERMARK_TEXT", raising=False)
+    crlf = "\ufeff0\r\n00:00:00,000 --> 00:00:05,000\r\nTraído por Fine ChAInesium\r\n\r\n7\r\n00:00:06.000 --> 00:00:08,000\r\nHola.\r\n"
+    new, replaced, removed = tidy.replace_legacy_watermark_text(crlf)
+    assert (replaced, removed) == (1, 0)
+    assert new == crlf.replace("Traído por Fine ChAInesium", "{\\an8}<i>Brought to you by PlexMind</i>")
+
+
+def test_raw_repair_removes_a_legacy_cue_next_to_a_current_one(monkeypatch):
+    monkeypatch.setenv("WATERMARK_SEARCH", "PlexMind")
+    text = ("1\n00:00:00,000 --> 00:00:05,000\n{\\an8}<i>Brought to you by PlexMind</i>\n\n"
+            "2\n00:00:00,000 --> 00:00:05,000\n" + LEGACY_BEL + "\n\n"
+            "3\n00:00:06,000 --> 00:00:08,000\nHi.\n")
+    new, replaced, removed = tidy.replace_legacy_watermark_text(text)
+    assert (replaced, removed) == (0, 1)
+    assert "ChAInesium" not in new and new.endswith("3\n00:00:06,000 --> 00:00:08,000\nHi.\n")
+    assert tidy.replace_legacy_watermark_text(new) == (new, 0, 0)
+
+
+def test_library_watermark_only_touches_nothing_else(tmp_path, capsys, monkeypatch):
+    monkeypatch.delenv("WATERMARK_TEXT", raising=False)
+    movie = tmp_path / "movies" / "F"
+    movie.mkdir(parents=True)
+    (tmp_path / "tv").mkdir()
+    long_line = "1\n00:00:00,000 --> 00:00:05,000\n" + LEGACY_BEL + "\n\n2\n00:00:10,000 --> 00:00:40,000\nOh!\n\n"
+    path = movie / "F.en.srt"
+    path.write_bytes(long_line.encode("utf-8"))
+    env = {"MOVIE_DIR": str(tmp_path / "movies"), "TV_DIR": str(tmp_path / "tv"),
+           "WATERMARK_SEARCH": "PlexMind", "DATA_DIR": str(tmp_path / "data")}
+    with patch.dict(os.environ, env):
+        tidy.main(["x", "library", "--watermark-only"])
+        assert "files with a legacy watermark: 1" in capsys.readouterr().out
+        assert path.read_bytes() == long_line.encode("utf-8")
+        tidy.main(["x", "library", "--apply", "--watermark-only"])
+    assert path.read_bytes() == long_line.replace(LEGACY_BEL, WATERMARK["lines"][0]).encode("utf-8")   # "Oh!" keeps its 30 s
+    backup = next((tmp_path / "data" / "quarantine").rglob("F.en.srt"))
+    assert backup.read_bytes() == long_line.encode("utf-8")

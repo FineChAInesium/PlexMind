@@ -97,6 +97,12 @@ def _strip_tags(text):
     return re.sub(r"\{[^}]*\}|<[^>]+>", "", text).strip()
 
 
+# The watermark before the rename ("Brought to you by Fine ChAInesium"),
+# whatever became of its {\an8} tag (a BEL where "\a" was, or "{n8}") or its
+# words (older translations translated it). Same as subtitle_tidy.LEGACY_WATERMARK.
+LEGACY_WATERMARK = re.compile(r"fine\s*chainesium", re.I)
+
+
 def is_passthrough(source):
     """The PlexMind watermark cue is copied verbatim, never sent to the LLM."""
     # Same rule lib.sh uses to find an existing watermark: WATERMARK_SEARCH
@@ -107,7 +113,7 @@ def is_passthrough(source):
     search = (os.getenv("WATERMARK_SEARCH") or "PlexMind").strip().casefold()
     watermark = _strip_tags(os.getenv("WATERMARK_TEXT", "")).casefold()
     return bool((search and (search in source.casefold() or search in text))
-                or (text and text == watermark))
+                or (text and text == watermark) or LEGACY_WATERMARK.search(source))
 
 
 def read_cue(path):

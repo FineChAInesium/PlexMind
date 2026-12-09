@@ -159,3 +159,10 @@ def test_batch_validate_rejects_an_unencodable_item_and_keeps_the_rest(tmp_path,
     assert capsys.readouterr().out.strip() == "2/3 accepted; rejected cue(s) 2 (invalid_unicode)"
     assert sorted(path.name for path in out_dir.iterdir()) == ["0.cue", "2.cue"]
     assert (out_dir / "2.cue").read_bytes() == "3\n00:00:02,000 --> 00:00:02,500\n¿Por qué no?\n\n".encode("utf-8")
+
+
+def test_legacy_watermark_with_a_bel_is_passed_through():
+    with patch.dict(os.environ, {"WATERMARK_SEARCH": "PlexMind"}):
+        os.environ.pop("WATERMARK_TEXT", None)
+        assert cue.is_passthrough("{\x07n8}<i>Brought to you by Fine ChAInesium</i>")
+        assert not cue.is_passthrough("Brought to you by the letter B.")

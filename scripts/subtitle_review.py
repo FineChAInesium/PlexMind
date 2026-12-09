@@ -562,7 +562,7 @@ def sample(n: int) -> list[tuple[Path, str]]:
                 head = srt.read_text(encoding="utf-8", errors="replace")
             except OSError:
                 continue
-            if search in head.casefold():
+            if (search and search in head.casefold()) or tidy.is_legacy_watermark_text(head):
                 group = srt.relative_to(root).parts[0]
                 by_group.setdefault(group, []).append((srt, video))
     rng = random.Random(7)

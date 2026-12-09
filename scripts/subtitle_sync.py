@@ -48,6 +48,9 @@ import urllib.request
 import uuid
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from subtitle_tidy import LEGACY_WATERMARK  # noqa: E402
+
 DATA_DIR = Path(os.getenv("DATA_DIR", "/app/data"))
 STATE_FILE = DATA_DIR / "subtitle_sync.json"
 SETTINGS_FILE = DATA_DIR / "subtitle_sync_settings.json"
@@ -150,7 +153,8 @@ def tokens(text: str) -> set[str]:
 
 
 def is_plexmind(text: str) -> bool:
-    return bool(WATERMARK_SEARCH) and WATERMARK_SEARCH in text.casefold()
+    # The legacy "Brought to you by Fine ChAInesium" watermark counts too.
+    return (bool(WATERMARK_SEARCH) and WATERMARK_SEARCH in text.casefold()) or bool(LEGACY_WATERMARK.search(text))
 
 
 def transform(cues: list[dict], a: float, b: float) -> list[dict]:

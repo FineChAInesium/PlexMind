@@ -56,7 +56,9 @@ for DIR in "${ALL_MEDIA_DIRS[@]}"; do
         # Not `head | grep -q`: once grep matches, head can die of SIGPIPE and
         # pipefail would report the file as unmarked, stacking another cue.
         case "$(head -n 15 "$SUB_FILE")" in
-            *"$WATERMARK_SEARCH"*) ALREADY_WATERMARKED=$((ALREADY_WATERMARKED + 1)) ;;
+            # "Fine ChAInesium": the legacy watermark, which subtitle_tidy.py
+            # library replaces; a second cue on top of it would show twice.
+            *"$WATERMARK_SEARCH"*|*"Fine ChAInesium"*) ALREADY_WATERMARKED=$((ALREADY_WATERMARKED + 1)) ;;
             *)
                 # Writes WATERMARK_TEXT literally (like transcribe.sh), keeps the
                 # file's mode/owner and never leaves its temp file behind.
