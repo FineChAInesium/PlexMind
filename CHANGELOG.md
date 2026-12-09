@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v1.0.7 - 2026-12-09
 
 - The made-up-line cleanup also drops English transcript lines with Greek letters or a broken character (�) in them, and captioning credits Whisper copies from its training data ("Transcription by CastingWords", "Subtitles by SDI Media Group", opensubtitles.org) however short they are. In the library, 286 more garbled lines and 58 credits go at the next library pass.
 - `scripts/subtitle_review.py` checks an English Whisper transcript with the LLM against the show's cast from Plex. It fixes misheard cast names ("Kristen" for Kristin, "Joellen" for Jo-Ellen), non-words spelled almost like a real word ("bobshells" for bombshells, checked against English subtitles people wrote in the library), and drops lines in another script. Other mishearings and made-up lines go in the report as suggestions only, because in a 30-episode trial about half were wrong. The prompt carries counter-examples from that trial: nicknames, other people's names, real words swapped for others, sound captions. Report-only unless run with `--apply`.
