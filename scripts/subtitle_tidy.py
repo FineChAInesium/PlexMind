@@ -229,9 +229,21 @@ FILLER = re.compile(r"""^\W*(?:
 )\W*$""", re.I | re.X)
 FILLER_SECONDS = 8.0
 
+# Captioning credits Whisper copies from its training data. Nobody in a scene
+# says them, so they go however short they are. ("Translated by ..." can be a
+# line of dialogue, so it stays under FILLER.)
+CREDIT = re.compile(r"""^\W*(?:
+      (?:transcription|transcribed|transcript|captions?|captioned|captioning|subtitles?|subtitled|subtitling)
+          \s+(?:by|provided\s+by|made\s+by)\b.*
+    | .*\b(?:amara\.org|castingwords|opensubtitles|rev\.com)\b.*
+)$""", re.I | re.X)
+
 # Scripts that do not belong inside an English line. A transcript is only ever
 # all Latin or mostly one other script; a mix within one line is noise.
-OTHER_SCRIPT = re.compile(r"[Ѐ-ӿ֐-ۿ฀-๿぀-ヿ㐀-鿿가-힯]")
+# Greek, Cyrillic, Hebrew and Arabic, Thai, Japanese kana, Chinese, Korean, and
+# the replacement character, which Whisper emits for a broken multibyte one.
+OTHER_SCRIPT = re.compile(r"[Ͱ-ϿЀ-ӿ֐-ۿ฀-๿぀-ヿ"
+                          r"㐀-鿿가-힯�]")
 
 
 _OTHER = OTHER_SCRIPT.pattern[1:-1]
@@ -258,7 +270,8 @@ def tidy_english(cues: list[dict], drop_foreign_script: bool = True, strict: boo
             continue
         text = plain(cue)
         duration = cue["end"] - cue["start"]
-        if (duration >= FILLER_SECONDS and FILLER.match(text)) or (drop_foreign_script and garbled(text, strict)):
+        if ((duration >= FILLER_SECONDS and FILLER.match(text)) or CREDIT.match(text)
+                or (drop_foreign_script and garbled(text, strict))):
             changes[round(cue["start"], 3)] = None
             continue
         limit = reading_seconds(text)

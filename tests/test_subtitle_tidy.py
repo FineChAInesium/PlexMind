@@ -39,9 +39,22 @@ def test_filler_over_music_is_dropped_but_a_real_thank_you_stays():
     assert changes == {0.0: None, 50.0: None, 80.0: 85.0}
 
 
-def test_amara_credit_dropped_only_when_long():
-    new, _ = tidy.tidy_english([cue(0, 9, "Subtitles by the Amara.org community")])
-    assert new == []
+def test_captioning_credits_are_dropped_however_short():
+    credits = ["Subtitles by the Amara.org community", "Transcription by CastingWords", "Captions by Rev.com"]
+    new, changes = tidy.tidy_english([cue(i * 3, i * 3 + 1.5, t) for i, t in enumerate(credits)])
+    assert new == [] and len(changes) == 3
+
+
+def test_translated_by_can_be_dialogue_so_stays_when_short():
+    new, _ = tidy.tidy_english([cue(0, 2, "Translated by my cousin.")])
+    assert new[0]["lines"] == ["Translated by my cousin."]
+
+
+def test_greek_and_broken_characters_in_an_english_line_are_dropped():
+    lines = ["of ό, très, gli ans untuk melanch corporations .", "�cek locations even though this is so crap.",
+             "�� carries a FEMALE"]
+    new, changes = tidy.tidy_english([cue(i, i + 1, t) for i, t in enumerate(lines)] + [cue(9, 10, "Fine.")])
+    assert [c["lines"] for c in new] == [["Fine."]] and len(changes) == 3
 
 
 def test_garbled_mixed_script_lines_are_dropped():
