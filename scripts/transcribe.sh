@@ -571,11 +571,17 @@ PYEOF
     fi
 
     # --- API CALL ---
-    local ENCODED_PROMPT=""
-    if [ -n "$INITIAL_PROMPT" ]; then
+    local ENCODED_PROMPT="" PROMPT="$INITIAL_PROMPT" CAST_PROMPT=""
+    # Whisper spells names it has been told about: start the prompt with the
+    # show's title and cast from Plex.
+    if [ "$PROCESSING_MODE" = "ENGLISH" ] && [ "${WHISPER_CAST_PROMPT:-0}" = "1" ]; then
+        CAST_PROMPT=$(python3 "$(script_helper subtitle_review.py)" prompt "$VIDEO_FILE" "$INITIAL_PROMPT" < /dev/null 2>/dev/null) \
+            && [ -n "$CAST_PROMPT" ] && { PROMPT="$CAST_PROMPT"; log "  Prompt: cast names from Plex"; }
+    fi
+    if [ -n "$PROMPT" ]; then
         ENCODED_PROMPT=$(python3 -c "import urllib.parse,sys; print(urllib.parse.quote(sys.argv[1]))" \
-            "$INITIAL_PROMPT" 2>/dev/null \
-            || printf '%s' "$INITIAL_PROMPT" | sed 's/ /%20/g; s/!/%21/g; s/,/%2C/g')
+            "$PROMPT" 2>/dev/null \
+            || printf '%s' "$PROMPT" | sed 's/ /%20/g; s/!/%21/g; s/,/%2C/g')
     fi
 
     local API_URL_PARAMS

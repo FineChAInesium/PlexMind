@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- `scripts/subtitle_review.py` checks an English Whisper transcript with the LLM against the show's cast from Plex. It fixes misheard cast names ("Kristen" for Kristin, "Joellen" for Jo-Ellen) and drops lines in another script. Other mishearings and made-up lines go in the report as suggestions only, because in a 30-episode trial about half were wrong. Report-only unless run with `--apply`.
+- `WHISPER_CAST_PROMPT=1` starts Whisper's prompt with the show's title and cast, so it spells their names. Off by default while it is tested.
+
 ## v1.0.6 - 2026-12-08
 
 From checking v1.0.5's output on the server.
