@@ -117,6 +117,14 @@ class ControlServerFixTests(unittest.TestCase):
             time.sleep(0.05)
         self.fail("condition not reached in time")
 
+    def wait_for_exit(self, job):
+        # A job that exits at once may already have been collected by the
+        # reply to /start, which reads the job's status; then nothing is left
+        # in PROCS to wait for.
+        proc = control.PROCS.get(job)
+        if proc is not None:
+            proc.wait(timeout=10)
+
     def test_marker_and_stderr_follow_daily_rotation(self):
         old = self.root / "logs" / "translation-2026-10-20.log"
         link = Path(control.JOBS["translate"]["log"])
@@ -200,7 +208,7 @@ class ControlServerFixTests(unittest.TestCase):
     def test_start_exports_no_job_token_and_jobs_without_pid_file_finish(self):
         status, _ = self.request("POST", "/jobs/maintenance-audit/start", {}, "audit")
         self.assertEqual(status, 202)
-        control.PROCS["maintenance-audit"].wait(timeout=10)
+        self.wait_for_exit("maintenance-audit")
 
         status, data = self.request("GET", "/jobs/maintenance-audit")
         self.assertEqual(status, 200)
@@ -216,7 +224,7 @@ class ControlServerFixTests(unittest.TestCase):
         control.JOBS["maintenance-audit"]["cmd"] = [sys.executable, "-c", "raise SystemExit(75)"]
         status, _ = self.request("POST", "/jobs/maintenance-audit/start", {}, "locked")
         self.assertEqual(status, 202)
-        control.PROCS["maintenance-audit"].wait(timeout=10)
+        self.wait_for_exit("maintenance-audit")
 
         status, data = self.request("GET", "/jobs/maintenance-audit")
         self.assertEqual(status, 200)
