@@ -554,7 +554,7 @@ class ScriptJobRequest(BaseModel):
         return ",".join(languages)
 
 
-_SCRIPT_JOB_NAMES = {"transcribe", "translate", "maintenance-audit", "maintenance-dupes", "maintenance-pgs", "maintenance-all"}
+_SCRIPT_JOB_NAMES = {"transcribe", "translate", "maintenance-audit", "maintenance-dupes", "maintenance-pgs", "maintenance-all", "retime"}
 _SCRIPTS_API_URL = os.getenv("SCRIPTS_API_URL", "http://127.0.0.1:9010").rstrip("/")
 _SCRIPT_MODE = os.getenv("PLEXMIND_SCRIPT_MODE", "remote").lower()
 
@@ -1191,19 +1191,27 @@ def throttle_configure(request: ThrottleRequest):
     return _throttle_status()
 
 
-def _subtitle_sync_module():
-    """scripts/subtitle_sync.py: /app in the image, ../scripts in a checkout."""
+def _script_module(name: str):
+    """A helper from scripts/: /app in the image, ../scripts in a checkout."""
+    import importlib
     try:
-        import subtitle_sync  # type: ignore
-        return subtitle_sync
+        return importlib.import_module(name)
     except ImportError:
         import importlib.util
-        path = Path(__file__).resolve().parents[2] / "scripts" / "subtitle_sync.py"
-        spec = importlib.util.spec_from_file_location("subtitle_sync", path)
+        path = Path(__file__).resolve().parents[2] / "scripts" / f"{name}.py"
+        spec = importlib.util.spec_from_file_location(name, path)
         module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
-        sys.modules["subtitle_sync"] = module
+        sys.modules[name] = module
+        try:
+            spec.loader.exec_module(module)
+        except BaseException:
+            sys.modules.pop(name, None)
+            raise
         return module
+
+
+def _subtitle_sync_module():
+    return _script_module("subtitle_sync")
 
 
 @app.get("/api/subtitle-sync", dependencies=[Depends(_require_key)])
@@ -1228,6 +1236,50 @@ def subtitle_sync_settings(request: SubtitleSyncSettings):
     except OSError as exc:
         raise HTTPException(status_code=500, detail="Could not save the setting") from exc
     return subtitle_sync_status()
+
+
+@app.get("/api/subtitle-retime", dependencies=[Depends(_require_key)])
+def subtitle_retime_status():
+    """The re-time queue, and what re-timing did with each subtitle it looked at."""
+    return _script_module("subtitle_retime").summary()
+
+
+class SubtitleRetimeRequest(BaseModel):
+    files: list[str] = Field(default_factory=list, max_length=200)
+    reported: bool = False
+
+
+@app.post("/api/subtitle-retime/queue", dependencies=[Depends(_require_key)])
+def subtitle_retime_queue(request: SubtitleRetimeRequest):
+    """Queue videos for the retime job: by video or subtitle path, or everything
+    the sync check found out of step. The job itself is started like any other
+    script job (/api/scripts/retime/start)."""
+    module = _script_module("subtitle_retime")
+    videos = module.reported_videos() if request.reported else []
+    for raw in request.files:
+        path = Path(raw)
+        video = module.video_for(path) if module.inside_library(path) else None
+        if video is None:
+            raise HTTPException(status_code=422, detail=f"Not a video or subtitle in the library: {path.name}")
+        videos.append(str(video))
+    if not videos:
+        raise HTTPException(status_code=422, detail="Nothing to queue")
+    try:
+        added = module.enqueue(videos)
+    except (OSError, TimeoutError) as exc:
+        raise HTTPException(status_code=500, detail="Could not save the queue") from exc
+    return {**module.summary(), "added": added}
+
+
+@app.delete("/api/subtitle-retime/queue", dependencies=[Depends(_require_key)])
+def subtitle_retime_clear():
+    """Empty the re-time queue. A video being worked on is finished first."""
+    module = _script_module("subtitle_retime")
+    try:
+        module.dequeue(None)
+    except (OSError, TimeoutError) as exc:
+        raise HTTPException(status_code=500, detail="Could not save the queue") from exc
+    return module.summary()
 
 
 _LANGUAGE_TAG = re.compile(r"[a-z]{2,3}(?:-[A-Za-z]{2,8})?")

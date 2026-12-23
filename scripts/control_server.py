@@ -33,6 +33,11 @@ JOBS = {
     "maintenance-dupes": {"cmd": ["/app/maintenance.sh", "dedup"], "log": "/app/data/maintenance.log"},
     "maintenance-pgs": {"cmd": ["/app/maintenance.sh", "pgs-cleanup"], "log": "/app/data/maintenance.log"},
     "maintenance-all": {"cmd": ["/app/maintenance.sh", "all"], "log": "/app/data/maintenance.log"},
+    "retime": {
+        "cmd": ["/app/retime.sh"],
+        "log": "/app/data/retime.log",
+        "pid_file": "/tmp/subtitle_retime.pid",
+    },
 }
 JOB_DETAILS = {
     "transcribe": ("Transcription", "subtitles", "transcribe", "Create missing SRT subtitles with Whisper ASR."),
@@ -41,6 +46,7 @@ JOB_DETAILS = {
     "maintenance-dupes": ("Duplicate Cleanup", "maintenance", "maintenance", "Quarantine duplicate subtitle files."),
     "maintenance-pgs": ("PGS Cleanup", "maintenance", "maintenance", "Quarantine image subtitles that a matching SRT (same language and forced/SDH kind) replaces."),
     "maintenance-all": ("Full Maintenance", "maintenance", "maintenance", "Run encoding and timestamp-order repair, duplicate and PGS cleanup, audit, and reporting."),
+    "retime": ("Subtitle Re-time", "subtitles", "maintenance", "Listen to the queued videos with Whisper and move subtitles that are out of step with the speech."),
 }
 # 75 (EX_TEMPFAIL): lib.sh acquire_lock found another job holding a shared
 # lock and exited before doing any work.

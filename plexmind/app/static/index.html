@@ -455,6 +455,20 @@
             <div id="sync-summary" class="text-sm text-slate-400">Loading…</div>
             <div id="sync-problems" class="mt-4 overflow-x-auto"></div>
             <details id="sync-audio" class="mt-4 hidden"><summary class="text-xs text-slate-400 cursor-pointer">Videos whose default audio is not English</summary><ul class="mt-2 text-xs text-slate-400 space-y-1"></ul></details>
+            <div class="mt-5 pt-4 border-t border-slate-700/60">
+              <div class="flex flex-col md:flex-row md:items-start md:justify-between gap-3">
+                <div>
+                  <h4 class="text-sm font-semibold flex items-center gap-2"><i data-lucide="clock" class="w-4 h-4 text-violet-400"></i>Re-time from the audio</h4>
+                  <p class="text-xs text-slate-400 mt-1">Whisper listens to the whole video, and each subtitle beside it is moved to where its lines are spoken: a plain shift, another frame rate, or another edit with different breaks. No other subtitle is used as a reference. A subtitle within a second of the speech is left as it is, and one that does not match the speech is not changed. Originals are copied to quarantine/retime-backups first. Takes three to four seconds of GPU time per minute of video.</p>
+                </div>
+                <div class="flex items-center gap-2 shrink-0">
+                  <button id="retime-clear" class="hidden rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 px-3 py-1.5 text-xs font-medium">Clear queue</button>
+                  <button id="retime-reported" class="rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 px-3 py-1.5 text-xs font-medium">Re-time all reported</button>
+                </div>
+              </div>
+              <div id="retime-summary" class="text-xs text-slate-500 mt-3"></div>
+              <div id="retime-results" class="mt-3 overflow-x-auto"></div>
+            </div>
           </div>
         </div>
         <div class="rounded-2xl bg-slate-800/40 border border-slate-700/60 mt-4 overflow-hidden">
@@ -936,7 +950,7 @@ function renderSchedules(schedules, tz) {
 function initScheduleWidgets() {
   document.querySelectorAll('[data-sched]').forEach(el => { el.innerHTML = '<div class="text-xs text-slate-500">Loading schedule…</div>'; });
 }
-const JOB_TITLES = { transcribe: 'Transcription', translate: 'Translation', 'maintenance-audit': 'Library audit', 'maintenance-dupes': 'Duplicate cleanup', 'maintenance-pgs': 'PGS cleanup' };
+const JOB_TITLES = { transcribe: 'Transcription', translate: 'Translation', 'maintenance-audit': 'Library audit', 'maintenance-dupes': 'Duplicate cleanup', 'maintenance-pgs': 'PGS cleanup', retime: 'Subtitle re-time' };
 function renderJobAlerts(alerts) {
   const box = document.getElementById('job-alerts');
   if (!box) return;
@@ -1940,7 +1954,8 @@ document.addEventListener('DOMContentLoaded', async () => {
     { job: "maintenance-audit", title: "Library Audit", page: "maintenance", log_file: "/app/data/maintenance.log", api: "scripts" },
     { job: "maintenance-dupes", title: "Duplicate Cleanup", page: "maintenance", log_file: "/app/data/maintenance.log", api: "scripts" },
     { job: "maintenance-pgs", title: "PGS Cleanup", page: "maintenance", log_file: "/app/data/maintenance.log", api: "scripts" },
-    { job: "maintenance-all", title: "Full Maintenance", page: "maintenance", log_file: "/app/data/maintenance.log", api: "scripts" }
+    { job: "maintenance-all", title: "Full Maintenance", page: "maintenance", log_file: "/app/data/maintenance.log", api: "scripts" },
+    { job: "retime", title: "Subtitle Re-time", page: "maintenance", log_file: "/app/data/retime.log", api: "scripts" }
   ];
   let logsJobsCache = [];
 
@@ -2244,9 +2259,10 @@ async function refreshScriptLog(job, logEl) {
         <td class="py-1.5 pr-3 text-slate-300 break-all">${escapeHtml((p.file || '').split('/').pop())}</td>
         <td class="py-1.5 pr-3 whitespace-nowrap">${escapeHtml(SYNC_LABELS[p.verdict] || p.verdict)}</td>
         <td class="py-1.5 pr-3 text-slate-400">${escapeHtml(p.why || '')}</td>
-        <td class="py-1.5 text-slate-400 whitespace-nowrap">${escapeHtml(p.action || '')}</td></tr>`).join('');
+        <td class="py-1.5 pr-3 text-slate-400 whitespace-nowrap">${escapeHtml(p.action || '')}</td>
+        <td class="py-1.5 text-right"><button data-retime="${escapeHtml(p.file || '')}" title="Listen to this video and re-time the subtitles beside it" class="rounded-md bg-slate-900 hover:bg-slate-800 border border-slate-700 px-2 py-0.5 text-[11px]">Re-time</button></td></tr>`).join('');
     document.getElementById('sync-problems').innerHTML = rows
-      ? `<table class="w-full text-xs"><thead><tr class="text-slate-500 text-left"><th class="py-1 pr-3 font-medium">Subtitle</th><th class="py-1 pr-3 font-medium">Found</th><th class="py-1 pr-3 font-medium">Why</th><th class="py-1 font-medium">Done</th></tr></thead><tbody>${rows}</tbody></table>`
+      ? `<table class="w-full text-xs"><thead><tr class="text-slate-500 text-left"><th class="py-1 pr-3 font-medium">Subtitle</th><th class="py-1 pr-3 font-medium">Found</th><th class="py-1 pr-3 font-medium">Why</th><th class="py-1 pr-3 font-medium">Done</th><th></th></tr></thead><tbody>${rows}</tbody></table>`
       : '';
     const audio = data.audio_defaults || [];
     const box = document.getElementById('sync-audio');
@@ -2275,6 +2291,79 @@ async function refreshScriptLog(job, logEl) {
     } catch (error) { toast(`Could not save: ${error.message}`, 'error'); loadSubtitleSync(); }
   });
   loadSubtitleSync();
+
+  // Subtitle re-time: queue videos, start the retime job, show what it did.
+  const RETIME_LABELS = { retimed: 're-timed', in_step: 'in step', refused: 'not changed', no_audio: 'cannot be matched', error: 'error' };
+  function renderSubtitleRetime(data, job) {
+    const queue = data.queue || [];
+    const last = data.last_run;
+    document.getElementById('retime-clear').classList.toggle('hidden', !queue.length || !!job?.running);
+    const parts = [];
+    if (job?.running) parts.push('Re-timing now; follow it under Logs.');
+    if (queue.length) parts.push(`${queue.length} video(s) queued.`);
+    if (queue.length && !job?.running && job?.last_status === 'skipped_locked') parts.push('The last start did not run (another job had the GPU, or a throttle limit held it): press Re-time again later.');
+    if (last) parts.push(`Last run ${new Date(last.at * 1000).toLocaleString()}: ${last.videos} video(s) checked, ${last.retimed} subtitle file(s) re-timed${last.errors ? `, ${last.errors} error(s)` : ''}.`);
+    document.getElementById('retime-summary').textContent = parts.join(' ') || 'Nothing re-timed yet. Press Re-time on a row above, or re-time everything the check reported.';
+    const rows = (data.results || []).slice(0, 50).map(r => `<tr class="border-t border-slate-800 align-top">
+        <td class="py-1.5 pr-3 text-slate-300 break-all">${escapeHtml((r.file || '').split('/').pop())}</td>
+        <td class="py-1.5 pr-3 whitespace-nowrap">${escapeHtml(RETIME_LABELS[r.result] || r.result || '')}</td>
+        <td class="py-1.5 pr-3 text-slate-400">${escapeHtml(r.why || '')}</td>
+        <td class="py-1.5 text-slate-400 whitespace-nowrap">${r.at ? escapeHtml(new Date(r.at * 1000).toLocaleString()) : ''}</td></tr>`).join('');
+    document.getElementById('retime-results').innerHTML = rows
+      ? `<table class="w-full text-xs"><thead><tr class="text-slate-500 text-left"><th class="py-1 pr-3 font-medium">Subtitle</th><th class="py-1 pr-3 font-medium">Result</th><th class="py-1 pr-3 font-medium">What was found</th><th class="py-1 font-medium">When</th></tr></thead><tbody>${rows}</tbody></table>`
+      : '';
+  }
+  async function loadSubtitleRetime() {
+    if (DEMO) { renderSubtitleRetime({ queue: [], results: [] }); return; }
+    try {
+      const [res, status] = await Promise.all([
+        apiFetch(`${API_BASE}/api/subtitle-retime`, { signal: AbortSignal.timeout(10000) }),
+        apiFetch(`${API_BASE}/api/scripts/retime/status`, { signal: AbortSignal.timeout(10000) }).catch(() => null),
+      ]);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      renderSubtitleRetime(await res.json(), status?.ok ? await status.json() : null);
+    } catch (error) {
+      document.getElementById('retime-summary').textContent = `Could not load the re-time results: ${error.message}`;
+    }
+  }
+  async function queueRetime(body) {
+    if (DEMO) { toast('Demo mode — deploy locally to re-time subtitles', 'info'); return; }
+    const res = await apiFetch(`${API_BASE}/api/subtitle-retime/queue`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body), signal: AbortSignal.timeout(15000) });
+    if (!res.ok) {
+      let payload = null;
+      try { payload = await res.json(); } catch {}
+      throw new Error(typeof payload?.detail === 'string' ? payload.detail : `HTTP ${res.status}`);
+    }
+    const data = await res.json();
+    const start = await apiFetch(`${API_BASE}/api/scripts/retime/start`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ run_now: true, max_runtime_minutes: 0 }), signal: AbortSignal.timeout(10000) });
+    // 409: the job is already running, and takes what was just queued.
+    if (start.ok || start.status === 409) toast(`${data.queue.length} video(s) queued for re-timing. Results appear under Subtitle sync.`, 'success');
+    else toast(`Queued, but the job did not start (HTTP ${start.status}). Press Re-time again later.`, 'error');
+    loadSubtitleRetime();
+  }
+  document.getElementById('sync-problems').addEventListener('click', async (e) => {
+    const button = e.target.closest('[data-retime]');
+    if (!button) return;
+    button.disabled = true;
+    try { await queueRetime({ files: [button.dataset.retime] }); }
+    catch (error) { toast(`Could not queue it: ${error.message}`, 'error'); }
+    finally { button.disabled = false; }
+  });
+  document.getElementById('retime-reported').onclick = withLoading(document.getElementById('retime-reported'), async () => {
+    if (!confirm('Re-time every subtitle the check found shifted, drifting or made for another cut? Whisper listens to each whole video, and the originals are copied to quarantine first.')) return;
+    await queueRetime({ reported: true });
+  });
+  document.getElementById('retime-clear').onclick = withLoading(document.getElementById('retime-clear'), async () => {
+    const res = await apiFetch(`${API_BASE}/api/subtitle-retime/queue`, { method: 'DELETE', signal: AbortSignal.timeout(10000) });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    renderSubtitleRetime(await res.json());
+  });
+  loadSubtitleRetime();
+  setInterval(() => { if (!document.hidden) loadSubtitleRetime(); }, 60000);
 
   // Maintenance
   document.querySelectorAll('[data-action]').forEach(b => {

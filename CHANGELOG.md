@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+- Subtitle re-time: a subtitle that is out of step with its video is put back in step from the audio alone, with no other subtitle as a reference. Whisper listens to the whole video with word timestamps, phrases that occur once in the subtitle and once in the speech are matched, and each stretch of the subtitle moves as a block to where it is spoken. That covers a plain shift, another frame rate, and another edit (a longer intro, a different break after each act); every line keeps its timing relative to its neighbours, so Whisper's unevenness on single lines never reaches the file.
+  - Started from the Maintenance page: **Re-time** on a row of the sync check's list, or **Re-time all reported**. It runs as its own job (`retime`), with the GPU and library locks, the throttle limits and Stop like the others, and takes three to four seconds of GPU time per minute of video (238 minutes in 14 minutes on the server).
+  - The original is copied to `quarantine/retime-backups` before a file is rewritten, and owner and mode are kept.
+  - Nothing is written when the subtitle is within a second of the speech (or all but a few lines are, none over 2.5 s), when fewer than 40 phrases match (another episode or language), when under 60% of its lines are near anything said in the video, when more than a fifth of its lines have no place in the video, when its own line timing is uneven (a machine transcript: transcribing again serves better), or when the Whisper service returns no word timestamps. The reason is shown.
+  - Lines for a part the video lacks (a recap) are left out; PlexMind's watermark line stays where it is.
+  - A subtitle in another language whose lines start when a measured subtitle's do (a translation of it) is moved the same way, in the same write. One timed on its own, in a language the video has no audio for, is reported and left alone.
+  - Checked on saved transcripts of six episodes: subtitles put 46 s late, 12 s early, on another edit, with a recap the video lacks, and at 25 or 24 against 23.976 frames a second all came back to a typical 0.1 s from the original, none over 1 s out; three real downloads 4 to 26 s out came back to 0.03 to 0.17 s; subtitles in step were left alone, and each subtitle against another episode's speech was refused.
+  - Checked on the server with the job itself, on a copy of the eight videos the sync check had kept changing (the library was only read): six English subtitles 4 to 51 s out came back to a typical 0.03 to 0.18 s from the subtitle track inside the video, at most 1.6% of lines over 1 s out; two were in step and left alone; five translations of them moved with them; sixteen downloads in languages the videos have no audio for were reported and left. A second run changed nothing.
+  - Command line: `subtitle_retime.py video PATH` reports what it would do for one video (`--apply` writes it); `queue PATH...`, `queue --reported` and `retime.sh` run the same job as the dashboard.
+- The sync check itself is unchanged; the re-time job does not need it to be in `fix` mode.
+
 ## v1.0.7 - 2026-12-09
 
 - The made-up-line cleanup also drops English transcript lines with Greek letters or a broken character (�) in them, and captioning credits Whisper copies from its training data ("Transcription by CastingWords", "Subtitles by SDI Media Group", opensubtitles.org) however short they are. In the library, 286 more garbled lines and 58 credits go at the next library pass.

@@ -30,7 +30,10 @@ docker exec plexmind cat /app/data/secrets.json
 | `/api/model-advisor` | GET | Built-in model suggestions ranked for this GPU. |
 | `/api/scheduler/status`, `/configure` | GET/POST | Next run, GPU readings, job schedules and alerts; change the monthly schedule. |
 | `/api/scheduler/jobs/{job}` | POST | Save a job's schedule: `start_hour`, `end_hour`, `max_runtime` for transcribe/translate; `enabled`, `weekday` (0 = Monday), `hour` for maintenance jobs. |
-| `/api/scripts/{job}/status`, `/log`, `/start`, `/stop` | GET/POST | Transcription, translation and maintenance jobs. |
+| `/api/scripts/{job}/status`, `/log`, `/start`, `/stop` | GET/POST | Transcription, translation, maintenance and subtitle re-time (`retime`) jobs. |
+| `/api/subtitle-sync`, `/settings` | GET/POST | Results of the subtitle sync check; set it to fix, report or off. |
+| `/api/subtitle-retime` | GET | The re-time queue and what re-timing did with each subtitle. |
+| `/api/subtitle-retime/queue` | POST/DELETE | Queue videos for the `retime` job: `{"files": [video or subtitle paths]}` or `{"reported": true}` for everything the sync check found out of step. DELETE empties the queue. Start the job with `/api/scripts/retime/start`. |
 | `/api/maintenance/report` | GET | Latest maintenance audit report. |
 | `/webhook?webhook_secret=...` | POST | Plex webhook (LAN only). |
 
@@ -51,6 +54,7 @@ docker exec -e RUN_NOW=1 plexmind /app/transcribe.sh   # now, ignoring the windo
 docker exec -e RUN_NOW=1 plexmind /app/translate.sh
 docker exec plexmind /app/stop-job.sh translate        # stops cleanly; resumes next run
 docker exec plexmind /app/maintenance.sh audit         # also: dedup, pgs-cleanup, ordering, all
+docker exec plexmind python3 /app/subtitle_retime.py video "/media/tv/Show/Episode.mkv"   # what re-timing would do; needs Whisper running; --apply writes it
 ```
 
 Logs are dated files in `/app/data/logs`, kept for `LOG_RETENTION_DAYS` (7).
