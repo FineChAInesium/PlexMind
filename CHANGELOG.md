@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v1.0.8 - 2026-12-23
 
 - Subtitle re-time: a subtitle that is out of step with its video is put back in step from the audio alone, with no other subtitle as a reference. Whisper listens to the whole video with word timestamps, phrases that occur once in the subtitle and once in the speech are matched, and each stretch of the subtitle moves as a block to where it is spoken. That covers a plain shift, another frame rate, and another edit (a longer intro, a different break after each act); every line keeps its timing relative to its neighbours, so Whisper's unevenness on single lines never reaches the file.
   - Started from the Maintenance page: **Re-time** on a row of the sync check's list, or **Re-time all reported**. It runs as its own job (`retime`), with the GPU and library locks, the throttle limits and Stop like the others, and takes three to four seconds of GPU time per minute of video (238 minutes in 14 minutes on the server).
