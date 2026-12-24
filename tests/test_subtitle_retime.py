@@ -124,6 +124,126 @@ def test_a_subtitle_with_uneven_timing_of_its_own_is_never_restretched():
     assert result["result"] in ("in_step", "refused") and "cues" not in result
 
 
+def translated(cues, word="línea"):
+    """Another translation of the same dialogue, as a download in a language
+    the video has no audio for: no word in common, one line in ten joined to
+    the one before, one in ten starting late, the rest a few frames either way."""
+    out = []
+    for n, c in enumerate(cues):
+        kind = n * 7919 % 10
+        if kind == 0 and out:
+            out[-1]["end"] = round(c["end"] + 0.2, 3)
+            continue
+        late = 0.9 if kind == 1 else (n * 31 % 5 - 2) * 0.03
+        out.append({"start": round(c["start"] + late, 3), "end": round(c["end"] + (n * 17 % 7 - 3) * 0.05, 3),
+                    "text": f"{word} {n}"})
+    return out
+
+
+def another_episode():
+    cues, t, n = [], 3.1, 0
+    while t < 1290:
+        cues.append({"start": round(t, 3), "end": round(t + 2.2, 3), "text": f"otra {n}"})
+        t, n = t + 3.3 + (n * 104729 % 17) * 0.41, n + 1
+    return cues
+
+
+def test_a_download_in_another_language_is_lined_up_with_a_subtitle_in_step():
+    truth = episode()
+    spanish = translated(truth)
+    late = retime.line_up(moved(spanish, lambda t: t + 46.9), truth, "Show.en.srt")
+    assert late["result"] == "retimed" and late["follows"] == "Show.en.srt"
+    assert "lined up with Show.en.srt by timing: 46.9 s late throughout" in late["why"]
+    assert "lines start with one of its lines" in late["why"] and late["lined_up"] > 0.7
+    assert worst(late, spanish) < 0.05 and late["left_out"] == 0 and len(late["cues"]) == len(spanish)
+    early = retime.line_up(moved([c for c in spanish if c["start"] > 12.5], lambda t: t - 12.0), truth, "Show.en.srt")
+    assert early["result"] == "retimed" and "12.0 s early throughout" in early["why"] and worst(early, spanish) < 0.05
+    # In step already: nothing to write.
+    same = retime.line_up(spanish, truth, "Show.en.srt")
+    assert same["result"] == "in_step" and "within 0.0 s of Show.en.srt" in same["why"] and "cues" not in same
+
+
+def test_lining_up_moves_another_edit_stretch_by_stretch_and_leaves_out_a_recap():
+    truth = episode()
+    spanish = translated(truth)
+    result = retime.line_up(moved(spanish, lambda t: t + 8 + 12 * (t > 400) + 13 * (t > 800)), truth, "en.srt")
+    assert result["result"] == "retimed" and "3 stretches" in result["why"] and "another edit" in result["why"]
+    assert result["offsets"] == [-8.0, -20.0, -33.0]
+    assert worst(result, spanish) < 0.05 and len(result["cues"]) == len(spanish)
+    # A recap before the episode that this video does not have.
+    recap = [{"start": 1.0 + 4 * k, "end": 3.5 + 4 * k, "text": f"recap {k}"} for k in range(8)]
+    result = retime.line_up(recap + moved(spanish, lambda t: t + 40.0), truth, "en.srt")
+    assert result["result"] == "retimed" and result["left_out"] == 8 and "8 line(s) for a part this video lacks" in result["why"]
+    assert not any("recap" in c["text"] for c in result["cues"]) and worst(result, spanish) < 0.05
+    assert all(a["end"] <= b["start"] + 0.001 for a, b in zip(result["cues"], result["cues"][1:]))
+
+
+def test_lining_up_finds_another_frame_rate():
+    truth = episode()
+    spanish = translated(truth)
+    result = retime.line_up(moved(spanish, lambda t: t * 25 / 23.976 + 2), truth, "en.srt")
+    assert result["result"] == "retimed" and "frame rate" in result["why"]
+    assert abs(result["drift"] - (23.976 / 25 - 1)) < 1e-6
+    by_text = {c["text"]: c for c in spanish}
+    assert max(abs(c["start"] - by_text[c["text"]]["start"]) for c in result["cues"]) < 0.1
+    # Each line is as long as it was, at the video's speed.
+    assert all(c["end"] > c["start"] for c in result["cues"])
+    # A subtitle at the video's own speed is never rescaled, even one in pieces.
+    pieces = retime.line_up(moved(spanish, lambda t: t + 2 + 1.5 * (t > 650)), truth, "en.srt")
+    assert pieces["result"] == "retimed" and pieces["drift"] == 0 and worst(pieces, spanish) < 0.05
+
+
+def test_a_subtitle_that_does_not_share_the_line_breaks_is_not_lined_up():
+    truth = episode()
+    # Another episode: its lines start where this one's do only by chance.
+    other = retime.line_up(another_episode(), truth, "en.srt")
+    assert other["result"] == "unmatched" and "too few of its lines start when a line of en.srt does" in other["why"]
+    assert "cues" not in other
+    assert retime.line_up(moved(another_episode(), lambda t: t * 25 / 23.976 + 7), truth, "en.srt")["result"] == "unmatched"
+    # Timed on its own, every line off by a different amount.
+    uneven = [{**c, "start": c["start"] + 31.7 + n % 3, "end": c["end"] + 31.7 + n % 3, "text": f"línea {n}"}
+              for n, c in enumerate(truth)]
+    assert retime.line_up(uneven, truth, "en.srt")["result"] == "unmatched"
+    # A few forced lines are too little to go by.
+    few = retime.line_up(moved(translated(truth)[:30], lambda t: t + 12), truth, "en.srt")
+    assert few["result"] == "unmatched" and "too few lines" in few["why"]
+    # The same dialogue for half the video only: half the lines have no place.
+    half = retime.line_up(moved(translated(truth)[:90], lambda t: t + 12) + moved(another_episode()[100:], lambda t: t + 12),
+                          truth, "en.srt")
+    assert half["result"] in ("unmatched", "refused") and "cues" not in half
+
+
+def test_the_watermark_and_the_reference_are_not_touched_by_lining_up():
+    truth = episode()
+    mark = {"start": 0.5, "end": 4.0, "text": "Brought to you by PlexMind", "fixed": True}
+    reference = [dict(mark)] + [dict(c) for c in truth]
+    before = [dict(c) for c in reference]
+    spanish = translated(truth)
+    result = retime.line_up([dict(mark)] + moved(spanish, lambda t: t + 46.9), reference, "en.srt")
+    assert result["result"] == "retimed" and reference == before
+    assert result["cues"][0]["start"] == 0.5 and result["cues"][0]["text"] == mark["text"]
+    assert worst({"cues": result["cues"][1:]}, spanish) < 0.05
+
+
+def test_a_line_at_a_break_goes_with_the_stretch_that_has_room_for_it():
+    # Two stretches 2 s closer together in the video than in the subtitle, and
+    # two lines in between that belong to neither by the fit.
+    first = [{"start": 10.0 * k, "end": 10.0 * k + 2.5, "text": f"a{k}"} for k in range(11)]       # ...100-102.5
+    between = [{"start": 103.2, "end": 106.2, "text": "g"}, {"start": 106.5, "end": 109.5, "text": "h"}]
+    second = [{"start": 110.0 + 10.0 * k, "end": 112.5 + 10.0 * k, "text": f"b{k}"} for k in range(10)]
+    model = {"drift": 0.0, "bounds": [110.0], "stretches": [{"offset": 4.0, "start": 0.0, "end": 100.0},
+                                                            {"offset": 2.0, "start": 110.0, "end": 200.0}]}
+    out, left_out = retime.apply(first + between + second, model)
+    starts = {c["text"]: c["start"] for c in out}
+    # "h" with the first stretch would end 1.5 s into the second: it goes with the second instead.
+    assert left_out == 0 and starts["g"] == 107.2 and starts["h"] == 108.5 and starts["b0"] == 112.0
+    assert all(a["end"] <= b["start"] + 0.001 for a, b in zip(out, out[1:]))
+    # With 30 s missing from the video there is room with neither: left out, as before.
+    model["stretches"][1]["offset"] = -26.0
+    out, left_out = retime.apply(first + between + second, model)
+    assert left_out == 2 and not any(c["text"] in "gh" for c in out)
+
+
 def test_whisper_answers_are_read_with_or_without_word_timestamps():
     words, precise = retime.transcript_words({"words": [{"word": " Don't", "start": 1.5}, {"word": " stop.", "start": 2.0}]}, offset=600)
     assert words == [("don't", 601.5), ("stop", 602.0)] and precise
@@ -254,6 +374,62 @@ def test_looking_at_one_video_changes_nothing_without_apply(library):
     records = retime.process_video(library["video"], write=False)
     assert {r["result"] for r in records} == {"would_retime", "in_step", "no_audio"}
     assert library["sub"]("en").read_bytes() == before and not (library["data"] / "quarantine").exists()
+
+
+def test_a_run_lines_a_download_with_no_audio_up_with_the_subtitle_it_put_in_step(library):
+    # Portuguese, 46.9 s late, with line breaks of its own; the video has English audio only.
+    portuguese = translated(library["truth"], word="linha")
+    library["sub"]("pt").write_text(srt(moved(portuguese, lambda t: t + 46.9)), encoding="utf-8", newline="\n")
+    before = {tag: library["sub"](tag).read_bytes() for tag in ("pt", "es", "en.hi")}
+
+    looked = {Path(r["file"]).name.split(".", 1)[1]: r for r in retime.process_video(library["video"], write=False)}
+    assert looked["pt.srt"]["result"] == "would_retime" and library["sub"]("pt").read_bytes() == before["pt"]
+
+    retime.enqueue([str(library["video"])])
+    assert retime.run(None) == 0
+    library["listened"].assert_called()
+    by_text = {c["text"]: c["start"] for c in portuguese}
+    written = retime.read_cues(library["sub"]("pt"))
+    assert len(written) == len(portuguese) and max(abs(c["start"] - by_text[c["text"]]) for c in written) < 0.1
+    # The Spanish one shares no line breaks with anything: still left alone, with the reason.
+    assert library["sub"]("es").read_bytes() == before["es"] and library["sub"]("en.hi").read_bytes() == before["en.hi"]
+
+    backups = sorted(b.name for b in (library["data"] / "quarantine" / "retime-backups").rglob("*.srt"))
+    assert backups == ["Show - S01E01.en.srt", "Show - S01E01.pt.srt", "Show - S01E01.zh.srt"]
+    kept = next((library["data"] / "quarantine" / "retime-backups").rglob("*.pt.srt"))
+    assert kept.read_bytes() == before["pt"]
+
+    summary = retime.summary()
+    results = {Path(r["file"]).name.split(".", 1)[1]: r for r in summary["results"]}
+    assert results["pt.srt"]["result"] == "retimed" and results["pt.srt"]["backup"] == str(kept)
+    assert "lined up with Show - S01E01.en" in results["pt.srt"]["why"] and "46.9 s late throughout" in results["pt.srt"]["why"]
+    assert "cues" not in results["pt.srt"] and "model" not in results["pt.srt"]
+    assert results["es.srt"]["result"] == "no_audio" and "follows" not in results["es.srt"]
+    assert "the video has no es audio, and too few of its lines start when a line of" in results["es.srt"]["why"]
+    assert summary["last_run"]["retimed"] == 3 and summary["counts"] == {"retimed": 3, "in_step": 1, "no_audio": 1}
+
+    # A second run finds it in step with the English subtitle and writes nothing.
+    again = library["sub"]("pt").read_bytes()
+    retime.enqueue([str(library["video"])])
+    assert retime.run(None) == 0
+    assert library["sub"]("pt").read_bytes() == again
+    assert len(list((library["data"] / "quarantine" / "retime-backups").rglob("*.srt"))) == 3
+    shown = next(r for r in retime.summary()["results"] if r["file"].endswith(".pt.srt"))
+    assert shown["result"] == "in_step" and "within 0.0 s of Show - S01E01.en" in shown["why"]
+
+
+def test_nothing_is_lined_up_with_a_subtitle_the_speech_did_not_confirm(library):
+    # The English subtitles match nothing that is said: there is nothing in step to go by.
+    portuguese = srt(moved(translated(library["truth"], word="linha"), lambda t: t + 46.9))
+    library["sub"]("pt").write_text(portuguese, encoding="utf-8", newline="\n")
+    library["listened"].return_value = (heard(episode(prefix="other")), True)
+    retime.enqueue([str(library["video"])])
+    assert retime.run(None) == 0
+    results = {Path(r["file"]).name.split(".", 1)[1]: r for r in retime.summary()["results"]}
+    assert results["en.srt"]["result"] == "refused" and results["en.hi.srt"]["result"] == "refused"
+    assert results["pt.srt"]["result"] == "no_audio" and "no subtitle beside it is in step with the speech" in results["pt.srt"]["why"]
+    assert library["sub"]("pt").read_text(encoding="utf-8") == portuguese
+    assert not (library["data"] / "quarantine").exists()
 
 
 def test_without_word_timestamps_nothing_is_written(library):
