@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v1.0.14 - 2026-12-24
 
 - Cloud AI is now set on the dashboard, with a Local/Cloud switch per job. Settings has a Cloud AI card: the provider's API address, its key and the model, and one switch each for Recommendations and Subtitle translation. Any provider with an OpenAI-compatible chat API works. Everything stays on this server until a job is switched to Cloud.
   - Subtitle translation can be sent to the cloud API, which it could not before. A translation run on Cloud takes no GPU lock and does not start llama.cpp, so a recommendation batch on llama.cpp runs beside it and the monthly batch no longer pauses it. It still takes the media lock, so it does not run beside transcription or maintenance.
@@ -11,6 +11,7 @@
   - The Test button asks the provider whether the address, key and model work, before anything is saved.
   - Translation on Cloud leaves out what only llama.cpp understands, waits out a rate limit, asks again without sampling settings for a model that refuses them, and stops the run, without marking files failed, when the provider turns the account away (a rejected key, no credit, a lasting rate limit). The key is passed to `curl` in a file, never on a command line.
   - Not checked: a complete translation or recommendation through a real provider. The requests were run against a stand-in provider in the tests, and no real key was used.
+- README: a **What it does** section lists what PlexMind does by area (recommendations, subtitles, library care, the dashboard, Cloud AI), with the subtitle sync check and re-time, the Tasks table and Cloud AI, which it did not mention.
 
 ## v1.0.13 - 2026-12-24
 

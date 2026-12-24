@@ -9,7 +9,9 @@
 - 🎯 **Picks people actually want.** Each user gets movies and shows matched to *everything* they watch, not just their last title, explained in one line, and delivered straight into Plex.
 - 🎙️ **Subtitles for everything.** Whisper writes subtitles for videos that have none.
 - 🌍 **In your languages.** A local model translates subtitles, slang and all, checked line by line.
+- ⏱️ **In step with the picture.** A downloaded subtitle that runs early, late or was made for another cut is put back in step by listening to the audio.
 - 🧹 **A tidy library.** Duplicate and replaced subtitles are quarantined, never deleted.
+- ☁️ **A cloud AI, only if you want one.** Recommendations and translation each have a Local/Cloud switch. Both start on Local.
 
 No cloud, no subscription, nothing leaves your server, unless you switch a job to a cloud AI yourself.
 
@@ -38,6 +40,41 @@ No tokens to copy. No API keys to make.
 ## Bring any model
 
 PlexMind works with any GGUF llama.cpp can run. The default is **Gemma 4 12B**, which made a third of the translation errors of the runner-up in blind tests. Want to try another? **Model Trial** runs real translation and recommendation work on it on your GPU, next to the current model, and won't let you switch to one that doesn't fit or breaks. [More on models →](docs/MODELS.md)
+
+## What it does
+
+### Recommendations
+
+- Picks for every Plex user, from their whole watch history, each with a one-line reason.
+- They arrive in Plex: the owner's Watchlist, and `PlexMind Movies` and `PlexMind TV Pilots` playlists for everyone else. A TV pick is the pilot episode.
+- Ratings given in Plex count for the person who gave them (through a Plex webhook), and picks nobody watched are replaced after 14 days.
+- A monthly run for everyone, or one person at any time from the dashboard.
+
+### Subtitles
+
+- **Transcribe.** Whisper writes an English subtitle for a video that has none. What Whisper makes up over music or silence is dropped, long lines are broken in two, and lines spoken in another language are put into English.
+- **Translate.** Into the languages you pick on the dashboard, wrapped to two lines. A video that already has a subtitle in a language, beside it, inside it or from Plex, is skipped.
+- **Sync check.** After each transcription run, downloaded subtitles are compared with the audio. Set it to fix what it finds, to report only, or off.
+- **Re-time.** From the Subtitle sync page, one subtitle or everything the check reported. PlexMind listens to the whole video and moves each stretch of the subtitle to where it is spoken: a plain shift, another frame rate, or another edit. A subtitle in a language the video has no audio for is lined up with one the audio confirmed. It leaves a subtitle alone when it cannot be sure, and says why.
+- Before a subtitle is re-timed or replaced, its original is copied to quarantine.
+
+### Library care
+
+- A weekly audit of the library, with duplicate and image-subtitle cleanup you can turn on.
+- Nothing is deleted. What is removed or replaced is moved to quarantine.
+
+### Dashboard
+
+- One screen: health tiles and a **Tasks** table with every job's schedule, last run and state, and buttons to start it, stop it or open its log.
+- Every schedule can be changed there: the hours for transcription and translation, the monthly recommendations, the weekly maintenance.
+- One GPU job at a time. Translation makes way for transcription, and every job holds while the GPU, CPU or disks run hot or memory is short (**Throttle**).
+- Problems are shown, not hidden: alerts on the dashboard, and files that failed are held back and listed with the reason and when they are tried again.
+
+### Cloud AI (optional)
+
+- **Settings > Cloud AI** takes a provider's API address, key and model. Any provider with an OpenAI-compatible API works.
+- One Local/Cloud switch each for Recommendations and Subtitle translation. A job on Cloud needs no GPU. Transcription and the Model Trial always run on your server.
+- The card says what each job sends to the provider. The key stays on your server and is never shown again. [More on Cloud AI →](docs/CONFIGURATION.md#cloud-ai)
 
 ## Needs
 
