@@ -42,10 +42,15 @@ class DashboardLayoutTests(unittest.TestCase):
     def test_dashboard_page_is_health_tasks_and_numbers(self):
         dashboard = section("dashboard")
         self.assertIn('id="tasks-tbody"', dashboard)
-        # Model choice and the schedule editors have their own pages.
+        # Model choice is on Settings; the schedule editors are with their jobs.
         for moved in ('id="llm-model-select"', 'id="model-advisor-list"', 'id="sched-editor"', "data-sched="):
             self.assertNotIn(moved, dashboard)
-        self.assertIn('id="llm-model-select"', section("models"))
+        settings = section("settings")
+        for wanted in ('id="llm-model-select"', 'id="trial-start"', 'id="model-advisor-list"'):
+            self.assertIn(wanted, settings)
+        # A model is rarely changed: no menu entry, and an old link still lands on it.
+        self.assertNotIn('data-page="models"', MARKUP)
+        self.assertIn("if (raw === 'models') return 'settings';", SCRIPT)
         self.assertIn('id="sched-editor"', section("recommendations"))
         # One request lists every job, for the table and the dots in the menu.
         self.assertIn("/api/scripts/jobs", SCRIPT)

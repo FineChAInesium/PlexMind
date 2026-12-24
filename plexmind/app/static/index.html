@@ -54,9 +54,6 @@
         <i data-lucide="wrench" class="w-[18px] h-[18px]"></i> Maintenance<span data-nav-dot="maintenance" class="hidden ml-auto w-2 h-2 rounded-full bg-emerald-500 animate-pulse" title="Running now"></span>
       </button>
       <div class="px-3 pt-4 pb-1 text-[10px] font-semibold uppercase tracking-wider text-slate-500">System</div>
-      <button data-page="models" class="nav-item w-full flex items-center gap-3 px-3 py-2 rounded-xl text-[14px] font-medium transition text-slate-300 hover:bg-slate-800/70 hover:text-white">
-        <i data-lucide="bot" class="w-[18px] h-[18px]"></i> Models
-      </button>
       <button data-page="throttle" class="nav-item w-full flex items-center gap-3 px-3 py-2 rounded-xl text-[14px] font-medium transition text-slate-300 hover:bg-slate-800/70 hover:text-white">
         <i data-lucide="thermometer" class="w-[18px] h-[18px]"></i> Throttle
       </button>
@@ -129,7 +126,7 @@
                 <span class="flex items-center gap-1.5 min-w-0"><span id="llm-dot" class="w-2.5 h-2.5 rounded-full bg-slate-600"></span><span id="llm-status" class="text-[11px] text-slate-400 truncate">—</span></span>
               </div>
               <div id="llm-label" class="text-sm font-semibold mt-0.5 truncate">—</div>
-              <div id="llm-sub" class="text-[11px] text-slate-500 leading-snug line-clamp-2">Recommendations and translation · <button type="button" data-goto="models" class="text-violet-400 hover:text-violet-300">change</button></div>
+              <div id="llm-sub" class="text-[11px] text-slate-500 leading-snug line-clamp-2">Recommendations and translation · <button type="button" data-goto="settings" class="text-violet-400 hover:text-violet-300">change</button></div>
             </div>
           </div>
           <div class="rounded-xl bg-slate-800/40 border border-slate-700/60 px-4 py-3 flex items-start gap-3">
@@ -531,38 +528,6 @@
         </div>
       </section>
 
-      <!-- MODELS -->
-      <section id="page-models" class="page hidden space-y-5">
-        <div class="rounded-2xl bg-slate-800/40 border border-slate-700/60 p-5">
-          <div class="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-3">
-            <div>
-              <div class="flex items-center gap-2"><i data-lucide="sparkles" class="w-4 h-4 text-violet-400"></i><h3 class="font-semibold">Model Advisor</h3></div>
-              <p id="model-advisor-summary" class="text-sm text-slate-400 mt-1">Checking the designated GPU and compatible GGUF quantizations…</p>
-            </div>
-            <div class="flex items-center gap-2"><span id="advisor-updated" class="text-[11px] text-slate-500"></span><button id="refresh-model-advisor" class="text-xs px-3 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 flex items-center gap-1.5"><i data-lucide="refresh-cw" class="w-3.5 h-3.5"></i>Refresh</button></div>
-          </div>
-          <div class="rounded-xl bg-slate-900/70 border border-slate-800 p-4 mt-4 flex flex-col sm:flex-row sm:items-center gap-3">
-            <label for="llm-model-select" class="text-sm font-medium shrink-0">Model in use</label>
-            <select id="llm-model-select" disabled class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-violet-500/50"><option>Loading…</option></select>
-            <span id="llm-model-note" class="text-xs text-slate-400 sm:w-1/2"></span>
-          </div>
-          <div class="rounded-xl bg-slate-900/70 border border-slate-800 p-4 mt-3">
-            <div class="flex flex-col sm:flex-row sm:items-center gap-3">
-              <label for="trial-model-select" class="text-sm font-medium shrink-0">Trial</label>
-              <select id="trial-model-select" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-violet-500/50"></select>
-              <button id="trial-start" class="shrink-0 text-xs px-3 py-2 rounded-lg bg-violet-600 hover:bg-violet-500 font-medium flex items-center gap-1.5"><i data-lucide="flask-conical" class="w-3.5 h-3.5"></i>Try on this GPU</button>
-            </div>
-            <p id="trial-status" class="text-xs text-slate-400 mt-2">Runs real subtitle batches and a recommendation request on the model, next to the one in use: GPU memory, speed and broken replies. Takes a few minutes; translation pauses meanwhile. A model that fails cannot be selected.</p>
-            <div id="trial-results" class="mt-3 overflow-x-auto"></div>
-          </div>
-        </div>
-        <div class="rounded-2xl bg-slate-800/40 border border-slate-700/60 p-5">
-          <h3 class="font-semibold flex items-center gap-2"><i data-lucide="list" class="w-4 h-4 text-violet-400"></i>Suggested models</h3>
-          <p class="text-xs text-slate-500 mt-1">A fixed list built into PlexMind, ranked against this GPU's memory; nothing is looked up online or downloaded. The selector above switches between models already on this server and remembers your choice.</p>
-          <div id="model-advisor-list" class="grid grid-cols-1 lg:grid-cols-2 gap-3 mt-4"></div>
-        </div>
-      </section>
-
       <!-- LOGS -->
       <section id="page-logs" class="page hidden space-y-6">
         <div class="rounded-2xl bg-slate-800/40 border border-slate-700/60 overflow-hidden">
@@ -611,7 +576,7 @@
       </section>
 
       <!-- SETTINGS -->
-      <section id="page-settings" class="page hidden">
+      <section id="page-settings" class="page hidden space-y-5">
         <div class="rounded-2xl bg-slate-800/40 border border-slate-700/60 overflow-hidden max-w-3xl">
           <div class="px-6 py-4 border-b border-slate-700/60 flex items-start justify-between gap-3">
             <div>
@@ -631,17 +596,48 @@
               <input id="api-key-input" type="password" placeholder="Not needed if you sign in with Plex" class="w-full bg-slate-900 border border-slate-700 rounded-xl px-3.5 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-violet-500/50">
               <p class="text-[11px] text-slate-500 mt-1.5">For scripts and other tools. It is <code>PLEXMIND_API_KEY</code>, or the one PlexMind generated in <code>data/secrets.json</code>. Saving exchanges it for a 30-day login in this browser; the key itself is not stored.</p>
             </div>
-            <div>
-              <label class="text-xs text-slate-400 mb-1.5 block">Model in use</label>
-              <input id="llm-model-display" type="text" readonly class="w-full bg-slate-950 border border-slate-800 rounded-xl px-3.5 py-2.5 text-sm text-slate-400 cursor-default" placeholder="Loaded from /health">
-              <p class="text-[11px] text-slate-500 mt-1.5">Change it on the <button type="button" data-goto="models" class="text-violet-400 hover:text-violet-300">Models</button> page.</p>
-            </div>
             <div class="pt-2 flex flex-wrap items-center gap-3">
               <button type="submit" class="rounded-xl bg-violet-600 hover:bg-violet-500 px-5 py-2.5 text-sm font-medium flex items-center gap-2 shadow-glow"><i data-lucide="save" class="w-4 h-4"></i>Save Settings</button>
               <button type="button" id="test-conn" class="rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 px-4 py-2.5 text-sm font-medium">Test Connection</button>
               <button type="button" id="reconnect-plex" title="Sign in with Plex again and pick the server: after a new server address, or when Plex rejects PlexMind's token" class="rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 px-4 py-2.5 text-sm font-medium">Reconnect Plex</button>
             </div>
           </form>
+        </div>
+
+        <!-- Model: rarely changed, so it lives here and its extras stay folded -->
+        <div class="rounded-2xl bg-slate-800/40 border border-slate-700/60 overflow-hidden max-w-3xl">
+          <div class="px-6 py-4 border-b border-slate-700/60 flex flex-col sm:flex-row sm:items-start sm:justify-between gap-3">
+            <div>
+              <h3 class="font-semibold">Model</h3>
+              <p id="model-advisor-summary" class="text-sm text-slate-400 mt-1">Checking the designated GPU and compatible GGUF quantizations…</p>
+            </div>
+            <div class="flex items-center gap-2 shrink-0"><span id="advisor-updated" class="text-[11px] text-slate-500"></span><button id="refresh-model-advisor" type="button" class="text-xs px-3 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 flex items-center gap-1.5"><i data-lucide="refresh-cw" class="w-3.5 h-3.5"></i>Refresh</button></div>
+          </div>
+          <div class="p-6 space-y-4">
+            <div>
+              <label for="llm-model-select" class="text-xs text-slate-400 mb-1.5 block">Model in use</label>
+              <select id="llm-model-select" disabled class="w-full bg-slate-900 border border-slate-700 rounded-xl px-3.5 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-violet-500/50"><option>Loading…</option></select>
+              <p id="llm-model-note" class="text-[11px] text-slate-500 mt-1.5"></p>
+            </div>
+            <details id="trial-details" class="rounded-xl bg-slate-900/70 border border-slate-800">
+              <summary class="px-4 py-3 text-sm font-medium cursor-pointer hover:text-violet-200">Model Trial: try a model before switching</summary>
+              <div class="px-4 pb-4">
+                <div class="flex flex-col sm:flex-row sm:items-center gap-3">
+                  <select id="trial-model-select" aria-label="Model to try" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-violet-500/50"></select>
+                  <button id="trial-start" type="button" class="shrink-0 text-xs px-3 py-2 rounded-lg bg-violet-600 hover:bg-violet-500 font-medium flex items-center gap-1.5"><i data-lucide="flask-conical" class="w-3.5 h-3.5"></i>Try on this GPU</button>
+                </div>
+                <p id="trial-status" class="text-xs text-slate-400 mt-2">Runs real subtitle batches and a recommendation request on the model, next to the one in use: GPU memory, speed and broken replies. Takes a few minutes; translation pauses meanwhile. A model that fails cannot be selected.</p>
+                <div id="trial-results" class="mt-3 overflow-x-auto"></div>
+              </div>
+            </details>
+            <details class="rounded-xl bg-slate-900/70 border border-slate-800">
+              <summary class="px-4 py-3 text-sm font-medium cursor-pointer hover:text-violet-200">Model Advisor: suggested models for this GPU</summary>
+              <div class="px-4 pb-4">
+                <p class="text-xs text-slate-500">A fixed list built into PlexMind, ranked against this GPU's memory; nothing is looked up online or downloaded. The selector above switches between models already on this server and remembers your choice.</p>
+                <div id="model-advisor-list" class="grid grid-cols-1 lg:grid-cols-2 gap-3 mt-3"></div>
+              </div>
+            </details>
+          </div>
         </div>
       </section>
     </main>
@@ -892,7 +888,6 @@ function updateHealthUI(h) {
   document.getElementById('llm-dot').className = `w-2.5 h-2.5 rounded-full ${llmOk ? 'bg-emerald-500 shadow-[0_0_10px_rgba(16,185,129,.5)]' : llmStandby ? 'bg-slate-500' : h ? 'bg-amber-500' : 'bg-red-500'}`;
   document.getElementById('llm-status').textContent = llmOk ? 'Ready' : llmStandby ? 'Standby (starts on demand)' : llmStarting ? 'Starting' : h ? 'Not ready' : 'Offline';
   document.getElementById('llm-label').textContent = h ? (h.llm || 'Configured model') : 'API Offline';
-  document.getElementById('llm-model-display').value = h ? (h.llm || '') : '';
   const tmdbNote = document.getElementById('tmdb-missing');
   if (tmdbNote) tmdbNote.classList.toggle('hidden', !h || h.tmdb_configured !== false);
   document.getElementById('tl-model-label').textContent = h ? (h.llm || 'configured model') : 'configured model';
@@ -1274,6 +1269,7 @@ function renderTrialState(state) {
   const running = state?.status === 'running';
   button.disabled = running;
   button.classList.toggle('opacity-50', running);
+  if (running) document.getElementById('trial-details').open = true;  // a trial in progress is not left folded away
   if (running) status.textContent = `Trying ${state.model}: ${state.step || 'starting'}…`;
   else if (state?.status === 'error') status.textContent = `Trial failed to run: ${state.error}`;
   else if (state?.status === 'done') status.textContent = `Trial of ${state.model} finished.`;
@@ -1635,7 +1631,6 @@ const PAGE_TITLES = {
   translate: 'Translate',
   subtitles: 'Subtitle sync',
   maintenance: 'Maintenance',
-  models: 'Models',
   throttle: 'Throttle',
   logs: 'Logs',
   settings: 'Settings',
@@ -1644,6 +1639,7 @@ const PAGE_TITLES = {
 function currentRoutePage() {
   const raw = (window.location.hash || '#/dashboard').replace(/^#\/?/, '');
   if (raw === 'jobs') return 'logs';
+  if (raw === 'models') return 'settings';  // the model controls are on Settings
   return PAGE_TITLES[raw] ? raw : 'dashboard';
 }
 

@@ -5,7 +5,7 @@
 - Dashboard layout: less on each page, after the layout of Radarr and Sonarr. Nothing was removed; some things moved.
   - The menu is grouped into Jobs and System, and a green dot marks a job that is running.
   - **Dashboard** fits one screen: the four health tiles, then a **Tasks** table with every job's schedule, last run and state, and buttons to start it, stop it or open its log. It replaces the Quick Actions and scheduler cards. On a phone the table keeps to the task, its state and the buttons.
-  - **Models** is a new page: the model in use, the Model Trial and the suggested models. This was the Model Advisor card on the Dashboard page.
+  - The model moved to **Settings**, since it is rarely changed: the model in use, with the Model Trial and the Model Advisor's suggested models folded under it. This was the Model Advisor card on the Dashboard page.
   - **Subtitle sync** is a new page: the sync check and the re-time results, each on its own tab. This was most of the Maintenance page. The out-of-sync list can be filtered by verdict and by file name and shows 12 rows a page; every row can be reached, where only the first 50 were shown.
   - **Maintenance** is three task rows, each with its schedule and last run, and the latest report. A schedule opens for editing from its pencil.
   - **Recommendations** has the next run, its schedule and Generate All at the top. The users table can be filtered and shows 10 users a page; recent recommendations show one row until **Show all**.

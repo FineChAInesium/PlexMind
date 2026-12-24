@@ -134,7 +134,7 @@ WHISPER_BIND_ADDRESS=127.0.0.1
 # --- AI MODELS ---
 
 # Default model for recommendations + translation: a GGUF file name in LLAMA_CPP_MODELS_DIR,
-# without .gguf. PlexMind is model-agnostic, and the dashboard's Models page can switch
+# without .gguf. PlexMind is model-agnostic, and the dashboard's Settings page can switch
 # to any other GGUF in that folder; the choice there is remembered and overrides this.
 LLAMA_CPP_MODEL_ALIAS=gemma-4-12b-it-Q5_K_M
 LLAMA_CPP_MAX_TOKENS=768

@@ -355,7 +355,7 @@ main() {
         --model)
             [[ -n "${2:-}" ]] || { error "Usage: $0 --model DIR"; return 2; }
             check_dependencies; detect_gpu; pick_model; download_model "$2"
-            [[ -n "$MODEL_NAME" ]] && echo -e "\n  Set the model to ${BOLD}${MODEL_NAME}${NC} in PlexMind (Models page → Model in use)."
+            [[ -n "$MODEL_NAME" ]] && echo -e "\n  Set the model to ${BOLD}${MODEL_NAME}${NC} in PlexMind (Settings → Model in use)."
             return 0 ;;
         *) error "Usage: $0 [--check | --model DIR]"; return 2 ;;
     esac
