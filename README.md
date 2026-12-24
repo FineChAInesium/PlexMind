@@ -12,8 +12,9 @@
 - ⏱️ **In step with the picture.** A downloaded subtitle that runs early, late or was made for another cut is put back in step by listening to the audio.
 - 🧹 **A tidy library.** Duplicate and replaced subtitles are quarantined, never deleted.
 - ☁️ **A cloud AI, only if you want one.** Recommendations and translation each have a Local/Cloud switch. Both start on Local.
+- 🤝 **Or an agent on a plan you already have.** Subtitle translation can be handed, one whole file at a time, to Google's Antigravity CLI on your own Antigravity plan.
 
-No cloud, no subscription, nothing leaves your server, unless you switch a job to a cloud AI yourself.
+No cloud, no subscription, nothing leaves your server, unless you switch a job to a cloud AI or the agent yourself.
 
 ![Dashboard](docs/images/dashboard.png)
 
@@ -53,7 +54,7 @@ PlexMind works with any GGUF llama.cpp can run. The default is **Gemma 4 12B**, 
 ### Subtitles
 
 - **Transcribe.** Whisper writes an English subtitle for a video that has none. What Whisper makes up over music or silence is dropped, long lines are broken in two, and lines spoken in another language are put into English.
-- **Translate.** Into the languages you pick on the dashboard, wrapped to two lines. A video that already has a subtitle in a language, beside it, inside it or from Plex, is skipped.
+- **Translate.** Into the languages you pick on the dashboard, wrapped to two lines. A video that already has a subtitle in a language, beside it, inside it or from Plex, is skipped. The model on your server does it unless you switch translation to a cloud AI or to the agent (both below); every line is checked the same way whoever wrote it.
 - **Sync check.** After each transcription run, downloaded subtitles are compared with the audio. Set it to fix what it finds, to report only, or off.
 - **Re-time.** From the Subtitle sync page, one subtitle or everything the check reported. PlexMind listens to the whole video and moves each stretch of the subtitle to where it is spoken: a plain shift, another frame rate, or another edit. A subtitle in a language the video has no audio for is lined up with one the audio confirmed. It leaves a subtitle alone when it cannot be sure, and says why.
 - Before a subtitle is re-timed or replaced, its original is copied to quarantine.
@@ -75,7 +76,15 @@ PlexMind works with any GGUF llama.cpp can run. The default is **Gemma 4 12B**, 
 - **Settings > Cloud AI** takes a provider's API address, key and model. Any provider with an OpenAI-compatible API works.
 - One Local/Cloud switch each for Recommendations and Subtitle translation. A job on Cloud needs no GPU. Transcription and the Model Trial always run on your server.
 - The card says what each job sends to the provider. The key stays on your server and is never shown again. [More on Cloud AI →](docs/CONFIGURATION.md#cloud-ai)
-- **Agent** (optional): subtitle translation can instead be handed, one whole file at a time, to Google's Antigravity CLI on your own Antigravity plan. It runs in a small companion container that you sign in to yourself, stops while your allowance is under the share you want kept free, and suits new episodes rather than a backlog. [More on the agent →](docs/CONFIGURATION.md#agent)
+
+### Agent (optional)
+
+- The Subtitle translation switch has a third side, **Agent**. Each subtitle file is handed whole to Google's Antigravity CLI, which translates it on your own Antigravity plan. No API key.
+- In our tests it read more naturally than the local model, with slang and idioms that the local model got wrong, and took about as long: two and a half to four minutes for a half-hour episode. Names of people and places stay as the source writes them.
+- It runs in a small companion container that you sign in to yourself, once. PlexMind never sees the sign-in, and the companion gets no Docker socket, none of your media and none of PlexMind's other data.
+- It keeps to your allowance: one file at a time, no paid credits, and no work while less than the share you set (25% unless you change it) is left. A half-hour episode in one language took 2 to 3% of the plan's 5-hour allowance in our tests, so it suits new episodes, not a backlog.
+- When the allowance is short, the CLI is signed out or the companion is off, the translation run stops and says why. Nothing is marked failed, and nothing moves to another model on its own.
+- Set up: start the companion (`docker compose --profile agent up -d agent`, or the `docker run` line in the docs), run `docker exec -it plexmind-agent agy login --no-browser`, then pick Agent under **Settings > Cloud AI**. Google's terms for Antigravity apply to your use of it. [More on the agent →](docs/CONFIGURATION.md#agent)
 
 ## Needs
 
