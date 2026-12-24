@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v1.0.12 - 2026-12-24
 
 - A transcription or translation run no longer ends "completed with errors" because of a file that failed on an earlier run and is being held back. One video that cannot be transcribed (no audio track, say) made every daily run show an error for as long as it stayed in the library. Only a failure of the run itself does that now.
   - The files held back stay in view: the dashboard shows their number beside the run's result ("completed · 2 held back"), and the log names each one, with why it failed and when it is tried again (transcription: 30 days after its last failure, `TRANSCRIBE_FAILED_RETRY_DAYS`; translation: 24 hours, `FAILED_RETRY_HOURS`).
