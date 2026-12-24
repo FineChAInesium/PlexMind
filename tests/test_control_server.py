@@ -41,6 +41,11 @@ class ControlServerTests(unittest.TestCase):
         if proc and proc.poll() is None:
             proc.terminate()
             proc.wait(timeout=5)
+        # The job's watcher writes its result when it ends; let it finish
+        # before the folder it writes to is removed.
+        for thread in threading.enumerate():
+            if thread.name.startswith("job-watch-"):
+                thread.join(timeout=5)
         self.server.shutdown()
         self.server.server_close()
         self.thread.join(timeout=5)

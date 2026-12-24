@@ -126,16 +126,21 @@ def _persist(job, **values):
         return record
 
 
-def _proc(job):
-    proc = PROCS.get(job)
-    if proc and proc.poll() is not None:
+def _record_exit(job, proc):
+    """Record how PROC, a run of JOB, ended. Its watcher calls this when the
+    process ends, and so does anything that finds it ended first; only the
+    first call for a process does anything."""
+    with STATE_LOCK:
+        if PROCS.get(job) is not proc or proc.poll() is None:
+            return
         previous = _load_state().get(job) or {}
         if previous.get("status") == "stopping" or proc.returncode < 0:
             status = "interrupted"
         else:
             status = RETURNCODE_STATUS.get(proc.returncode, "failed")
-        LAST_RESULTS[job] = {"returncode": proc.returncode, "finished_at": time.time()}
-        _persist(job, status=status, returncode=proc.returncode, finished_at=time.time(), pid=None)
+        finished_at = time.time()
+        LAST_RESULTS[job] = {"returncode": proc.returncode, "finished_at": finished_at}
+        _persist(job, status=status, returncode=proc.returncode, finished_at=finished_at, pid=None)
         PROCS.pop(job, None)
         # Only this run's PID file: a run started with docker exec owns the
         # file when this one exited at once on the held lock (75).
@@ -144,6 +149,25 @@ def _proc(job):
                 Path(JOBS[job]["pid_file"]).unlink()
             except OSError:
                 pass
+
+
+def _watch(job, proc):
+    """Record PROC's result when it ends. Nothing else is sure to: the
+    dashboard asks for job states only while its tab is in view, so a run
+    nobody was watching stayed listed as running, got the time of the next
+    request as its finish time, and was called interrupted if the container
+    stopped first."""
+    proc.wait()
+    try:
+        _record_exit(job, proc)
+    except Exception as exc:  # the next request for the job's state records it
+        print(f"[scripts-api] could not record the end of {job}: {exc}")
+
+
+def _proc(job):
+    proc = PROCS.get(job)
+    if proc and proc.poll() is not None:
+        _record_exit(job, proc)
         return None
     return proc
 
@@ -475,13 +499,17 @@ class Handler(BaseHTTPRequestHandler):
                     env=env,
                     start_new_session=True,
                 )
-            PROCS[job] = proc
-            LAST_RESULTS.pop(job, None)
-            _persist(
-                job, status="running", pid=proc.pid, start_ticks=_proc_start_ticks(proc.pid),
-                boot_id=_boot_id(), command=JOBS[job]["cmd"],
-                started_at=time.time(), returncode=None, finished_at=None,
-            )
+            # One step under the lock, so a job that exits at once is not
+            # recorded as finished and then written over as running.
+            with STATE_LOCK:
+                PROCS[job] = proc
+                LAST_RESULTS.pop(job, None)
+                _persist(
+                    job, status="running", pid=proc.pid, start_ticks=_proc_start_ticks(proc.pid),
+                    boot_id=_boot_id(), command=JOBS[job]["cmd"],
+                    started_at=time.time(), returncode=None, finished_at=None,
+                )
+            threading.Thread(target=_watch, args=(job, proc), daemon=True, name=f"job-watch-{job}").start()
             payload = {**_status(job), "status": "started"}
             _remember_idempotency(cache_key, 202, payload)
             return self._json(202, payload)
@@ -504,6 +532,42 @@ class Handler(BaseHTTPRequestHandler):
         return self._json(404, {"detail": "not found"})
 
 
+def _stop_jobs_for_shutdown(grace=20):
+    """End the running jobs before the controller exits. Only a job stopped
+    here is recorded as interrupted; one that had already ended keeps the
+    result it ended with."""
+    stopped = {}
+    for job, proc in list(PROCS.items()):
+        if proc.poll() is not None:
+            continue
+        stopped[job] = proc
+        try:
+            # Whoever records the exit first then calls it interrupted,
+            # whatever code the script's own cleanup exits with.
+            _persist(job, status="stopping")
+        except (OSError, RuntimeError):
+            pass
+        try:
+            os.killpg(proc.pid, signal.SIGTERM)
+        except OSError:
+            pass
+    deadline = time.time() + grace
+    while time.time() < deadline and any(p.poll() is None for p in stopped.values()):
+        time.sleep(0.25)
+    for job, proc in stopped.items():
+        if proc.poll() is None:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except OSError:
+                pass
+        with STATE_LOCK:
+            if PROCS.get(job) is proc:  # its watcher has not recorded it yet
+                PROCS.pop(job)
+                _persist(job, status="interrupted", pid=None, finished_at=time.time(), returncode=proc.poll())
+    for job, proc in list(PROCS.items()):
+        _record_exit(job, proc)
+
+
 if __name__ == "__main__":
     if not CONTROL_TOKEN:
         raise RuntimeError("PLEXMIND_CONTROL_TOKEN is required")
@@ -516,22 +580,7 @@ if __name__ == "__main__":
 
     def shutdown(signum, frame):
         print("PlexMind scripts controller draining child jobs before shutdown")
-        for proc in list(PROCS.values()):
-            if proc.poll() is None:
-                try:
-                    os.killpg(proc.pid, signal.SIGTERM)
-                except OSError:
-                    pass
-        deadline = time.time() + 20
-        while time.time() < deadline and any(p.poll() is None for p in PROCS.values()):
-            time.sleep(0.25)
-        for job, proc in list(PROCS.items()):
-            if proc.poll() is None:
-                try:
-                    os.killpg(proc.pid, signal.SIGKILL)
-                except OSError:
-                    pass
-            _persist(job, status="interrupted", pid=None, finished_at=time.time(), returncode=proc.poll())
+        _stop_jobs_for_shutdown()
         raise SystemExit(0)
 
     signal.signal(signal.SIGTERM, shutdown)

@@ -103,7 +103,10 @@ class PackagingTests(unittest.TestCase):
         compose = (ROOT / "docker-compose.yml").read_text(encoding="utf-8")
         controller = (ROOT / "scripts" / "control_server.py").read_text(encoding="utf-8")
         supervisor = (ROOT / "scripts" / "supervisor.py").read_text(encoding="utf-8")
-        drain = int(re.search(r"deadline = time\.time\(\) \+ (\d+)", controller).group(1))
+        # The controller's stop signal waits the default time for its jobs.
+        drain = int(re.search(r"(?m)^def _stop_jobs_for_shutdown\(grace=(\d+)\):", controller).group(1))
+        self.assertIn("deadline = time.time() + grace\n", controller)
+        self.assertIn("\n        _stop_jobs_for_shutdown()\n        raise SystemExit(0)\n", controller)
         supervisor_drain = int(re.search(r"(?m)^DRAIN_SECONDS = (\d+)", supervisor).group(1))
         broker_stop = int(re.search(r"(?m)^BROKER_STOP_SECONDS = (\d+)", supervisor).group(1))
         grace = re.search(r"\n    stop_grace_period: (\d+)s\n", compose_service(compose, "plexmind", "ffmpeg"))

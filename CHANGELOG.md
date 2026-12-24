@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- A task that finished is no longer shown as "interrupted". The job controller noticed that a script had ended only when something asked for its state, and the dashboard asks only while its tab is in view. A library audit that ended with nobody watching stayed listed as running, and was labelled "interrupted" if the container was stopped or updated before the dashboard was next opened. The controller now records each job's result the moment it ends.
+  - The "Last run" time is the time the job ended. It used to be the time of the next request after that: up to 15 minutes late for transcription and translation, and any length of time for the other tasks.
+  - Stopping the container marks only the jobs it actually cuts short as interrupted.
+
 ## v1.0.12 - 2026-12-24
 
 - A transcription or translation run no longer ends "completed with errors" because of a file that failed on an earlier run and is being held back. One video that cannot be transcribed (no audio track, say) made every daily run show an error for as long as it stayed in the library. Only a failure of the run itself does that now.

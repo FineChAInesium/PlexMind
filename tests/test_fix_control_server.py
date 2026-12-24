@@ -3,6 +3,7 @@ import importlib.util
 import json
 import os
 import socket
+import subprocess
 import sys
 import tempfile
 import threading
@@ -90,6 +91,11 @@ class ControlServerFixTests(unittest.TestCase):
             if proc.poll() is None:
                 proc.terminate()
             proc.wait(timeout=5)
+        # Each started job has a watcher that writes its result when it ends;
+        # let them finish before the folder they write to is removed.
+        for thread in threading.enumerate():
+            if thread.name.startswith("job-watch-"):
+                thread.join(timeout=5)
         self.server.shutdown()
         self.server.server_close()
         self.thread.join(timeout=5)
@@ -235,6 +241,78 @@ class ControlServerFixTests(unittest.TestCase):
         # A later controller only has the persisted record.
         control.LAST_RESULTS.clear()
         self.assertEqual(control._status("maintenance-audit")["last_status"], "skipped_locked")
+
+    def saved(self, job):
+        try:
+            return json.loads(control.STATE_PATH.read_text()).get(job) or {}
+        except (OSError, json.JSONDecodeError):  # between two writes on Windows
+            return {}
+
+    def test_a_job_that_ends_is_recorded_without_anyone_asking(self):
+        # The dashboard asks for job states only while its tab is in view. A
+        # library audit that ended unwatched stayed listed as running and was
+        # called interrupted when the container was next stopped.
+        control.JOBS["maintenance-audit"]["cmd"] = [sys.executable, "-c", "import time; time.sleep(0.4)"]
+        status, data = self.request("POST", "/jobs/maintenance-audit/start", {}, "unwatched")
+        self.assertEqual((status, data["running"]), (202, True))
+        started = time.time()
+
+        # No request from here on: the controller has to notice by itself.
+        self.wait_for(lambda: self.saved("maintenance-audit").get("status") == "completed")
+        state = self.saved("maintenance-audit")
+        self.assertEqual(state["returncode"], 0)
+        self.assertIsNone(state["pid"])
+        self.assertLess(state["finished_at"] - started, 4)
+        self.assertEqual(control.PROCS, {})
+
+        # Stopping the controller afterwards leaves that result alone.
+        control._stop_jobs_for_shutdown(grace=1)
+        self.assertEqual(self.saved("maintenance-audit")["status"], "completed")
+        self.assertEqual(control._status("maintenance-audit")["last_status"], "completed")
+
+    def test_shutdown_keeps_the_result_of_a_job_that_had_already_ended(self):
+        # A job that ended, with its result not yet written down, when the
+        # controller is told to stop: it finished, it was not interrupted.
+        for code, expected in ((0, "completed"), (2, "completed_with_errors")):
+            proc = subprocess.Popen([sys.executable, "-c", f"raise SystemExit({code})"])
+            proc.wait(timeout=10)
+            control.PROCS["maintenance-audit"] = proc
+            control._persist("maintenance-audit", status="running", pid=proc.pid, returncode=None, finished_at=None)
+
+            control._stop_jobs_for_shutdown(grace=1)
+
+            state = self.saved("maintenance-audit")
+            self.assertEqual((state["status"], state["returncode"]), (expected, code))
+            self.assertEqual(control.PROCS, {})
+            self.assertEqual(control._status("maintenance-audit")["last_status"], expected)
+
+    @unittest.skipUnless(hasattr(os, "killpg"), "needs process groups")
+    def test_shutdown_calls_a_job_it_stops_interrupted_even_if_it_exits_cleanly(self):
+        # transcribe.sh and retime.sh catch the stop and exit through their
+        # own cleanup, so the exit code alone does not say it was cut short.
+        catches_stop = (
+            "import signal, sys, time\n"
+            "signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))\n"
+            "sys.stderr.write('ready\\n'); sys.stderr.flush()\n"
+            "time.sleep(30)\n"
+        )
+        control.JOBS["translate"]["cmd"] = [sys.executable, "-c", catches_stop]
+        status, _ = self.request("POST", "/jobs/translate/start", {"run_now": True}, "cut-short")
+        self.assertEqual(status, 202)
+        self.wait_for(lambda: self.today.exists() and "ready" in self.today.read_text())
+        proc = control.PROCS["translate"]
+
+        control._stop_jobs_for_shutdown(grace=5)
+
+        self.assertEqual(proc.poll(), 0)
+        self.assertEqual(self.saved("translate")["status"], "interrupted")
+        self.assertEqual(control.PROCS, {})
+        # The job's watcher records the same thing, whichever comes first.
+        for thread in threading.enumerate():
+            if thread.name == "job-watch-translate":
+                thread.join(timeout=5)
+        self.assertEqual(self.saved("translate")["status"], "interrupted")
+        self.assertEqual(control._status("translate")["last_status"], "interrupted")
 
     def test_status_carries_the_count_of_items_held_back_by_earlier_failures(self):
         # The scripts no longer exit 2 for these, so the count is what shows them.
