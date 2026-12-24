@@ -124,7 +124,10 @@ async def lifespan(app: FastAPI):
     _load_sessions()
 
     ok = await llm_client.health_check()
-    if not ok and llama_lifecycle.ON_DEMAND:
+    if llm_client.CLOUD:
+        print(f"Cloud LLM {'ready' if ok else 'NOT reachable or key rejected'}: "
+              f"{llm_client.current_model()} @ {llm_client.LLM_API_URL}")
+    elif not ok and llama_lifecycle.ON_DEMAND:
         print(f"llama.cpp is on standby; it starts on demand ({llm_client.current_model()}).")
     elif not ok:
         print(
@@ -667,7 +670,7 @@ async def health():
     )
     if llm_ok:
         llm_state = "ready"
-    elif llama_lifecycle.ON_DEMAND:
+    elif llama_lifecycle.ON_DEMAND and not llm_client.CLOUD:
         # Stopped on purpose between uses: like Whisper, that is standby, not a fault.
         container = await llama_lifecycle.container_state()
         llm_state = {"standby": "standby", "running": "starting"}.get(container, "fault")
@@ -690,7 +693,8 @@ async def health():
         "llm": llm_client.current_model(),
         "llm_ready": llm_ok,
         "llm_state": llm_state,
-        "llm_on_demand": llama_lifecycle.ON_DEMAND,
+        "llm_on_demand": llama_lifecycle.ON_DEMAND and not llm_client.CLOUD,
+        "llm_cloud": llm_client.CLOUD,
         "whisper": whisper,
         "scripts": scripts,
         "recommendation_worker_ready": recommendation_worker_ready,
@@ -1008,6 +1012,8 @@ async def model_trial_status():
 @limiter.limit("6/hour")
 async def start_model_trial(request: Request, choice: ModelChoice):
     """Try MODEL on this GPU next to the current one; takes a few minutes."""
+    if llm_client.CLOUD:
+        raise HTTPException(status_code=409, detail="Model trials need the local llama.cpp server; a cloud API is configured")
     if model_trial.STATE.get("status") == "running":
         raise HTTPException(status_code=409, detail=f"A trial of {model_trial.STATE.get('model')} is already running")
     available = await llm_client.list_models()
