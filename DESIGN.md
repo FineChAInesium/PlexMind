@@ -314,7 +314,7 @@ An unusable batch reply is logged as `Batch of cues X-Y unusable (reason=...)`, 
 |---|---|
 | LLM model | gemma-4-12b-it-Q5_K_M by default, via llama.cpp OpenAI-compatible API; model-agnostic |
 | LLM health | `/health` returns `llm_ready: true` |
-| LLM endpoint | `http://192.168.2.10:11435` externally, `http://llama-cpp:8080` in Docker network |
+| LLM endpoint | `http://<server-ip>:11435` externally, `http://llama-cpp:8080` in Docker network |
 | GPU status | NVIDIA detected; `/api/scheduler/status` returns `gpu_vendor`, `gpu_detection_source`, and `gpu_probe_error` diagnostics |
 | GPU utilization | 0% at verification time, threshold 30% |
 | Recommendations | Live `GET /api/users/admin/recommendations?force=true` returns HTTP 200 with recommendation JSON |
@@ -322,7 +322,7 @@ An unusable batch reply is logged as `Batch of cues X-Y unusable (reason=...)`, 
 | TVDB key | Not set |
 | OMDB key | Not set |
 | PLEXMIND_API_KEY | Set in `.env` and required by protected endpoints |
-| Whisper | Not ready at verification time: `http://192.168.2.10:9001/asr` connection failed |
+| Whisper | Not ready at verification time: `http://<server-ip>:9001/asr` connection failed |
 | Transcription window | 05:00-12:00 |
 | Translation window | 23:00-03:00 |
 
