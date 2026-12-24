@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v1.0.18 - 2026-12-24
 
 - The redo of the local model's translations no longer passes over a translation just because its English file was replaced afterwards. PlexMind now notes each translation it publishes with the file's size and time, so one the local model made is still known as its own when the source changes, as long as nothing else has written the file.
 - For translations made before that record existed, `translation_redo.py again FILE...` says a file is PlexMind's own; the next redo that covers it replaces it, keeping a copy as always. See "Redoing older translations" in `docs/CONFIGURATION.md`.
