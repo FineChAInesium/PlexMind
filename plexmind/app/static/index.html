@@ -31,29 +31,39 @@
       </div>
     </div>
 
-    <nav class="p-3 space-y-1 overflow-y-auto">
-      <button data-page="dashboard" class="nav-item w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-[14px] font-medium transition bg-violet-500/15 text-violet-200 border border-violet-500/20">
+    <!-- Pages in two groups: what PlexMind does to the library, and how it is set up.
+         A green dot marks a page whose job is running now. -->
+    <nav class="p-3 space-y-0.5 overflow-y-auto">
+      <button data-page="dashboard" class="nav-item w-full flex items-center gap-3 px-3 py-2 rounded-xl text-[14px] font-medium transition bg-violet-500/15 text-violet-200 border border-violet-500/20">
         <i data-lucide="layout-dashboard" class="w-[18px] h-[18px]"></i> Dashboard
       </button>
-      <button data-page="recommendations" class="nav-item w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-[14px] font-medium transition text-slate-300 hover:bg-slate-800/70 hover:text-white">
-        <i data-lucide="sparkles" class="w-[18px] h-[18px]"></i> Recommendations
+      <div class="px-3 pt-4 pb-1 text-[10px] font-semibold uppercase tracking-wider text-slate-500">Jobs</div>
+      <button data-page="recommendations" class="nav-item w-full flex items-center gap-3 px-3 py-2 rounded-xl text-[14px] font-medium transition text-slate-300 hover:bg-slate-800/70 hover:text-white">
+        <i data-lucide="sparkles" class="w-[18px] h-[18px]"></i> Recommendations<span data-nav-dot="recommendations" class="hidden ml-auto w-2 h-2 rounded-full bg-emerald-500 animate-pulse" title="Running now"></span>
       </button>
-      <button data-page="transcribe" class="nav-item w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-[14px] font-medium transition text-slate-300 hover:bg-slate-800/70 hover:text-white">
-        <i data-lucide="audio-waveform" class="w-[18px] h-[18px]"></i> Transcribe
+      <button data-page="transcribe" class="nav-item w-full flex items-center gap-3 px-3 py-2 rounded-xl text-[14px] font-medium transition text-slate-300 hover:bg-slate-800/70 hover:text-white">
+        <i data-lucide="audio-waveform" class="w-[18px] h-[18px]"></i> Transcribe<span data-nav-dot="transcribe" class="hidden ml-auto w-2 h-2 rounded-full bg-emerald-500 animate-pulse" title="Running now"></span>
       </button>
-      <button data-page="translate" class="nav-item w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-[14px] font-medium transition text-slate-300 hover:bg-slate-800/70 hover:text-white">
-        <i data-lucide="languages" class="w-[18px] h-[18px]"></i> Translate
+      <button data-page="translate" class="nav-item w-full flex items-center gap-3 px-3 py-2 rounded-xl text-[14px] font-medium transition text-slate-300 hover:bg-slate-800/70 hover:text-white">
+        <i data-lucide="languages" class="w-[18px] h-[18px]"></i> Translate<span data-nav-dot="translate" class="hidden ml-auto w-2 h-2 rounded-full bg-emerald-500 animate-pulse" title="Running now"></span>
       </button>
-      <button data-page="maintenance" class="nav-item w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-[14px] font-medium transition text-slate-300 hover:bg-slate-800/70 hover:text-white">
-        <i data-lucide="wrench" class="w-[18px] h-[18px]"></i> Maintenance
+      <button data-page="subtitles" class="nav-item w-full flex items-center gap-3 px-3 py-2 rounded-xl text-[14px] font-medium transition text-slate-300 hover:bg-slate-800/70 hover:text-white">
+        <i data-lucide="audio-lines" class="w-[18px] h-[18px]"></i> Subtitle sync<span data-nav-dot="subtitles" class="hidden ml-auto w-2 h-2 rounded-full bg-emerald-500 animate-pulse" title="Running now"></span>
       </button>
-      <button data-page="throttle" class="nav-item w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-[14px] font-medium transition text-slate-300 hover:bg-slate-800/70 hover:text-white">
+      <button data-page="maintenance" class="nav-item w-full flex items-center gap-3 px-3 py-2 rounded-xl text-[14px] font-medium transition text-slate-300 hover:bg-slate-800/70 hover:text-white">
+        <i data-lucide="wrench" class="w-[18px] h-[18px]"></i> Maintenance<span data-nav-dot="maintenance" class="hidden ml-auto w-2 h-2 rounded-full bg-emerald-500 animate-pulse" title="Running now"></span>
+      </button>
+      <div class="px-3 pt-4 pb-1 text-[10px] font-semibold uppercase tracking-wider text-slate-500">System</div>
+      <button data-page="models" class="nav-item w-full flex items-center gap-3 px-3 py-2 rounded-xl text-[14px] font-medium transition text-slate-300 hover:bg-slate-800/70 hover:text-white">
+        <i data-lucide="bot" class="w-[18px] h-[18px]"></i> Models
+      </button>
+      <button data-page="throttle" class="nav-item w-full flex items-center gap-3 px-3 py-2 rounded-xl text-[14px] font-medium transition text-slate-300 hover:bg-slate-800/70 hover:text-white">
         <i data-lucide="thermometer" class="w-[18px] h-[18px]"></i> Throttle
       </button>
-      <button data-page="logs" class="nav-item w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-[14px] font-medium transition text-slate-300 hover:bg-slate-800/70 hover:text-white">
+      <button data-page="logs" class="nav-item w-full flex items-center gap-3 px-3 py-2 rounded-xl text-[14px] font-medium transition text-slate-300 hover:bg-slate-800/70 hover:text-white">
         <i data-lucide="scroll-text" class="w-[18px] h-[18px]"></i> Logs
       </button>
-      <button data-page="settings" class="nav-item w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-[14px] font-medium transition text-slate-300 hover:bg-slate-800/70 hover:text-white">
+      <button data-page="settings" class="nav-item w-full flex items-center gap-3 px-3 py-2 rounded-xl text-[14px] font-medium transition text-slate-300 hover:bg-slate-800/70 hover:text-white">
         <i data-lucide="settings" class="w-[18px] h-[18px]"></i> Settings
       </button>
     </nav>
@@ -93,138 +103,134 @@
     </header>
 
     <main class="flex-1 p-4 lg:p-6 xl:p-8">
-      <!-- DASHBOARD -->
-      <section id="page-dashboard" class="page space-y-6">
+      <!-- DASHBOARD: is everything up, what is running, a few numbers. Settings
+           and long lists live on their own pages. -->
+      <section id="page-dashboard" class="page space-y-5">
         <div id="job-alerts" class="hidden rounded-2xl border border-amber-500/30 bg-amber-500/10 text-amber-100 text-sm p-4 space-y-2"></div>
         <div id="tmdb-missing" class="hidden rounded-2xl border border-slate-600 bg-slate-800/60 text-slate-300 text-sm p-4">No TMDB_API_KEY is set: recommendations work, but without ratings, and genres come from Plex only. A free key is at themoviedb.org → Settings → API.</div>
-        <!-- Health cards -->
-        <div class="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
-          <!-- Plex -->
-          <div class="group relative overflow-hidden rounded-2xl bg-slate-800/40 border border-slate-700/60 p-5 hover:border-violet-500/30 transition">
-            <div class="absolute inset-0 bg-gradient-to-b from-violet-500/10 to-transparent opacity-0 group-hover:opacity-100 transition"></div>
-            <div class="relative flex items-start justify-between">
-              <div class="p-2.5 rounded-xl bg-slate-900 border border-slate-800"><i data-lucide="server" class="w-5 h-5 text-violet-400"></i></div>
-              <div class="flex items-center gap-1.5"><span id="plex-dot" class="w-2.5 h-2.5 rounded-full bg-slate-600"></span><span id="plex-status" class="text-xs text-slate-400">—</span></div>
-            </div>
-            <div class="relative mt-4">
-              <div class="text-sm text-slate-400">Plex Media Server</div>
-              <div id="plex-label" class="text-xl font-semibold mt-1">—</div>
-              <div id="plex-sub" class="text-xs text-slate-500 mt-1">—</div>
-            </div>
-          </div>
-          <!-- LLM -->
-          <div class="group relative overflow-hidden rounded-2xl bg-slate-800/40 border border-slate-700/60 p-5 hover:border-violet-500/30 transition">
-            <div class="absolute inset-0 bg-gradient-to-b from-violet-500/10 to-transparent opacity-0 group-hover:opacity-100 transition"></div>
-            <div class="relative flex items-start justify-between">
-              <div class="p-2.5 rounded-xl bg-slate-900 border border-slate-800"><i data-lucide="bot" class="w-5 h-5 text-violet-400"></i></div>
-              <div class="flex items-center gap-1.5"><span id="llm-dot" class="w-2.5 h-2.5 rounded-full bg-slate-600"></span><span id="llm-status" class="text-xs text-slate-400">—</span></div>
-            </div>
-            <div class="relative mt-4">
-              <div class="text-sm text-slate-400">LLM (llama.cpp)</div>
-              <div id="llm-label" class="text-xl font-semibold mt-1">—</div>
-              <div id="llm-sub" class="text-xs text-slate-500 mt-1">Recommendation engine</div>
-            </div>
-          </div>
-          <!-- GPU -->
-          <div class="group relative overflow-hidden rounded-2xl bg-slate-800/40 border border-slate-700/60 p-5 hover:border-violet-500/30 transition">
-            <div class="absolute inset-0 bg-gradient-to-b from-violet-500/10 to-transparent opacity-0 group-hover:opacity-100 transition"></div>
-            <div class="relative flex items-start justify-between">
-              <div class="p-2.5 rounded-xl bg-slate-900 border border-slate-800"><i data-lucide="circuit-board" class="w-5 h-5 text-violet-400"></i></div>
-              <div class="flex items-center gap-1.5"><span id="gpu-dot" class="w-2.5 h-2.5 rounded-full bg-slate-600"></span><span id="gpu-status" class="text-xs text-slate-400">—</span></div>
-            </div>
-            <div class="relative mt-4">
-              <div class="text-sm text-slate-400">GPU</div>
-              <div id="gpu-label" class="text-xl font-semibold mt-1">—</div>
-              <div id="gpu-sub" class="text-xs text-slate-500 mt-1">—</div>
-            </div>
-          </div>
-          <!-- Whisper -->
-          <div class="group relative overflow-hidden rounded-2xl bg-slate-800/40 border border-slate-700/60 p-5 hover:border-violet-500/30 transition">
-            <div class="absolute inset-0 bg-gradient-to-b from-violet-500/10 to-transparent opacity-0 group-hover:opacity-100 transition"></div>
-            <div class="relative flex items-start justify-between">
-              <div class="p-2.5 rounded-xl bg-slate-900 border border-slate-800"><i data-lucide="mic" class="w-5 h-5 text-violet-400"></i></div>
-              <div class="flex items-center gap-1.5"><span id="whisper-dot" class="w-2.5 h-2.5 rounded-full bg-slate-600"></span><span id="whisper-status" class="text-xs text-slate-400">—</span></div>
-            </div>
-            <div class="relative mt-4">
-              <div class="text-sm text-slate-400">Whisper</div>
-              <div id="whisper-label" class="text-xl font-semibold mt-1">—</div>
-              <div id="whisper-sub" class="text-xs text-slate-500 mt-1">ASR transcription</div>
-            </div>
-          </div>
-        </div>
-
-        <!-- Read-only model advisor -->
-        <div class="rounded-2xl bg-slate-800/40 border border-slate-700/60 p-5">
-          <div class="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-3">
-            <div>
-              <div class="flex items-center gap-2"><i data-lucide="sparkles" class="w-4 h-4 text-violet-400"></i><h3 class="font-semibold">Model Advisor</h3></div>
-              <p id="model-advisor-summary" class="text-sm text-slate-400 mt-1">Checking the designated GPU and compatible GGUF quantizations…</p>
-            </div>
-            <div class="flex items-center gap-2"><span id="advisor-updated" class="text-[11px] text-slate-500"></span><button id="refresh-model-advisor" class="text-xs px-3 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 flex items-center gap-1.5"><i data-lucide="refresh-cw" class="w-3.5 h-3.5"></i>Refresh</button></div>
-          </div>
-          <div class="rounded-xl bg-slate-900/70 border border-slate-800 p-4 mt-4 flex flex-col sm:flex-row sm:items-center gap-3">
-            <label for="llm-model-select" class="text-sm font-medium shrink-0">Model in use</label>
-            <select id="llm-model-select" disabled class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-violet-500/50"><option>Loading…</option></select>
-            <span id="llm-model-note" class="text-xs text-slate-400 sm:w-1/2"></span>
-          </div>
-          <div class="rounded-xl bg-slate-900/70 border border-slate-800 p-4 mt-3">
-            <div class="flex flex-col sm:flex-row sm:items-center gap-3">
-              <label for="trial-model-select" class="text-sm font-medium shrink-0">Trial</label>
-              <select id="trial-model-select" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-violet-500/50"></select>
-              <button id="trial-start" class="shrink-0 text-xs px-3 py-2 rounded-lg bg-violet-600 hover:bg-violet-500 font-medium flex items-center gap-1.5"><i data-lucide="flask-conical" class="w-3.5 h-3.5"></i>Try on this GPU</button>
-            </div>
-            <p id="trial-status" class="text-xs text-slate-400 mt-2">Runs real subtitle batches and a recommendation request on the model, next to the one in use: GPU memory, speed and broken replies. Takes a few minutes; translation pauses meanwhile. A model that fails cannot be selected.</p>
-            <div id="trial-results" class="mt-3 overflow-x-auto"></div>
-          </div>
-          <div id="model-advisor-list" class="grid grid-cols-1 lg:grid-cols-2 gap-3 mt-4"></div>
-          <p class="text-[11px] text-slate-500 mt-3">The selector switches between models already on this server and remembers your choice. The suggestions below are a fixed list built into PlexMind, ranked against this GPU's memory; nothing is looked up online or downloaded.</p>
-        </div>
-
-        <!-- Stats -->
-        <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
-          <div class="rounded-2xl bg-slate-800/40 border border-slate-700/60 p-5">
-            <div class="flex items-center justify-between"><span class="text-sm text-slate-400">Plex Users</span><i data-lucide="users" class="w-4 h-4 text-slate-500"></i></div>
-            <div id="stat-users" class="text-3xl font-semibold mt-2">—</div>
-            <div class="text-xs text-slate-500 mt-1">Admin, managed and shared</div>
-          </div>
-          <div class="rounded-2xl bg-slate-800/40 border border-slate-700/60 p-5">
-            <div class="flex items-center justify-between">
-              <span class="text-sm text-slate-400">Recommendations Scheduler</span>
-              <button id="btn-sched-edit" title="Edit schedule" class="p-1 rounded-lg hover:bg-slate-700 text-slate-500 hover:text-slate-200 transition"><i data-lucide="pencil" class="w-3.5 h-3.5"></i></button>
-            </div>
-            <div id="stat-schedule" class="text-3xl font-semibold mt-2">—</div>
-            <div class="text-xs text-slate-500 mt-1">Next batch run (UTC)</div>
-            <div id="sched-editor" class="hidden mt-3 pt-3 border-t border-slate-700/60 space-y-2">
-              <div class="flex gap-2 text-xs">
-                <div class="flex-1">
-                  <label class="text-slate-500 block mb-1">Day of month</label>
-                  <input id="sched-day" type="number" min="1" max="28" value="1" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-2 py-1.5 focus:outline-none focus:ring-1 focus:ring-violet-500/50">
-                </div>
-                <div class="flex-1">
-                  <label class="text-slate-500 block mb-1">Hour (UTC)</label>
-                  <input id="sched-hour" type="number" min="0" max="23" value="3" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-2 py-1.5 focus:outline-none focus:ring-1 focus:ring-violet-500/50">
-                </div>
-                <div class="flex-1">
-                  <label class="text-slate-500 block mb-1">Minute</label>
-                  <input id="sched-minute" type="number" min="0" max="59" value="0" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-2 py-1.5 focus:outline-none focus:ring-1 focus:ring-violet-500/50">
-                </div>
+        <!-- Health -->
+        <div class="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3">
+          <div class="rounded-xl bg-slate-800/40 border border-slate-700/60 px-4 py-3 flex items-start gap-3">
+            <div class="p-2 rounded-lg bg-slate-900 border border-slate-800 shrink-0"><i data-lucide="server" class="w-4 h-4 text-violet-400"></i></div>
+            <div class="min-w-0 flex-1">
+              <div class="flex items-center justify-between gap-2">
+                <span class="text-xs text-slate-400 shrink-0">Plex Media Server</span>
+                <span class="flex items-center gap-1.5 min-w-0"><span id="plex-dot" class="w-2.5 h-2.5 rounded-full bg-slate-600"></span><span id="plex-status" class="text-[11px] text-slate-400 truncate">—</span></span>
               </div>
-              <button id="btn-sched-save" class="w-full rounded-lg bg-violet-600 hover:bg-violet-500 py-1.5 text-xs font-medium flex items-center justify-center gap-1.5 transition">
+              <div id="plex-label" class="text-sm font-semibold mt-0.5 truncate">—</div>
+              <div id="plex-sub" class="text-[11px] text-slate-500 leading-snug line-clamp-2">—</div>
+            </div>
+          </div>
+          <div class="rounded-xl bg-slate-800/40 border border-slate-700/60 px-4 py-3 flex items-start gap-3">
+            <div class="p-2 rounded-lg bg-slate-900 border border-slate-800 shrink-0"><i data-lucide="bot" class="w-4 h-4 text-violet-400"></i></div>
+            <div class="min-w-0 flex-1">
+              <div class="flex items-center justify-between gap-2">
+                <span class="text-xs text-slate-400 shrink-0">LLM (llama.cpp)</span>
+                <span class="flex items-center gap-1.5 min-w-0"><span id="llm-dot" class="w-2.5 h-2.5 rounded-full bg-slate-600"></span><span id="llm-status" class="text-[11px] text-slate-400 truncate">—</span></span>
+              </div>
+              <div id="llm-label" class="text-sm font-semibold mt-0.5 truncate">—</div>
+              <div id="llm-sub" class="text-[11px] text-slate-500 leading-snug line-clamp-2">Recommendations and translation · <button type="button" data-goto="models" class="text-violet-400 hover:text-violet-300">change</button></div>
+            </div>
+          </div>
+          <div class="rounded-xl bg-slate-800/40 border border-slate-700/60 px-4 py-3 flex items-start gap-3">
+            <div class="p-2 rounded-lg bg-slate-900 border border-slate-800 shrink-0"><i data-lucide="circuit-board" class="w-4 h-4 text-violet-400"></i></div>
+            <div class="min-w-0 flex-1">
+              <div class="flex items-center justify-between gap-2">
+                <span class="text-xs text-slate-400 shrink-0">GPU</span>
+                <span class="flex items-center gap-1.5 min-w-0"><span id="gpu-dot" class="w-2.5 h-2.5 rounded-full bg-slate-600"></span><span id="gpu-status" class="text-[11px] text-slate-400 truncate">—</span></span>
+              </div>
+              <div id="gpu-label" class="text-sm font-semibold mt-0.5 truncate">—</div>
+              <div id="gpu-sub" class="text-[11px] text-slate-500 leading-snug line-clamp-2">—</div>
+            </div>
+          </div>
+          <div class="rounded-xl bg-slate-800/40 border border-slate-700/60 px-4 py-3 flex items-start gap-3">
+            <div class="p-2 rounded-lg bg-slate-900 border border-slate-800 shrink-0"><i data-lucide="mic" class="w-4 h-4 text-violet-400"></i></div>
+            <div class="min-w-0 flex-1">
+              <div class="flex items-center justify-between gap-2">
+                <span class="text-xs text-slate-400 shrink-0">Whisper</span>
+                <span class="flex items-center gap-1.5 min-w-0"><span id="whisper-dot" class="w-2.5 h-2.5 rounded-full bg-slate-600"></span><span id="whisper-status" class="text-[11px] text-slate-400 truncate">—</span></span>
+              </div>
+              <div id="whisper-label" class="text-sm font-semibold mt-0.5 truncate">—</div>
+              <div id="whisper-sub" class="text-[11px] text-slate-500 leading-snug line-clamp-2">ASR transcription</div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Tasks: every job in one table (schedule, last run, state, start/stop) -->
+        <div class="rounded-2xl bg-slate-800/40 border border-slate-700/60 overflow-hidden">
+          <div class="px-5 py-3 border-b border-slate-700/60 flex items-center justify-between gap-3">
+            <h3 class="font-semibold flex items-center gap-2"><i data-lucide="list-checks" class="w-4 h-4 text-violet-400"></i>Tasks</h3>
+            <span id="tasks-note" class="text-[11px] text-slate-500"></span>
+          </div>
+          <div class="overflow-x-auto">
+            <table class="w-full text-sm">
+              <thead class="text-[11px] uppercase tracking-wider text-slate-400 bg-slate-900/50">
+                <tr class="border-b border-slate-800">
+                  <th class="text-left font-medium pl-5 pr-2 py-2.5">Task</th>
+                  <th class="hidden md:table-cell text-left font-medium px-3 py-2.5">Schedule</th>
+                  <th class="hidden md:table-cell text-left font-medium px-3 py-2.5">Last run</th>
+                  <th class="text-left font-medium px-2 md:px-3 py-2.5">State</th>
+                  <th class="text-right font-medium pl-2 pr-4 md:pr-5 py-2.5">Actions</th>
+                </tr>
+              </thead>
+              <tbody id="tasks-tbody" class="divide-y divide-slate-800/70">
+                <tr><td colspan="5" class="px-5 py-6 text-center text-slate-500 text-sm">Loading…</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- Numbers -->
+        <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <div class="rounded-xl bg-slate-800/40 border border-slate-700/60 px-4 py-3 flex items-center justify-between gap-3">
+            <div class="min-w-0"><div class="text-xs text-slate-400">Plex users</div><div class="text-[11px] text-slate-500 truncate">Admin, managed and shared</div></div>
+            <div id="stat-users" class="text-2xl font-semibold">—</div>
+          </div>
+          <div class="rounded-xl bg-slate-800/40 border border-slate-700/60 px-4 py-3 flex items-center justify-between gap-3">
+            <div class="min-w-0"><div class="text-xs text-slate-400">Videos transcribed</div><div class="text-[11px] text-slate-500 truncate">Subtitles made with Whisper, all time</div></div>
+            <div id="dash-tx" class="text-2xl font-semibold">—</div>
+          </div>
+          <div class="rounded-xl bg-slate-800/40 border border-slate-700/60 px-4 py-3 flex items-center justify-between gap-3">
+            <div class="min-w-0"><div class="text-xs text-slate-400">Subtitles translated</div><div class="text-[11px] text-slate-500 truncate">Files written by translation, all time</div></div>
+            <div id="dash-tl" class="text-2xl font-semibold">—</div>
+          </div>
+        </div>
+      </section>
+
+      <!-- RECOMMENDATIONS -->
+      <section id="page-recommendations" class="page hidden space-y-5">
+        <div class="rounded-2xl bg-slate-800/40 border border-slate-700/60 p-4">
+          <div class="flex flex-col md:flex-row md:items-center md:justify-between gap-3">
+            <div>
+              <div class="flex items-center gap-1.5 text-xs text-slate-400"><i data-lucide="calendar-clock" class="w-3.5 h-3.5 text-violet-400"></i>Next scheduled run
+                <button id="btn-sched-edit" title="Edit schedule" class="p-1 rounded-lg hover:bg-slate-700 text-slate-500 hover:text-slate-200 transition"><i data-lucide="pencil" class="w-3.5 h-3.5"></i></button>
+              </div>
+              <div id="stat-schedule" class="text-lg font-semibold">—</div>
+            </div>
+            <button id="btn-generate-all" class="rounded-xl bg-violet-600 hover:bg-violet-500 transition px-4 py-2.5 text-sm font-medium flex items-center justify-center gap-2 shadow-glow">
+              <i data-lucide="sparkles" class="w-4 h-4"></i> Generate All Recommendations
+            </button>
+          </div>
+          <div id="sched-editor" class="hidden mt-3 pt-3 border-t border-slate-700/60">
+            <div class="flex flex-wrap items-end gap-2 text-xs">
+              <div class="w-28">
+                <label class="text-slate-500 block mb-1">Day of month</label>
+                <input id="sched-day" type="number" min="1" max="28" value="1" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-2 py-1.5 focus:outline-none focus:ring-1 focus:ring-violet-500/50">
+              </div>
+              <div class="w-28">
+                <label class="text-slate-500 block mb-1">Hour (UTC)</label>
+                <input id="sched-hour" type="number" min="0" max="23" value="3" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-2 py-1.5 focus:outline-none focus:ring-1 focus:ring-violet-500/50">
+              </div>
+              <div class="w-28">
+                <label class="text-slate-500 block mb-1">Minute</label>
+                <input id="sched-minute" type="number" min="0" max="59" value="0" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-2 py-1.5 focus:outline-none focus:ring-1 focus:ring-violet-500/50">
+              </div>
+              <button id="btn-sched-save" class="rounded-lg bg-violet-600 hover:bg-violet-500 px-3 py-1.5 font-medium flex items-center justify-center gap-1.5 transition">
                 <i data-lucide="save" class="w-3 h-3"></i> Save Schedule
               </button>
             </div>
           </div>
-          <div class="rounded-2xl bg-slate-800/40 border border-slate-700/60 p-5">
-            <div class="flex items-center justify-between"><span class="text-sm text-slate-400">API</span><i data-lucide="activity" class="w-4 h-4 text-slate-500"></i></div>
-            <div id="stat-api" class="text-3xl font-semibold mt-2">—</div>
-            <div class="text-xs text-slate-500 mt-1">Status</div>
-          </div>
-        </div>
-
-        <!-- Quick Actions -->
-        <div class="rounded-2xl bg-slate-800/40 border border-slate-700/60 p-6">
-          <h3 class="font-semibold mb-4 flex items-center gap-2"><i data-lucide="play" class="w-4 h-4 text-violet-400"></i>Quick Actions</h3>
-          <div id="job-progress" class="hidden mb-4 rounded-xl border border-violet-500/20 bg-violet-500/5 p-4 space-y-3">
+          <div id="job-progress" class="hidden mt-3 rounded-xl border border-violet-500/20 bg-violet-500/5 p-4 space-y-3">
             <div class="flex items-center justify-between text-sm">
               <div class="flex items-center gap-2 font-medium"><i data-lucide="loader" class="w-4 h-4 text-violet-400 animate-spin"></i><span id="job-status-label">Starting…</span></div>
               <span id="job-progress-count" class="text-xs text-slate-400"></span>
@@ -232,56 +238,57 @@
             <div class="h-1.5 bg-slate-800 rounded-full overflow-hidden"><div id="job-progress-bar" class="h-full w-0 bg-gradient-to-r from-violet-600 to-indigo-500 rounded-full transition-all duration-500"></div></div>
             <div id="job-user-list" class="space-y-1 text-xs max-h-40 overflow-y-auto"></div>
           </div>
-          <div class="grid sm:grid-cols-2 gap-3">
-            <button id="btn-generate-all" class="group relative overflow-hidden rounded-xl bg-violet-600 hover:bg-violet-500 transition px-5 py-3.5 font-medium flex items-center justify-center gap-2 shadow-glow">
-              <i data-lucide="sparkles" class="w-4 h-4"></i> Generate All Recommendations
-            </button>
-            <button id="btn-transcribe-scan" class="rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 hover:border-slate-600 transition px-5 py-3.5 font-medium flex items-center justify-center gap-2">
-              <i data-lucide="audio-waveform" class="w-4 h-4 text-violet-400"></i> Start Transcription
-            </button>
-            <button id="btn-translate-quick" class="rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 hover:border-slate-600 transition px-5 py-3.5 font-medium flex items-center justify-center gap-2">
-              <i data-lucide="languages" class="w-4 h-4 text-violet-400"></i> Run Translation
-            </button>
-            <button id="btn-maintenance-quick" class="rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 hover:border-slate-600 transition px-5 py-3.5 font-medium flex items-center justify-center gap-2">
-              <i data-lucide="wrench" class="w-4 h-4 text-violet-400"></i> Run Maintenance
-            </button>
-          </div>
         </div>
-      </section>
 
-      <!-- RECOMMENDATIONS -->
-      <section id="page-recommendations" class="page hidden space-y-6">
         <div class="rounded-2xl bg-slate-800/40 border border-slate-700/60 overflow-hidden">
-          <div class="px-5 py-4 border-b border-slate-700/60 flex items-center justify-between">
-            <h3 class="font-semibold flex items-center gap-2"><i data-lucide="users" class="w-4 h-4 text-violet-400"></i>Plex Users</h3>
-            <button id="refresh-users" class="text-xs px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 flex items-center gap-1.5"><i data-lucide="refresh-cw" class="w-3.5 h-3.5"></i>Refresh</button>
+          <div class="px-5 py-3 border-b border-slate-700/60 flex flex-wrap items-center justify-between gap-3">
+            <h3 class="font-semibold flex items-center gap-2"><i data-lucide="users" class="w-4 h-4 text-violet-400"></i>Plex Users <span id="users-count" class="text-xs text-slate-500 font-normal"></span></h3>
+            <div class="flex items-center gap-2">
+              <input id="users-filter" type="search" placeholder="Filter users" aria-label="Filter users" class="w-40 bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs focus:outline-none focus:ring-1 focus:ring-violet-500/50">
+              <button id="refresh-users" class="text-xs px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 flex items-center gap-1.5"><i data-lucide="refresh-cw" class="w-3.5 h-3.5"></i>Refresh</button>
+            </div>
           </div>
           <div class="overflow-x-auto">
             <table class="w-full text-sm">
               <thead class="text-[11px] uppercase tracking-wider text-slate-400 bg-slate-900/50">
                 <tr class="border-b border-slate-800">
-                  <th class="text-left font-medium px-5 py-3">User</th>
-                  <th class="text-left font-medium px-5 py-3">Type</th>
-                  <th class="text-left font-medium px-5 py-3">Destination</th>
-                  <th class="text-right font-medium px-5 py-3">Action</th>
+                  <th class="text-left font-medium px-5 py-2.5">User</th>
+                  <th class="text-left font-medium px-5 py-2.5">Type</th>
+                  <th class="text-left font-medium px-5 py-2.5">Destination</th>
+                  <th class="text-right font-medium px-5 py-2.5">Action</th>
                 </tr>
               </thead>
               <tbody id="users-tbody" class="divide-y divide-slate-800/70"></tbody>
             </table>
           </div>
+          <div id="users-pager"></div>
         </div>
 
         <div>
-          <div class="flex items-center justify-between mb-3">
-            <h3 class="font-semibold flex items-center gap-2"><i data-lucide="film" class="w-4 h-4 text-violet-400"></i>Recent Recommendations</h3>
-            <span id="recs-subtitle" class="text-xs text-slate-500">Generated recommendations</span>
+          <div class="flex items-center justify-between mb-3 gap-3">
+            <h3 class="font-semibold flex items-center gap-2"><i data-lucide="film" class="w-4 h-4 text-violet-400"></i>Recent Recommendations <span id="recs-subtitle" class="text-xs text-slate-500 font-normal">Generated recommendations</span></h3>
+            <button id="recs-toggle" class="hidden text-xs px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700">Show all</button>
           </div>
-          <div id="recs-grid" class="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-4"></div>
+          <div id="recs-grid" class="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 xl:grid-cols-8 gap-3"></div>
         </div>
       </section>
 
       <!-- TRANSCRIBE -->
-      <section id="page-transcribe" class="page hidden">
+      <section id="page-transcribe" class="page hidden space-y-5">
+        <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <div class="rounded-xl bg-slate-800/40 border border-slate-700/60 px-4 py-3 flex items-center justify-between gap-3">
+            <div class="text-xs text-slate-400">Lifetime Processed</div>
+            <div id="tx-processed" class="text-xl font-semibold">—</div>
+          </div>
+          <div class="rounded-xl bg-slate-800/40 border border-slate-700/60 px-4 py-3 flex items-center justify-between gap-3">
+            <div class="text-xs text-slate-400">Hallucinations Cleaned</div>
+            <div id="tx-srts" class="text-xl font-semibold">—</div>
+          </div>
+          <div class="rounded-xl bg-slate-800/40 border border-slate-700/60 px-4 py-3 flex items-center justify-between gap-3">
+            <div class="text-xs text-slate-400">Skipped Existing</div>
+            <div id="tx-skipped-existing" class="text-xl font-semibold">—</div>
+          </div>
+        </div>
         <div class="grid xl:grid-cols-3 gap-6">
           <div class="xl:col-span-1 space-y-4">
             <div class="rounded-2xl bg-slate-800/40 border border-slate-700/60 p-5">
@@ -312,20 +319,6 @@
               <h3 class="font-semibold mb-4 flex items-center gap-2"><i data-lucide="clock" class="w-4 h-4 text-violet-400"></i>Schedule</h3>
               <div data-sched="transcribe"></div>
             </div>
-            <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
-              <div class="rounded-2xl bg-slate-800/40 border border-slate-700/60 p-4">
-                <div class="text-xs text-slate-400">Lifetime Processed</div>
-                <div id="tx-processed" class="text-2xl font-semibold mt-1">—</div>
-              </div>
-              <div class="rounded-2xl bg-slate-800/40 border border-slate-700/60 p-4">
-                <div class="text-xs text-slate-400">Hallucinations Cleaned</div>
-                <div id="tx-srts" class="text-2xl font-semibold mt-1">—</div>
-              </div>
-              <div class="rounded-2xl bg-slate-800/40 border border-slate-700/60 p-4">
-                <div class="text-xs text-slate-400">Skipped Existing</div>
-                <div id="tx-skipped-existing" class="text-2xl font-semibold mt-1">—</div>
-              </div>
-            </div>
           </div>
           <div class="xl:col-span-2">
             <div class="rounded-2xl bg-slate-950 border border-slate-800 h-full flex flex-col overflow-hidden">
@@ -344,7 +337,17 @@
       </section>
 
       <!-- TRANSLATE -->
-      <section id="page-translate" class="page hidden">
+      <section id="page-translate" class="page hidden space-y-5">
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div class="rounded-xl bg-slate-800/40 border border-slate-700/60 px-4 py-3 flex items-center justify-between gap-3">
+            <div class="text-xs text-slate-400">Lifetime Translated</div>
+            <div id="tl-processed" class="text-xl font-semibold">—</div>
+          </div>
+          <div class="rounded-xl bg-slate-800/40 border border-slate-700/60 px-4 py-3 flex items-center justify-between gap-3">
+            <div class="text-xs text-slate-400">Skipped Existing</div>
+            <div id="tl-translated" class="text-xl font-semibold">—</div>
+          </div>
+        </div>
         <div class="grid xl:grid-cols-3 gap-6">
           <div class="xl:col-span-1 space-y-4">
             <div class="rounded-2xl bg-slate-800/40 border border-slate-700/60 p-5">
@@ -376,16 +379,6 @@
               <h3 class="font-semibold mb-4 flex items-center gap-2"><i data-lucide="clock" class="w-4 h-4 text-violet-400"></i>Schedule</h3>
               <div data-sched="translate"></div>
             </div>
-            <div class="grid grid-cols-2 gap-3">
-              <div class="rounded-2xl bg-slate-800/40 border border-slate-700/60 p-4">
-                <div class="text-xs text-slate-400">Lifetime Translated</div>
-                <div id="tl-processed" class="text-2xl font-semibold mt-1">—</div>
-              </div>
-              <div class="rounded-2xl bg-slate-800/40 border border-slate-700/60 p-4">
-                <div class="text-xs text-slate-400">Skipped Existing</div>
-                <div id="tl-translated" class="text-2xl font-semibold mt-1">—</div>
-              </div>
-            </div>
           </div>
           <div class="xl:col-span-2">
             <div class="rounded-2xl bg-slate-950 border border-slate-800 h-full flex flex-col overflow-hidden">
@@ -403,45 +396,18 @@
         </div>
       </section>
 
-      <!-- MAINTENANCE -->
-      <section id="page-maintenance" class="page hidden">
-        <div class="grid md:grid-cols-3 gap-4">
-          <div class="rounded-2xl bg-slate-800/40 border border-slate-700/60 p-6 hover:border-violet-500/30 transition group flex flex-col">
-            <div class="w-12 h-12 rounded-xl bg-slate-900 border border-slate-700 flex items-center justify-center mb-4 group-hover:border-violet-500/50 transition"><i data-lucide="library" class="w-6 h-6 text-violet-400"></i></div>
-            <h3 class="font-semibold text-lg">Audit Library</h3>
-            <p class="text-sm text-slate-400 mt-1.5">Lists videos without subtitles, missing translations, broken subtitle files and old failure markers. Changes nothing.</p>
-            <button data-action="audit" class="mt-5 w-full rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 py-2.5 text-sm font-medium flex items-center justify-center gap-2"><i data-lucide="search" class="w-4 h-4"></i>Audit Library</button>
-            <div class="mt-4 pt-4 border-t border-slate-700/60">
-              <div class="text-xs text-slate-400 mb-2 flex items-center gap-1.5"><i data-lucide="clock" class="w-3.5 h-3.5 text-violet-400"></i>Schedule</div>
-              <div data-sched="maintenance-audit"></div>
-            </div>
-          </div>
-          <div class="rounded-2xl bg-slate-800/40 border border-slate-700/60 p-6 hover:border-violet-500/30 transition group flex flex-col">
-            <div class="w-12 h-12 rounded-xl bg-slate-900 border border-slate-700 flex items-center justify-center mb-4 group-hover:border-violet-500/50 transition"><i data-lucide="copy" class="w-6 h-6 text-violet-400"></i></div>
-            <h3 class="font-semibold text-lg">Find Duplicates</h3>
-            <p class="text-sm text-slate-400 mt-1.5">Moves duplicate subtitle files to quarantine, keeping one of each.</p>
-            <button data-action="dupes" class="mt-5 w-full rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 py-2.5 text-sm font-medium flex items-center justify-center gap-2"><i data-lucide="layers" class="w-4 h-4"></i>Quarantine Duplicates</button>
-            <div class="mt-4 pt-4 border-t border-slate-700/60">
-              <div class="text-xs text-slate-400 mb-2 flex items-center gap-1.5"><i data-lucide="clock" class="w-3.5 h-3.5 text-violet-400"></i>Schedule</div>
-              <div data-sched="maintenance-dupes"></div>
-            </div>
-          </div>
-          <div class="rounded-2xl bg-slate-800/40 border border-slate-700/60 p-6 hover:border-violet-500/30 transition group flex flex-col">
-            <div class="w-12 h-12 rounded-xl bg-slate-900 border border-slate-700 flex items-center justify-center mb-4 group-hover:border-violet-500/50 transition"><i data-lucide="trash-2" class="w-6 h-6 text-violet-400"></i></div>
-            <h3 class="font-semibold text-lg">Clean PGS Subs</h3>
-            <p class="text-sm text-slate-400 mt-1.5">Moves image-based PGS subtitle files to quarantine where a text SRT of the same language already exists.</p>
-            <button data-action="pgs" class="mt-5 w-full rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 py-2.5 text-sm font-medium flex items-center justify-center gap-2"><i data-lucide="file-x" class="w-4 h-4"></i>Clean PGS</button>
-            <div class="mt-4 pt-4 border-t border-slate-700/60">
-              <div class="text-xs text-slate-400 mb-2 flex items-center gap-1.5"><i data-lucide="clock" class="w-3.5 h-3.5 text-violet-400"></i>Schedule</div>
-              <div data-sched="maintenance-pgs"></div>
-            </div>
-          </div>
-        </div>
-        <div class="rounded-2xl bg-slate-800/40 border border-slate-700/60 mt-4 overflow-hidden">
-          <div class="px-5 py-4 border-b border-slate-700/60 flex flex-col md:flex-row md:items-center md:justify-between gap-3">
-            <div>
-              <h3 class="font-semibold flex items-center gap-2"><i data-lucide="audio-lines" class="w-4 h-4 text-violet-400"></i>Subtitle sync</h3>
-              <p class="text-sm text-slate-400 mt-1">Downloaded subtitles can be timed for another release of a video. During transcription, PlexMind listens to three short parts of each episode and compares them with the subtitle: a shift or frame-rate drift is corrected, and a subtitle for another cut is replaced with a Whisper transcript. Translations follow. Originals go to quarantine.</p>
+      <!-- SUBTITLE SYNC: the sync check's settings and counts, then one list at a
+           time (what the check found, what re-timing did), a page of rows each. -->
+      <section id="page-subtitles" class="page hidden space-y-5">
+        <div class="rounded-2xl bg-slate-800/40 border border-slate-700/60 overflow-hidden">
+          <div class="px-5 py-4 flex flex-col md:flex-row md:items-start md:justify-between gap-3">
+            <div class="min-w-0">
+              <h3 class="font-semibold flex items-center gap-2"><i data-lucide="audio-lines" class="w-4 h-4 text-violet-400"></i>Sync check</h3>
+              <p class="text-sm text-slate-400 mt-1">During transcription, PlexMind checks that each downloaded subtitle is timed for your copy of the video.</p>
+              <details class="mt-1.5 text-xs text-slate-400">
+                <summary class="cursor-pointer text-violet-400 hover:text-violet-300">How it works</summary>
+                <p class="mt-2 max-w-3xl leading-relaxed">Downloaded subtitles can be timed for another release of a video. During transcription, PlexMind listens to three short parts of each episode and compares them with the subtitle: a shift or frame-rate drift is corrected, and a subtitle for another cut is replaced with a Whisper transcript. Translations follow. Originals go to quarantine.</p>
+              </details>
             </div>
             <label class="text-xs text-slate-400 flex items-center gap-2 shrink-0">When out of sync
               <select id="sync-mode" class="bg-slate-900 border border-slate-700 rounded-lg px-2 py-1.5 text-xs focus:outline-none focus:ring-1 focus:ring-violet-500/50">
@@ -451,33 +417,149 @@
               </select>
             </label>
           </div>
-          <div class="p-5">
-            <div id="sync-summary" class="text-sm text-slate-400">Loading…</div>
-            <div id="sync-problems" class="mt-4 overflow-x-auto"></div>
-            <details id="sync-audio" class="mt-4 hidden"><summary class="text-xs text-slate-400 cursor-pointer">Videos whose default audio is not English</summary><ul class="mt-2 text-xs text-slate-400 space-y-1"></ul></details>
-            <div class="mt-5 pt-4 border-t border-slate-700/60">
-              <div class="flex flex-col md:flex-row md:items-start md:justify-between gap-3">
-                <div>
-                  <h4 class="text-sm font-semibold flex items-center gap-2"><i data-lucide="clock" class="w-4 h-4 text-violet-400"></i>Re-time from the audio</h4>
-                  <p class="text-xs text-slate-400 mt-1">Whisper listens to the whole video, and each subtitle beside it is moved to where its lines are spoken: a plain shift, another frame rate, or another edit with different breaks. No other subtitle is used as a reference. A subtitle within a second of the speech is left as it is, and one that does not match the speech is not changed. Originals are copied to quarantine/retime-backups first. Takes three to four seconds of GPU time per minute of video.</p>
+          <div class="px-5 pb-4"><div id="sync-summary" class="text-sm text-slate-400">Loading…</div></div>
+        </div>
+
+        <div class="rounded-2xl bg-slate-800/40 border border-slate-700/60 overflow-hidden">
+          <div class="px-3 pt-2 border-b border-slate-700/60 flex items-end gap-1" role="tablist">
+            <button data-subtab="problems" role="tab" class="subtab px-3 py-2 text-sm font-medium border-b-2 -mb-px border-violet-500 text-white">Out of sync <span id="subtab-problems-count" class="text-xs text-slate-500 font-normal"></span></button>
+            <button data-subtab="retime" role="tab" class="subtab px-3 py-2 text-sm font-medium border-b-2 -mb-px border-transparent text-slate-400 hover:text-white">Re-timed <span id="subtab-retime-count" class="text-xs text-slate-500 font-normal"></span></button>
+          </div>
+
+          <div id="subtab-problems" class="p-5">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div class="flex flex-wrap items-center gap-2">
+                <select id="sync-filter" aria-label="Show" class="bg-slate-900 border border-slate-700 rounded-lg px-2 py-1.5 text-xs focus:outline-none focus:ring-1 focus:ring-violet-500/50"><option value="">Everything found</option></select>
+                <input id="sync-search" type="search" placeholder="Filter by file name" aria-label="Filter by file name" class="w-56 bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs focus:outline-none focus:ring-1 focus:ring-violet-500/50">
+              </div>
+              <button id="retime-reported" class="rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 px-3 py-1.5 text-xs font-medium">Re-time all reported</button>
+            </div>
+            <div id="sync-problems" class="mt-3 overflow-x-auto"></div>
+            <div id="sync-pager"></div>
+            <details id="sync-audio" class="mt-4 hidden"><summary class="text-xs text-slate-400 cursor-pointer">Videos whose default audio is not English</summary><ul class="mt-2 text-xs text-slate-400 space-y-1 max-h-64 overflow-y-auto"></ul></details>
+          </div>
+
+          <div id="subtab-retime" class="hidden p-5">
+            <div class="flex flex-col md:flex-row md:items-start md:justify-between gap-3">
+              <div class="min-w-0">
+                <p class="text-sm text-slate-400">Whisper listens to the whole video and moves each subtitle beside it to where its lines are spoken.</p>
+                <details class="mt-1.5 text-xs text-slate-400">
+                  <summary class="cursor-pointer text-violet-400 hover:text-violet-300">How it works</summary>
+                  <p class="mt-2 max-w-3xl leading-relaxed">Whisper listens to the whole video, and each subtitle beside it is moved to where its lines are spoken: a plain shift, another frame rate, or another edit with different breaks. No other subtitle is used as a reference. A subtitle within a second of the speech is left as it is, and one that does not match the speech is not changed. Originals are copied to quarantine/retime-backups first. Takes three to four seconds of GPU time per minute of video.</p>
+                </details>
+              </div>
+              <button id="retime-clear" class="hidden shrink-0 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 px-3 py-1.5 text-xs font-medium">Clear queue</button>
+            </div>
+            <div id="retime-summary" class="text-xs text-slate-500 mt-3"></div>
+            <div id="retime-results" class="mt-3 overflow-x-auto"></div>
+            <div id="retime-pager"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- MAINTENANCE: one row per task, its schedule folded away until edited -->
+      <section id="page-maintenance" class="page hidden space-y-5">
+        <div class="rounded-2xl bg-slate-800/40 border border-slate-700/60 overflow-hidden">
+          <div class="px-5 py-3 border-b border-slate-700/60 flex items-center justify-between gap-3">
+            <h3 class="font-semibold flex items-center gap-2"><i data-lucide="wrench" class="w-4 h-4 text-violet-400"></i>Tasks</h3>
+            <button id="btn-maintenance-quick" title="Audit, then quarantine duplicates and PGS files" class="text-xs px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 font-medium flex items-center gap-1.5"><i data-lucide="play" class="w-3.5 h-3.5 text-violet-400"></i>Run all three</button>
+          </div>
+          <div class="divide-y divide-slate-800/70">
+            <div class="px-5 py-3.5">
+              <div class="flex flex-col lg:flex-row lg:items-center gap-3">
+                <div class="flex items-start gap-3 flex-1 min-w-0">
+                  <div class="p-2 rounded-lg bg-slate-900 border border-slate-700 shrink-0"><i data-lucide="library" class="w-4 h-4 text-violet-400"></i></div>
+                  <div class="min-w-0">
+                    <div class="font-medium text-sm">Audit Library</div>
+                    <p class="text-xs text-slate-400 mt-0.5">Lists videos without subtitles, missing translations, broken subtitle files and old failure markers. Changes nothing.</p>
+                  </div>
                 </div>
-                <div class="flex items-center gap-2 shrink-0">
-                  <button id="retime-clear" class="hidden rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 px-3 py-1.5 text-xs font-medium">Clear queue</button>
-                  <button id="retime-reported" class="rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 px-3 py-1.5 text-xs font-medium">Re-time all reported</button>
+                <div class="flex flex-wrap items-center gap-x-5 gap-y-2 shrink-0 text-xs">
+                  <div class="w-48"><div class="text-slate-500">Schedule</div>
+                    <button type="button" data-sched-toggle="maintenance-audit" title="Edit schedule" class="flex items-center gap-1.5 text-slate-300 hover:text-white whitespace-nowrap"><span data-sched-summary="maintenance-audit">—</span><i data-lucide="pencil" class="w-3 h-3 text-slate-500"></i></button></div>
+                  <div class="w-44"><div class="text-slate-500">Last run</div><div data-last-run="maintenance-audit" class="text-slate-300">—</div></div>
+                  <button data-action="audit" class="w-48 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 px-3 py-2 text-xs font-medium flex items-center justify-center gap-1.5"><i data-lucide="search" class="w-3.5 h-3.5"></i>Audit Library</button>
                 </div>
               </div>
-              <div id="retime-summary" class="text-xs text-slate-500 mt-3"></div>
-              <div id="retime-results" class="mt-3 overflow-x-auto"></div>
+              <div data-sched-panel="maintenance-audit" class="hidden mt-3 lg:ml-11 max-w-sm rounded-xl bg-slate-900/60 border border-slate-800 p-3"><div data-sched="maintenance-audit"></div></div>
+            </div>
+            <div class="px-5 py-3.5">
+              <div class="flex flex-col lg:flex-row lg:items-center gap-3">
+                <div class="flex items-start gap-3 flex-1 min-w-0">
+                  <div class="p-2 rounded-lg bg-slate-900 border border-slate-700 shrink-0"><i data-lucide="copy" class="w-4 h-4 text-violet-400"></i></div>
+                  <div class="min-w-0">
+                    <div class="font-medium text-sm">Find Duplicates</div>
+                    <p class="text-xs text-slate-400 mt-0.5">Moves duplicate subtitle files to quarantine, keeping one of each.</p>
+                  </div>
+                </div>
+                <div class="flex flex-wrap items-center gap-x-5 gap-y-2 shrink-0 text-xs">
+                  <div class="w-48"><div class="text-slate-500">Schedule</div>
+                    <button type="button" data-sched-toggle="maintenance-dupes" title="Edit schedule" class="flex items-center gap-1.5 text-slate-300 hover:text-white whitespace-nowrap"><span data-sched-summary="maintenance-dupes">—</span><i data-lucide="pencil" class="w-3 h-3 text-slate-500"></i></button></div>
+                  <div class="w-44"><div class="text-slate-500">Last run</div><div data-last-run="maintenance-dupes" class="text-slate-300">—</div></div>
+                  <button data-action="dupes" class="w-48 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 px-3 py-2 text-xs font-medium flex items-center justify-center gap-1.5"><i data-lucide="layers" class="w-3.5 h-3.5"></i>Quarantine Duplicates</button>
+                </div>
+              </div>
+              <div data-sched-panel="maintenance-dupes" class="hidden mt-3 lg:ml-11 max-w-sm rounded-xl bg-slate-900/60 border border-slate-800 p-3"><div data-sched="maintenance-dupes"></div></div>
+            </div>
+            <div class="px-5 py-3.5">
+              <div class="flex flex-col lg:flex-row lg:items-center gap-3">
+                <div class="flex items-start gap-3 flex-1 min-w-0">
+                  <div class="p-2 rounded-lg bg-slate-900 border border-slate-700 shrink-0"><i data-lucide="trash-2" class="w-4 h-4 text-violet-400"></i></div>
+                  <div class="min-w-0">
+                    <div class="font-medium text-sm">Clean PGS Subs</div>
+                    <p class="text-xs text-slate-400 mt-0.5">Moves image-based PGS subtitle files to quarantine where a text SRT of the same language already exists.</p>
+                  </div>
+                </div>
+                <div class="flex flex-wrap items-center gap-x-5 gap-y-2 shrink-0 text-xs">
+                  <div class="w-48"><div class="text-slate-500">Schedule</div>
+                    <button type="button" data-sched-toggle="maintenance-pgs" title="Edit schedule" class="flex items-center gap-1.5 text-slate-300 hover:text-white whitespace-nowrap"><span data-sched-summary="maintenance-pgs">—</span><i data-lucide="pencil" class="w-3 h-3 text-slate-500"></i></button></div>
+                  <div class="w-44"><div class="text-slate-500">Last run</div><div data-last-run="maintenance-pgs" class="text-slate-300">—</div></div>
+                  <button data-action="pgs" class="w-48 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 px-3 py-2 text-xs font-medium flex items-center justify-center gap-1.5"><i data-lucide="file-x" class="w-3.5 h-3.5"></i>Clean PGS</button>
+                </div>
+              </div>
+              <div data-sched-panel="maintenance-pgs" class="hidden mt-3 lg:ml-11 max-w-sm rounded-xl bg-slate-900/60 border border-slate-800 p-3"><div data-sched="maintenance-pgs"></div></div>
             </div>
           </div>
         </div>
-        <div class="rounded-2xl bg-slate-800/40 border border-slate-700/60 mt-4 overflow-hidden">
+        <div class="rounded-2xl bg-slate-800/40 border border-slate-700/60 overflow-hidden">
           <div class="px-5 py-3 border-b border-slate-700/60 flex items-center justify-between gap-3">
             <div class="text-sm font-medium flex items-center gap-2"><i data-lucide="file-text" class="w-4 h-4 text-violet-400"></i>Latest report <span id="maint-report-name" class="text-xs text-slate-500 font-normal"></span></div>
             <button id="refresh-maint-report" class="text-xs px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 flex items-center gap-1.5"><i data-lucide="refresh-cw" class="w-3.5 h-3.5"></i>Refresh</button>
           </div>
           <pre id="maint-report" class="p-4 text-[12px] leading-5 font-mono text-slate-300 overflow-auto max-h-[420px]">No report loaded yet.</pre>
           <p class="px-5 pb-4 text-[11px] text-slate-500">Progress for running jobs is under Logs. Quarantined files are kept in <code>/app/data/quarantine</code>.</p>
+        </div>
+      </section>
+
+      <!-- MODELS -->
+      <section id="page-models" class="page hidden space-y-5">
+        <div class="rounded-2xl bg-slate-800/40 border border-slate-700/60 p-5">
+          <div class="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-3">
+            <div>
+              <div class="flex items-center gap-2"><i data-lucide="sparkles" class="w-4 h-4 text-violet-400"></i><h3 class="font-semibold">Model Advisor</h3></div>
+              <p id="model-advisor-summary" class="text-sm text-slate-400 mt-1">Checking the designated GPU and compatible GGUF quantizations…</p>
+            </div>
+            <div class="flex items-center gap-2"><span id="advisor-updated" class="text-[11px] text-slate-500"></span><button id="refresh-model-advisor" class="text-xs px-3 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 flex items-center gap-1.5"><i data-lucide="refresh-cw" class="w-3.5 h-3.5"></i>Refresh</button></div>
+          </div>
+          <div class="rounded-xl bg-slate-900/70 border border-slate-800 p-4 mt-4 flex flex-col sm:flex-row sm:items-center gap-3">
+            <label for="llm-model-select" class="text-sm font-medium shrink-0">Model in use</label>
+            <select id="llm-model-select" disabled class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-violet-500/50"><option>Loading…</option></select>
+            <span id="llm-model-note" class="text-xs text-slate-400 sm:w-1/2"></span>
+          </div>
+          <div class="rounded-xl bg-slate-900/70 border border-slate-800 p-4 mt-3">
+            <div class="flex flex-col sm:flex-row sm:items-center gap-3">
+              <label for="trial-model-select" class="text-sm font-medium shrink-0">Trial</label>
+              <select id="trial-model-select" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-violet-500/50"></select>
+              <button id="trial-start" class="shrink-0 text-xs px-3 py-2 rounded-lg bg-violet-600 hover:bg-violet-500 font-medium flex items-center gap-1.5"><i data-lucide="flask-conical" class="w-3.5 h-3.5"></i>Try on this GPU</button>
+            </div>
+            <p id="trial-status" class="text-xs text-slate-400 mt-2">Runs real subtitle batches and a recommendation request on the model, next to the one in use: GPU memory, speed and broken replies. Takes a few minutes; translation pauses meanwhile. A model that fails cannot be selected.</p>
+            <div id="trial-results" class="mt-3 overflow-x-auto"></div>
+          </div>
+        </div>
+        <div class="rounded-2xl bg-slate-800/40 border border-slate-700/60 p-5">
+          <h3 class="font-semibold flex items-center gap-2"><i data-lucide="list" class="w-4 h-4 text-violet-400"></i>Suggested models</h3>
+          <p class="text-xs text-slate-500 mt-1">A fixed list built into PlexMind, ranked against this GPU's memory; nothing is looked up online or downloaded. The selector above switches between models already on this server and remembers your choice.</p>
+          <div id="model-advisor-list" class="grid grid-cols-1 lg:grid-cols-2 gap-3 mt-4"></div>
         </div>
       </section>
 
@@ -531,9 +613,12 @@
       <!-- SETTINGS -->
       <section id="page-settings" class="page hidden">
         <div class="rounded-2xl bg-slate-800/40 border border-slate-700/60 overflow-hidden max-w-3xl">
-          <div class="px-6 py-4 border-b border-slate-700/60">
-            <h3 class="font-semibold">Connection Settings</h3>
-            <p class="text-sm text-slate-400 mt-1">Where this dashboard finds the PlexMind API. The address is remembered in this browser.</p>
+          <div class="px-6 py-4 border-b border-slate-700/60 flex items-start justify-between gap-3">
+            <div>
+              <h3 class="font-semibold">Connection Settings</h3>
+              <p class="text-sm text-slate-400 mt-1">Where this dashboard finds the PlexMind API. The address is remembered in this browser.</p>
+            </div>
+            <div class="text-xs text-slate-400 shrink-0 mt-0.5">API <span id="stat-api" class="font-semibold text-slate-200">—</span></div>
           </div>
           <form id="settings-form" class="p-6 space-y-5">
             <div>
@@ -549,9 +634,9 @@
             <div>
               <label class="text-xs text-slate-400 mb-1.5 block">Model in use</label>
               <input id="llm-model-display" type="text" readonly class="w-full bg-slate-950 border border-slate-800 rounded-xl px-3.5 py-2.5 text-sm text-slate-400 cursor-default" placeholder="Loaded from /health">
-              <p class="text-[11px] text-slate-500 mt-1.5">Change it in the Model Advisor card on the Dashboard.</p>
+              <p class="text-[11px] text-slate-500 mt-1.5">Change it on the <button type="button" data-goto="models" class="text-violet-400 hover:text-violet-300">Models</button> page.</p>
             </div>
-            <div class="pt-2 flex items-center gap-3">
+            <div class="pt-2 flex flex-wrap items-center gap-3">
               <button type="submit" class="rounded-xl bg-violet-600 hover:bg-violet-500 px-5 py-2.5 text-sm font-medium flex items-center gap-2 shadow-glow"><i data-lucide="save" class="w-4 h-4"></i>Save Settings</button>
               <button type="button" id="test-conn" class="rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 px-4 py-2.5 text-sm font-medium">Test Connection</button>
               <button type="button" id="reconnect-plex" title="Sign in with Plex again and pick the server: after a new server address, or when Plex rejects PlexMind's token" class="rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 px-4 py-2.5 text-sm font-medium">Reconnect Plex</button>
@@ -608,8 +693,24 @@ function escapeHtml(value) {
 const DEMO = !!window.__PLEXMIND_DEMO__;
 
 const MOCK = {
-  health: { status: 'ok', llm: 'gemma-4-12b-it-Q5_K_M', llm_ready: true },
-  scheduler: { next_run_utc: '2026-05-01T03:00:00Z', gpu_utilization_pct: 4, gpu_threshold_pct: 30, gpu_busy: false },
+  health: { status: 'ok', llm: 'gemma-4-12b-it-Q5_K_M', llm_ready: true, plex: { ready: true }, whisper: { state: 'standby' } },
+  advisor: { gpu: { name: 'Demo GPU', memory_total_gb: 12 }, active_model: 'gemma-4-12b-it-Q5_K_M', recommendations: [
+    { model: 'Gemma 4 12B', quantization: 'Q5_K_M', provenance: 'community-conversion', tier: 'production', active: true, fits: true, estimated_vram_gb: 8.68,
+      url: 'https://huggingface.co/unsloth/gemma-4-12b-it-GGUF', summary: 'Default. Fewer translation errors than Qwen 3.5 9B in blind Chinese and Spanish tests, but about 25% slower.' },
+    { model: 'Qwen3 8B', quantization: 'Q6_K', provenance: 'official', tier: 'production', active: false, fits: true, estimated_vram_gb: 8.37,
+      url: 'https://huggingface.co/Qwen/Qwen3-8B-GGUF', summary: 'Best quality/headroom balance for multilingual translation and structured recommendations.' },
+    { model: 'Qwen3 8B', quantization: 'Q4_K_M', provenance: 'official', tier: 'speed', active: false, fits: true, estimated_vram_gb: 6.78,
+      url: 'https://huggingface.co/Qwen/Qwen3-8B-GGUF', summary: 'Maximum headroom and speed with a modest quality tradeoff.' } ] },
+  scheduler: { next_run_utc: '2026-05-01T03:00:00Z', gpu_utilization_pct: 4, gpu_threshold_pct: 30, gpu_busy: false,
+    cron_day: 1, cron_hour: 3, cron_minute: 0, script_timezone: 'UTC' },
+  schedules: {
+    'transcribe': { start_hour: 5, end_hour: 12, max_runtime: 0 },
+    'translate': { start_hour: 23, end_hour: 3, max_runtime: 0 },
+    'maintenance-audit': { enabled: true, weekday: 0, hour: 4 },
+    'maintenance-dupes': { enabled: false, weekday: 0, hour: 4 },
+    'maintenance-pgs': { enabled: false, weekday: 0, hour: 4 },
+  },
+  stats: { transcribe: { processed: 412, hallucinations_cleaned: 1830, skipped_existing: 5210 }, translate: { processed: 963, skipped_existing: 4120 } },
   storage: { total_bytes: 6e12, used_bytes: 3.41e12, free_bytes: 2.59e12, used_pct: 56.8 },
   users: [
     { id: '1', username: 'alex',    type: 'admin',   is_admin: true  },
@@ -749,7 +850,7 @@ function fmtCount(value) {
 }
 
 async function fetchScriptStats() {
-  if (DEMO) return null;
+  if (DEMO) return MOCK.stats;
   try {
     const res = await apiFetch(`${API_BASE}/api/script-stats`, { signal: AbortSignal.timeout(3000) });
     if (!res.ok) throw new Error();
@@ -768,6 +869,8 @@ function updateScriptStatsUI(stats) {
   document.getElementById('tx-skipped-existing').textContent = fmtCount(tx.skipped_existing);
   document.getElementById('tl-processed').textContent = fmtCount(tl.processed);
   document.getElementById('tl-translated').textContent = fmtCount(tl.skipped_existing);
+  document.getElementById('dash-tx').textContent = fmtCount(tx.processed);
+  document.getElementById('dash-tl').textContent = fmtCount(tl.processed);
 }
 
 function updateHealthUI(h) {
@@ -844,12 +947,15 @@ async function fetchSchedulerStatus() {
     document.getElementById('gpu-status').textContent = 'Available';
     document.getElementById('gpu-label').textContent = `${data.gpu_utilization_pct}% utilized`;
     document.getElementById('gpu-sub').textContent = `Threshold: ${data.gpu_threshold_pct}%`;
+    SCHED = data;
+    renderSchedules(MOCK.schedules, data.script_timezone);
       return;
     }
     try {
     const res = await apiFetch(`${API_BASE}/api/scheduler/status`, { signal: AbortSignal.timeout(8000) });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const data = await res.json();
+    SCHED = data;
 
     // Scheduler next run
     if (data.next_run_utc) {
@@ -867,6 +973,7 @@ async function fetchSchedulerStatus() {
       if (data.cron_minute != null) editor[2].value = data.cron_minute;
     }
     if (data.schedules) renderSchedules(data.schedules, data.script_timezone);
+    else renderTasks();
     renderJobAlerts(data.alerts || {});
     const padHour = value => String(value).padStart(2, '0') + ':00';
     for (const [job, id] of [['translate', 'tl-window-label'], ['transcribe', 'tx-window-label']]) {
@@ -918,8 +1025,10 @@ function renderSchedules(schedules, tz) {
     const windowJob = 'start_hour' in s;
     el.innerHTML = `<div class="space-y-2 text-xs">
       ${windowJob ? `
-        <div class="flex items-center gap-2"><span class="text-slate-400 w-10">From</span><select data-f="start_hour" class="flex-1 ${SEL}">${hourOptions(s.start_hour)}</select></div>
-        <div class="flex items-center gap-2"><span class="text-slate-400 w-10">Until</span><select data-f="end_hour" class="flex-1 ${SEL}">${hourOptions(s.end_hour)}</select></div>
+        <div class="grid grid-cols-2 gap-2">
+          <label class="block text-slate-400">From<select data-f="start_hour" class="mt-1 w-full ${SEL}">${hourOptions(s.start_hour)}</select></label>
+          <label class="block text-slate-400">Until<select data-f="end_hour" class="mt-1 w-full ${SEL}">${hourOptions(s.end_hour)}</select></label>
+        </div>
         <label class="block text-slate-400">Max runtime, minutes (0 = until done)
           <input data-f="max_runtime" type="number" min="0" max="10080" value="${s.max_runtime}" class="mt-1 w-full ${SEL}"></label>`
       : `
@@ -931,6 +1040,7 @@ function renderSchedules(schedules, tz) {
     </div>`;
     el.querySelectorAll('[data-f]').forEach(input => input.addEventListener('input', () => { el.dataset.dirty = '1'; }));
     el.querySelector('[data-save]').onclick = async () => {
+      if (DEMO) { toast('Demo mode — deploy locally to change the schedule', 'info'); return; }
       const body = {};
       el.querySelectorAll('[data-f]').forEach(input => {
         body[input.dataset.f] = input.type === 'checkbox' ? input.checked : parseInt(input.value, 10);
@@ -946,9 +1056,13 @@ function renderSchedules(schedules, tz) {
       } catch (error) { toast(`Could not save the schedule: ${error.message}`, 'error'); }
     };
   });
+  document.querySelectorAll('[data-sched-summary]').forEach(el => { el.textContent = scheduleText(el.dataset.schedSummary); });
+  renderTasks();
 }
 function initScheduleWidgets() {
-  document.querySelectorAll('[data-sched]').forEach(el => { el.innerHTML = '<div class="text-xs text-slate-500">Loading schedule…</div>'; });
+  // Only the empty ones: the schedule may have arrived already, and wiping it
+  // left "Loading schedule…" on the page until the next poll.
+  document.querySelectorAll('[data-sched]').forEach(el => { if (!el.firstChild) el.innerHTML = '<div class="text-xs text-slate-500">Loading schedule…</div>'; });
 }
 const JOB_TITLES = { transcribe: 'Transcription', translate: 'Translation', 'maintenance-audit': 'Library audit', 'maintenance-dupes': 'Duplicate cleanup', 'maintenance-pgs': 'PGS cleanup', retime: 'Subtitle re-time' };
 function renderJobAlerts(alerts) {
@@ -960,6 +1074,160 @@ function renderJobAlerts(alerts) {
     <div><b>${escapeHtml(JOB_TITLES[job] || job)}:</b> ${escapeHtml(a.message)} <span class="text-amber-200/70">(since ${escapeHtml(new Date((a.since || a.at) * 1000).toLocaleString())})</span></div></div>`).join('');
   if (entries.length) lucide.createIcons({ nodes: [box] });
 }
+
+// ─── Tasks: every job in one table ─────────────────────────────────────────
+// The Dashboard's table, the dots in the menu and the Maintenance rows read the
+// same two answers: the schedule (SCHED, JOB_SCHEDULES) and each job's state.
+const TASKS = [
+  { job: 'recommendations', title: 'Recommendations', page: 'recommendations', icon: 'sparkles' },
+  { job: 'transcribe', title: 'Transcription', page: 'transcribe', icon: 'audio-waveform', stop: true },
+  { job: 'translate', title: 'Translation', page: 'translate', icon: 'languages', stop: true },
+  { job: 'retime', title: 'Subtitle re-time', page: 'subtitles', icon: 'audio-lines', manual: 'On request, from Subtitle sync' },
+  { job: 'maintenance-audit', title: 'Library audit', page: 'maintenance', icon: 'library' },
+  { job: 'maintenance-dupes', title: 'Duplicate cleanup', page: 'maintenance', icon: 'copy' },
+  { job: 'maintenance-pgs', title: 'PGS cleanup', page: 'maintenance', icon: 'trash-2' },
+];
+let SCHED = null;
+let JOB_STATE = {};
+let JOB_STATE_ERROR = '';
+let WHISPER_READY = true;
+let tasksHtml = '';
+
+function scheduleText(job) {
+  const two = value => String(value).padStart(2, '0');
+  if (job === 'recommendations') {
+    return SCHED?.cron_day == null ? '—' : `Monthly, day ${SCHED.cron_day} at ${two(SCHED.cron_hour)}:${two(SCHED.cron_minute)} UTC`;
+  }
+  const s = (JOB_SCHEDULES || {})[job];
+  if (!s) return '—';
+  const tz = SCHED?.script_timezone || 'server time';
+  if ('start_hour' in s) return `Daily, ${two(s.start_hour)}:00 to ${two(s.end_hour)}:00 ${tz}`;
+  return s.enabled ? `${WEEKDAYS[s.weekday]}s at ${two(s.hour)}:00 ${tz}` : 'Not scheduled';
+}
+
+function agoText(seconds) {
+  const s = Math.max(0, Date.now() / 1000 - seconds);
+  if (s < 90) return 'just now';
+  if (s < 5400) return `${Math.round(s / 60)} min ago`;
+  if (s < 129600) return `${Math.round(s / 3600)} h ago`;
+  return `${Math.round(s / 86400)} days ago`;
+}
+
+const RUN_RESULTS = {
+  completed: ['completed', 'text-slate-500', ''],
+  completed_with_errors: ['completed with errors', 'text-amber-300', 'Some files failed; the log says which'],
+  interrupted: ['interrupted', 'text-amber-300', 'Stopped before it finished'],
+  skipped_locked: ['did not start', 'text-amber-300', 'Another job had the GPU, or a throttle limit held it'],
+  failed: ['failed', 'text-red-300', 'See the log'],
+};
+function lastRunHtml(state) {
+  if (!state) return '<span class="text-slate-500">—</span>';
+  if (state.running) return '<span class="text-slate-400">in progress</span>';
+  const when = state.last_finished_at || (state.job === 'recommendations' ? state.log_mtime : null);
+  if (!when) return '<span class="text-slate-500">never</span>';
+  const [label, tone, hint] = RUN_RESULTS[state.last_status] || ['', '', ''];
+  return `<span title="${escapeHtml(new Date(when * 1000).toLocaleString())}">${agoText(when)}</span>${label ? ` <span class="${tone}" title="${escapeHtml(hint)}">· ${label}</span>` : ''}`;
+}
+
+function taskStateHtml(task, state) {
+  const pill = 'inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md text-[11px] border';
+  if (state?.running) return `<span class="${pill} bg-emerald-500/10 text-emerald-300 border-emerald-500/20"><span class="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse"></span>Running</span>`;
+  const alert = SCHED?.alerts?.[task.job];
+  if (alert) return `<span class="${pill} bg-amber-500/10 text-amber-200 border-amber-500/20" title="${escapeHtml(alert.message)}">Needs attention</span>`;
+  if (!state || state.status_error) return `<span class="${pill} bg-slate-800 text-slate-400 border-slate-700">Unknown</span>`;
+  return `<span class="${pill} bg-slate-800 text-slate-300 border-slate-700">Idle</span>`;
+}
+
+function taskActionsHtml(task, state) {
+  const running = !!state?.running;
+  const button = (attr, icon, label, off) => `<button type="button" ${attr}="${task.job}" title="${label}" aria-label="${label}" ${off ? 'disabled' : ''} class="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-700 disabled:opacity-40 disabled:cursor-not-allowed"><i data-lucide="${icon}" class="w-4 h-4"></i></button>`;
+  const name = task.title.replace(/^[A-Z](?=[a-z])/, letter => letter.toLowerCase());  // "PGS cleanup" keeps its capitals
+  const first = task.manual ? button('data-task-open', 'arrow-right', 'Open Subtitle sync')
+    : running && task.stop ? button('data-task-stop', 'square', `Stop ${name}`)
+    : button('data-task-run', 'play', running ? 'Running now' : `Start ${name} now`, running || (task.job === 'transcribe' && !WHISPER_READY));
+  return first + button('data-task-log', 'scroll-text', `Show the ${name} log`);
+}
+
+function renderTasks() {
+  const tbody = document.getElementById('tasks-tbody');
+  if (!tbody) return;
+  const html = TASKS.map(task => {
+    const state = JOB_STATE[task.job];
+    return `<tr class="hover:bg-slate-800/40 transition">
+      <td class="pl-5 pr-2 py-2"><button type="button" data-goto="${task.page}" class="flex items-center gap-2.5 font-medium hover:text-violet-200 whitespace-nowrap"><i data-lucide="${task.icon}" class="hidden sm:block w-4 h-4 text-violet-400"></i>${task.title}</button></td>
+      <td class="hidden md:table-cell px-3 py-2 text-slate-300 whitespace-nowrap">${escapeHtml(task.manual || scheduleText(task.job))}</td>
+      <td class="hidden md:table-cell px-3 py-2 text-slate-300 whitespace-nowrap">${lastRunHtml(state)}</td>
+      <td class="px-2 md:px-3 py-2">${taskStateHtml(task, state)}</td>
+      <td class="pl-2 pr-4 md:pr-5 py-1"><div class="flex items-center justify-end gap-1">${taskActionsHtml(task, state)}</div></td>
+    </tr>`;
+  }).join('');
+  // Redraw only when something changed, so a button is not replaced mid-click.
+  if (html !== tasksHtml) {
+    tasksHtml = html;
+    tbody.innerHTML = html;
+    lucide.createIcons({ nodes: [tbody] });
+  }
+  document.getElementById('tasks-note').textContent = JOB_STATE_ERROR ? `Job states unavailable: ${JOB_STATE_ERROR}` : '';
+  const busy = new Set(TASKS.filter(task => JOB_STATE[task.job]?.running).map(task => task.page));
+  if (JOB_STATE['maintenance-all']?.running) busy.add('maintenance');
+  document.querySelectorAll('[data-nav-dot]').forEach(dot => dot.classList.toggle('hidden', !busy.has(dot.dataset.navDot)));
+  document.querySelectorAll('[data-last-run]').forEach(el => { el.innerHTML = lastRunHtml(JOB_STATE[el.dataset.lastRun]); });
+}
+
+async function fetchJobStates() {
+  if (DEMO) {
+    const ago = days => Date.now() / 1000 - days * 86400;
+    JOB_STATE = Object.fromEntries(TASKS.map((task, i) => [task.job, { job: task.job, running: false, last_status: 'completed', last_finished_at: ago(i + 0.4) }]));
+    renderTasks();
+    return;
+  }
+  try {
+    const [scripts, recs] = await Promise.all([
+      apiFetch(`${API_BASE}/api/scripts/jobs`, { signal: AbortSignal.timeout(8000) }),
+      apiFetch(`${API_BASE}/api/recommendations/log/status`, { signal: AbortSignal.timeout(8000) }).catch(() => null),
+    ]);
+    if (!scripts.ok) throw new Error(`HTTP ${scripts.status}`);
+    const next = {};
+    for (const state of (await scripts.json()).jobs || []) next[state.job] = state;
+    if (recs?.ok) next.recommendations = await recs.json();
+    JOB_STATE = next;
+    JOB_STATE_ERROR = '';
+  } catch (error) {
+    JOB_STATE_ERROR = error.message || 'no answer';
+  }
+  renderTasks();
+}
+
+// ─── Long lists: a page of rows at a time ──────────────────────────────────
+// Each list keeps its page under a key here, with the function that redraws it.
+const PAGERS = {};
+function pageOf(key, rows, size) {
+  const state = PAGERS[key] || (PAGERS[key] = { page: 0 });
+  const pages = Math.max(1, Math.ceil(rows.length / size));
+  state.page = Math.min(Math.max(0, state.page), pages - 1);
+  const from = state.page * size;
+  return { items: rows.slice(from, from + size), from, to: Math.min(rows.length, from + size), total: rows.length, page: state.page, pages };
+}
+function pagerHtml(key, p, noun, padding = 'px-5') {
+  if (!p.total) return '';
+  const step = (dir, icon, off, label) => `<button type="button" data-pager="${key}" data-dir="${dir}" ${off ? 'disabled' : ''} title="${label}" aria-label="${label}" class="p-1.5 rounded-lg border border-slate-700 bg-slate-900 hover:bg-slate-800 disabled:opacity-40 disabled:cursor-not-allowed"><i data-lucide="${icon}" class="w-3.5 h-3.5"></i></button>`;
+  return `<div class="flex items-center justify-between gap-3 ${padding} py-2.5 border-t border-slate-800 text-xs text-slate-400">
+    <span>${p.from + 1}–${p.to} of ${p.total} ${noun}</span>
+    ${p.pages > 1 ? `<span class="flex items-center gap-1.5"><span class="mr-1">Page ${p.page + 1} of ${p.pages}</span>${step(-1, 'chevron-left', p.page === 0, 'Previous page')}${step(1, 'chevron-right', p.page >= p.pages - 1, 'Next page')}</span>` : ''}
+  </div>`;
+}
+document.addEventListener('click', event => {
+  const step = event.target.closest('[data-pager]');
+  if (step && !step.disabled && PAGERS[step.dataset.pager]) {
+    PAGERS[step.dataset.pager].page += Number(step.dataset.dir);
+    PAGERS[step.dataset.pager].draw?.();
+    return;
+  }
+  const link = event.target.closest('[data-goto]');
+  if (link) { showPage(link.dataset.goto); return; }
+  const toggle = event.target.closest('[data-sched-toggle]');
+  if (toggle) document.querySelector(`[data-sched-panel="${toggle.dataset.schedToggle}"]`)?.classList.toggle('hidden');
+});
 
 function modelLabel(model) {
   return model.id + (model.loaded ? ' (loaded)' : '');
@@ -1102,19 +1370,12 @@ async function selectModel(event) {
   }
 }
 
-async function fetchModelAdvisor() {
-  const summary = document.getElementById('model-advisor-summary');
-  const list = document.getElementById('model-advisor-list');
-  if (DEMO) return;
-  try {
-    const res = await apiFetch(`${API_BASE}/api/model-advisor?context_tokens=8192`, { signal: AbortSignal.timeout(8000) });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const data = await res.json();
+function renderModelAdvisor(data) {
     const gpu = data.gpu || {};
-    summary.textContent = gpu.name
+    document.getElementById('model-advisor-summary').textContent = gpu.name
       ? `${gpu.name} · ${gpu.memory_total_gb ?? '?'} GiB VRAM · active: ${data.active_model}`
       : `GPU VRAM unavailable · active: ${data.active_model} · fit must be verified manually`;
-    list.innerHTML = (data.recommendations || []).map((item, index) => {
+    document.getElementById('model-advisor-list').innerHTML = (data.recommendations || []).map((item, index) => {
       const fit = item.fits === true ? 'Fits' : item.fits === false ? 'Does not fit safely' : 'Fit unknown';
       const fitClass = item.fits === true ? 'text-emerald-400' : item.fits === false ? 'text-rose-400' : 'text-amber-400';
       const badge = item.active ? 'Active' : item.tier === 'production' ? 'Recommended' : item.tier;
@@ -1125,9 +1386,17 @@ async function fetchModelAdvisor() {
       </div>`;
     }).join('');
     document.getElementById('advisor-updated').textContent = `Updated ${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`;
+}
+
+async function fetchModelAdvisor() {
+  if (DEMO) { renderModelAdvisor(MOCK.advisor); return; }
+  try {
+    const res = await apiFetch(`${API_BASE}/api/model-advisor?context_tokens=8192`, { signal: AbortSignal.timeout(8000) });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    renderModelAdvisor(await res.json());
   } catch (error) {
-    summary.textContent = `Model recommendations unavailable: ${error.message}`;
-    list.innerHTML = '';
+    document.getElementById('model-advisor-summary').textContent = `Model recommendations unavailable: ${error.message}`;
+    document.getElementById('model-advisor-list').innerHTML = '';
   }
 }
 
@@ -1169,8 +1438,15 @@ async function fetchStorage() {
   }
 }
 
+let USERS = [];
+const USERS_PER_PAGE = 10;
 function renderUsers(users) {
   const tbody = document.getElementById('users-tbody');
+  USERS = Array.isArray(users) ? users : [];
+  if (!USERS.length) {
+    document.getElementById('users-pager').innerHTML = '';
+    document.getElementById('users-count').textContent = '';
+  }
   if (users === 'forbidden') {
     tbody.innerHTML = `<tr><td colspan="4" class="px-5 py-8 text-center text-slate-500 text-sm">API key required — set it in <button class="underline text-violet-400" onclick="document.querySelector('[data-page=settings]').click()">Settings</button></td></tr>`;
     document.getElementById('stat-users').textContent = '—';
@@ -1187,7 +1463,20 @@ function renderUsers(users) {
     return;
   }
   document.getElementById('stat-users').textContent = users.length;
-  tbody.innerHTML = users.map(u => {
+  (PAGERS.users || (PAGERS.users = { page: 0 })).draw = drawUsers;
+  drawUsers();
+}
+
+// The table shows a page of the users that match the filter box.
+function drawUsers() {
+  if (!USERS.length) return;
+  const tbody = document.getElementById('users-tbody');
+  const query = document.getElementById('users-filter').value.trim().toLowerCase();
+  const matching = query ? USERS.filter(u => String(u.username || u.id || '').toLowerCase().includes(query)) : USERS;
+  const page = pageOf('users', matching, USERS_PER_PAGE);
+  document.getElementById('users-count').textContent = query ? `${matching.length} of ${USERS.length}` : `${USERS.length}`;
+  document.getElementById('users-pager').innerHTML = pagerHtml('users', page, 'users');
+  tbody.innerHTML = page.items.map(u => {
     const isAdmin = u.type === 'admin' || u.is_admin;
     const displayType = isAdmin ? 'Admin' : u.type === 'shared' ? 'Shared' : 'Managed';
     const displayName = escapeHtml(u.username || u.id || '?');
@@ -1195,32 +1484,32 @@ function renderUsers(users) {
     const initials = escapeHtml((u.username || u.id || '?').slice(0, 2).toUpperCase());
     return `
     <tr class="hover:bg-slate-800/40 transition">
-      <td class="px-5 py-3.5">
+      <td class="px-5 py-2">
         <div class="flex items-center gap-3">
-          <div class="w-8 h-8 rounded-lg bg-slate-800 border border-slate-700 flex items-center justify-center text-[12px] font-medium">${initials}</div>
+          <div class="w-7 h-7 rounded-lg bg-slate-800 border border-slate-700 flex items-center justify-center text-[11px] font-medium">${initials}</div>
           <span class="font-medium">${displayName}</span>
         </div>
       </td>
-      <td class="px-5 py-3.5">
-        <span class="inline-flex items-center gap-1.5 px-2 py-1 rounded-md text-[11px] border ${isAdmin ? 'bg-amber-500/10 text-amber-200 border-amber-500/20' : 'bg-slate-800 text-slate-300 border-slate-700'}">
+      <td class="px-5 py-2">
+        <span class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md text-[11px] border ${isAdmin ? 'bg-amber-500/10 text-amber-200 border-amber-500/20' : 'bg-slate-800 text-slate-300 border-slate-700'}">
           ${isAdmin ? '<i data-lucide="shield" class="w-3 h-3"></i>' : ''}${displayType}
         </span>
       </td>
-      <td class="px-5 py-3.5">
+      <td class="px-5 py-2">
         ${isAdmin
-          ? `<span class="inline-flex items-center gap-1.5 text-xs px-2 py-1 rounded-md bg-violet-500/10 text-violet-200 border border-violet-500/20"><i data-lucide="star" class="w-3 h-3"></i>Watchlist</span>`
+          ? `<span class="inline-flex items-center gap-1.5 text-[11px] px-2 py-0.5 rounded-md bg-violet-500/10 text-violet-200 border border-violet-500/20"><i data-lucide="star" class="w-3 h-3"></i>Watchlist</span>`
           : `<div class="flex flex-wrap gap-1.5">
-               <span class="px-2 py-1 rounded-md bg-slate-800 border border-slate-700 text-[11px]">PlexMind Movies</span>
-               <span class="px-2 py-1 rounded-md bg-slate-800 border border-slate-700 text-[11px]">PlexMind TV Pilot</span>
+               <span class="px-2 py-0.5 rounded-md bg-slate-800 border border-slate-700 text-[11px]">PlexMind Movies</span>
+               <span class="px-2 py-0.5 rounded-md bg-slate-800 border border-slate-700 text-[11px]">PlexMind TV Pilot</span>
              </div>`}
       </td>
-      <td class="px-5 py-3.5 text-right">
-        <button data-user="${userId}" class="btn-gen inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-xs font-medium transition hover:border-violet-500/50">
+      <td class="px-5 py-1.5 text-right">
+        <button data-user="${userId}" class="btn-gen inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-xs font-medium transition hover:border-violet-500/50">
           <i data-lucide="sparkles" class="w-3.5 h-3.5"></i>Generate &amp; send
         </button>
       </td>
     </tr>`;
-  }).join('');
+  }).join('') || `<tr><td colspan="4" class="px-5 py-6 text-center text-slate-500 text-sm">No user matches “${escapeHtml(query)}”</td></tr>`;
   lucide.createIcons();
   tbody.querySelectorAll('.btn-gen').forEach(b => b.addEventListener('click', () => generateFor(b.dataset.user, b)));
 }
@@ -1238,9 +1527,17 @@ async function fetchRecentRecs() {
   }
 }
 
+// One row of posters until "Show all" is pressed.
+const RECS_SHOWN = 8;
+let recsShown = { all: false, list: [] };
 function renderRecs(recs = []) {
+  recsShown.list = recs || [];
   const grid = document.getElementById('recs-grid');
   const subtitle = document.getElementById('recs-subtitle');
+  const toggle = document.getElementById('recs-toggle');
+  recs = recsShown.list;
+  toggle.classList.toggle('hidden', recs.length <= RECS_SHOWN);
+  toggle.textContent = recsShown.all ? 'Show fewer' : `Show all ${recs.length}`;
   if (!recs || recs.length === 0) {
     subtitle.textContent = 'Generate recommendations to populate this section';
     grid.innerHTML = `<div class="col-span-full rounded-2xl bg-slate-800/40 border border-slate-700/60 p-6 text-sm text-slate-400">No generated recommendations yet.</div>`;
@@ -1248,7 +1545,7 @@ function renderRecs(recs = []) {
     return;
   }
   subtitle.textContent = DEMO ? 'Demo data' : `${recs.length} generated recommendation${recs.length === 1 ? '' : 's'}`;
-  grid.innerHTML = recs.map(r => `
+  grid.innerHTML = (recsShown.all ? recs : recs.slice(0, RECS_SHOWN)).map(r => `
     <div class="group relative overflow-hidden rounded-2xl bg-slate-800/40 border border-slate-700/60 hover:border-violet-500/30 transition">
       <div class="aspect-[2/3] bg-gradient-to-br from-slate-900 to-slate-800 flex items-center justify-center relative">
         ${r.poster_url ? `<img src="${escapeHtml(r.poster_url)}" alt="" class="absolute inset-0 w-full h-full object-cover">` : `<div class="absolute inset-0 opacity-[0.15] bg-[radial-gradient(circle_at_30%_20%,rgba(139,92,246,.8),transparent_50%)]"></div><i data-lucide="${r.type === 'movie' ? 'film' : 'tv'}" class="w-10 h-10 text-slate-600 group-hover:text-violet-400 transition"></i>`}
@@ -1336,7 +1633,9 @@ const PAGE_TITLES = {
   recommendations: 'Recommendations',
   transcribe: 'Transcribe',
   translate: 'Translate',
+  subtitles: 'Subtitle sync',
   maintenance: 'Maintenance',
+  models: 'Models',
   throttle: 'Throttle',
   logs: 'Logs',
   settings: 'Settings',
@@ -1350,6 +1649,7 @@ function currentRoutePage() {
 
 let refreshLogs = () => {};
 let logsPoller = null;
+let wantedLogJob = null;  // the log to show when Logs opens from a task row
 
 function showPage(page, opts = {}) {
   const target = PAGE_TITLES[page] ? page : 'dashboard';
@@ -1668,7 +1968,8 @@ document.addEventListener('DOMContentLoaded', async () => {
   async function loadWhisperModels() {
     const select = document.getElementById('whisper-model');
     const note = document.getElementById('whisper-model-note');
-    const starts = [document.getElementById('btn-transcribe'), document.getElementById('btn-transcribe-scan')];
+    // The Dashboard's start button for transcription follows WHISPER_READY.
+    const starts = [document.getElementById('btn-transcribe')];
     if (DEMO) {
       select.innerHTML = '<option>turbo (demo)</option>';
       note.textContent = 'Live deployments list only models found in the mounted local cache.';
@@ -1689,6 +1990,8 @@ document.addEventListener('DOMContentLoaded', async () => {
       const usable = !!data.ready_for_start;
       if (!data.models?.length) select.innerHTML = '<option>No local models found</option>';
       starts.forEach(button => { button.disabled = !usable; button.classList.toggle('opacity-50', !usable); });
+      WHISPER_READY = usable;
+      renderTasks();
       note.textContent = usable
         ? `${data.configured_model} is downloaded and matches the ${data.sidecar_state || 'configured'} Whisper sidecar.`
         : (data.models?.length
@@ -1697,6 +2000,8 @@ document.addEventListener('DOMContentLoaded', async () => {
     } catch (error) {
       select.innerHTML = '<option>Model inventory unavailable</option>';
       starts.forEach(button => { button.disabled = true; button.classList.add('opacity-50'); });
+      WHISPER_READY = false;
+      renderTasks();
       note.textContent = `Could not inspect the local Whisper cache: ${error.message}`;
     }
   }
@@ -1708,10 +2013,12 @@ document.addEventListener('DOMContentLoaded', async () => {
   syncTranslationTargets(h);
   await loadWhisperModels();
   fetchSchedulerStatus();
+  fetchJobStates();
   fetchModelAdvisor();
   fetchStorage();
   updateScriptStatsUI(await fetchScriptStats());
   setInterval(fetchApiLive, 10000);
+  setInterval(() => { if (!document.hidden) fetchJobStates(); }, 20000);
   setInterval(async () => { const health = await fetchHealth(); updateHealthUI(health); syncTranslationTargets(health); }, 30000);
   setInterval(fetchSchedulerStatus, 30000);
   setInterval(fetchStorage, 60000);
@@ -1747,7 +2054,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   document.getElementById('dl-tl-log').onclick = () => downloadLog(tlLog, `translate-${new Date().toISOString().slice(0,10)}.txt`);
   document.getElementById('fs-tl-log').onclick = () => toggleFullscreen(tlLog.closest('.rounded-2xl'));
 
-  // ─── Quick actions ────────────────────────────────────────────────────────
+  // ─── Generate for everyone, and the task buttons ─────────────────────────
   const jobProgress   = document.getElementById('job-progress');
   const jobStatusLbl  = document.getElementById('job-status-label');
   const jobProgressBar= document.getElementById('job-progress-bar');
@@ -1879,20 +2186,46 @@ document.addEventListener('DOMContentLoaded', async () => {
     };
   });
 
-  document.getElementById('btn-transcribe-scan').addEventListener('click', withLoading(
-    document.getElementById('btn-transcribe-scan'),
-    async () => startScriptJob('transcribe', txLog)
-  ));
-
-  document.getElementById('btn-translate-quick').addEventListener('click', withLoading(
-    document.getElementById('btn-translate-quick'),
-    async () => startScriptJob('translate', tlLog)
-  ));
+  // The Dashboard's task table: start, stop, open the log
+  document.getElementById('tasks-tbody').addEventListener('click', async (event) => {
+    const button = event.target.closest('button[data-task-run], button[data-task-stop], button[data-task-log], button[data-task-open]');
+    if (!button || button.disabled) return;
+    const { taskRun, taskStop, taskLog, taskOpen } = button.dataset;
+    if (taskOpen) { showPage('subtitles'); return; }
+    if (taskLog) { wantedLogJob = taskLog; showPage('logs'); return; }
+    const job = taskRun || taskStop;
+    const logEl = job === 'transcribe' ? txLog : tlLog;
+    button.disabled = true;
+    try {
+      if (taskStop) await stopScriptJob(job, logEl);
+      else if (job === 'recommendations') {
+        if (confirm('Generate recommendations for every Plex user now?')) {
+          showPage('recommendations');
+          document.getElementById('btn-generate-all').click();
+        }
+      } else if (job === 'transcribe' || job === 'translate') await startScriptJob(job, logEl);
+      else await startMaintenanceJob(job);
+    } catch (error) {
+      toast(error.message || 'Action failed', 'error');
+    } finally {
+      button.disabled = false;
+      fetchJobStates();
+    }
+  });
 
   document.getElementById('btn-maintenance-quick').addEventListener('click', withLoading(
     document.getElementById('btn-maintenance-quick'),
     async () => startMaintenanceJob('maintenance-all')
   ));
+
+  document.getElementById('users-filter').addEventListener('input', () => {
+    if (PAGERS.users) PAGERS.users.page = 0;
+    drawUsers();
+  });
+  document.getElementById('recs-toggle').onclick = () => {
+    recsShown.all = !recsShown.all;
+    renderRecs(recsShown.list);
+  };
 
   // Recommendations scheduler editor
   document.getElementById('btn-sched-edit').onclick = () => {
@@ -1955,7 +2288,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     { job: "maintenance-dupes", title: "Duplicate Cleanup", page: "maintenance", log_file: "/app/data/maintenance.log", api: "scripts" },
     { job: "maintenance-pgs", title: "PGS Cleanup", page: "maintenance", log_file: "/app/data/maintenance.log", api: "scripts" },
     { job: "maintenance-all", title: "Full Maintenance", page: "maintenance", log_file: "/app/data/maintenance.log", api: "scripts" },
-    { job: "retime", title: "Subtitle Re-time", page: "maintenance", log_file: "/app/data/retime.log", api: "scripts" }
+    { job: "retime", title: "Subtitle Re-time", page: "subtitles", log_file: "/app/data/retime.log", api: "scripts" }
   ];
   let logsJobsCache = [];
 
@@ -1978,7 +2311,8 @@ document.addEventListener('DOMContentLoaded', async () => {
         const res = await apiFetch(statusUrl, { signal: AbortSignal.timeout(5000) });
         if (!res.ok) throw new Error(`status HTTP ${res.status}`);
         const status = await res.json();
-        return { ...base, ...status, api: base.api || "scripts" };
+        // The page is this dashboard's own: the server still files re-time under Maintenance.
+        return { ...base, ...status, page: base.page, api: base.api || "scripts" };
       } catch (error) {
         return { ...base, status_error: error.message || "status unavailable" };
       }
@@ -1987,6 +2321,11 @@ document.addEventListener('DOMContentLoaded', async () => {
   }
 
   function chooseDefaultLogJob(jobs) {
+    if (wantedLogJob && jobs.some(job => job.job === wantedLogJob)) {
+      const wanted = wantedLogJob;
+      wantedLogJob = null;
+      return wanted;
+    }
     const current = document.getElementById("logs-job")?.value || "";
     if (current && jobs.some(job => job.job === current)) return current;
     const running = jobs.find(job => job.running);
@@ -2220,7 +2559,8 @@ async function refreshScriptLog(job, logEl) {
       throw new Error(typeof detail === 'string' ? detail : (detail.detail || `HTTP ${res.status}`));
     }
     const data = await res.json();
-    toast(`${job.replace('maintenance-', 'Maintenance ')} started${data.pid ? ` — pid ${data.pid}` : ''}. Follow it under Logs; the report appears below when it finishes.`, 'success');
+    toast(`${job.replace('maintenance-', 'Maintenance ')} started${data.pid ? ` — pid ${data.pid}` : ''}. Follow it under Logs; the report appears on the Maintenance page when it finishes.`, 'success');
+    fetchJobStates();
   }
 
   async function loadMaintenanceReport() {
@@ -2245,6 +2585,62 @@ async function refreshScriptLog(job, logEl) {
 
   // Subtitle sync
   const SYNC_LABELS = { ok: 'in sync', slightly_off: 'slightly off', partly_off: 'off in one part', shifted: 'shifted', stretched: 'drifting', different_cut: 'another cut', inconclusive: 'not enough speech', plexmind: 'made by PlexMind' };
+  const SYNC_PER_PAGE = 12;
+  let syncProblems = [];
+  let retimeResults = [];
+  const fileCell = path => `<div class="max-w-[30rem] truncate text-slate-300" title="${escapeHtml(path || '')}">${escapeHtml((path || '').split('/').pop())}</div>`;
+  // What the check found: the chosen kind, the files matching the search box, a page at a time.
+  function drawSyncProblems() {
+    const verdict = document.getElementById('sync-filter').value;
+    const query = document.getElementById('sync-search').value.trim().toLowerCase();
+    const matching = syncProblems.filter(p => (!verdict || p.verdict === verdict) && (!query || (p.file || '').toLowerCase().includes(query)));
+    const page = pageOf('sync', matching, SYNC_PER_PAGE);
+    const rows = page.items.map(p => `<tr class="border-t border-slate-800">
+        <td class="py-1.5 pr-3">${fileCell(p.file)}</td>
+        <td class="py-1.5 pr-3 whitespace-nowrap">${escapeHtml(SYNC_LABELS[p.verdict] || p.verdict)}</td>
+        <td class="py-1.5 pr-3 text-slate-400">${escapeHtml(p.why || '')}</td>
+        <td class="py-1.5 pr-3 text-slate-400 whitespace-nowrap">${escapeHtml(p.action || '')}</td>
+        <td class="py-1 text-right"><button data-retime="${escapeHtml(p.file || '')}" title="Listen to this video and re-time the subtitles beside it" class="rounded-md bg-slate-900 hover:bg-slate-800 border border-slate-700 px-2 py-0.5 text-[11px]">Re-time</button></td></tr>`).join('');
+    const box = document.getElementById('sync-problems');
+    box.innerHTML = rows
+      ? `<table class="w-full text-xs"><thead><tr class="text-slate-500 text-left"><th class="py-1 pr-3 font-medium">Subtitle</th><th class="py-1 pr-3 font-medium">Found</th><th class="py-1 pr-3 font-medium">Why</th><th class="py-1 pr-3 font-medium">Done</th><th></th></tr></thead><tbody>${rows}</tbody></table>`
+      : `<p class="text-sm text-slate-500 py-3">${syncProblems.length ? 'Nothing matches the filter.' : 'The check has found nothing out of sync.'}</p>`;
+    const pager = document.getElementById('sync-pager');
+    pager.innerHTML = pagerHtml('sync', page, 'subtitles', '');
+    lucide.createIcons({ nodes: [pager] });
+  }
+  function drawRetimeResults() {
+    const page = pageOf('retime', retimeResults, SYNC_PER_PAGE);
+    const rows = page.items.map(r => `<tr class="border-t border-slate-800">
+        <td class="py-1.5 pr-3">${fileCell(r.file)}</td>
+        <td class="py-1.5 pr-3 whitespace-nowrap">${escapeHtml(RETIME_LABELS[r.result] || r.result || '')}</td>
+        <td class="py-1.5 pr-3 text-slate-400">${escapeHtml(r.why || '')}</td>
+        <td class="py-1.5 text-slate-400 whitespace-nowrap">${r.at ? escapeHtml(new Date(r.at * 1000).toLocaleString()) : ''}</td></tr>`).join('');
+    document.getElementById('retime-results').innerHTML = rows
+      ? `<table class="w-full text-xs"><thead><tr class="text-slate-500 text-left"><th class="py-1 pr-3 font-medium">Subtitle</th><th class="py-1 pr-3 font-medium">Result</th><th class="py-1 pr-3 font-medium">What was found</th><th class="py-1 font-medium">When</th></tr></thead><tbody>${rows}</tbody></table>`
+      : '';
+    const pager = document.getElementById('retime-pager');
+    pager.innerHTML = pagerHtml('retime', page, 'subtitles', '');
+    lucide.createIcons({ nodes: [pager] });
+  }
+  function showSubtab(name) {
+    document.querySelectorAll('.subtab').forEach(tab => {
+      const on = tab.dataset.subtab === name;
+      tab.classList.toggle('border-violet-500', on);
+      tab.classList.toggle('text-white', on);
+      tab.classList.toggle('border-transparent', !on);
+      tab.classList.toggle('text-slate-400', !on);
+      tab.setAttribute('aria-selected', String(on));
+      document.getElementById(`subtab-${tab.dataset.subtab}`).classList.toggle('hidden', !on);
+    });
+  }
+  document.querySelectorAll('.subtab').forEach(tab => { tab.onclick = () => showSubtab(tab.dataset.subtab); });
+  for (const id of ['sync-filter', 'sync-search']) {
+    document.getElementById(id).addEventListener('input', () => {
+      if (PAGERS.sync) PAGERS.sync.page = 0;
+      drawSyncProblems();
+    });
+  }
   function renderSubtitleSync(data) {
     document.getElementById('sync-mode').value = data.mode || 'fix';
     const c = data.counts || {};
@@ -2255,15 +2651,18 @@ async function refreshScriptLog(job, logEl) {
     document.getElementById('sync-summary').innerHTML = total
       ? `${chips}<div class="text-xs text-slate-500 mt-2">${last ? `Last run ${escapeHtml(new Date(last.at * 1000).toLocaleString())}: ${last.checked} checked, ${last.left} left for the next runs${last.replaced ? `, ${last.replaced} sent for a new transcript` : ''}.` : ''}</div>`
       : 'No subtitles checked yet. The check runs at the end of each transcription run.';
-    const rows = (data.problems || []).slice(0, 50).map(p => `<tr class="border-t border-slate-800 align-top">
-        <td class="py-1.5 pr-3 text-slate-300 break-all">${escapeHtml((p.file || '').split('/').pop())}</td>
-        <td class="py-1.5 pr-3 whitespace-nowrap">${escapeHtml(SYNC_LABELS[p.verdict] || p.verdict)}</td>
-        <td class="py-1.5 pr-3 text-slate-400">${escapeHtml(p.why || '')}</td>
-        <td class="py-1.5 pr-3 text-slate-400 whitespace-nowrap">${escapeHtml(p.action || '')}</td>
-        <td class="py-1.5 text-right"><button data-retime="${escapeHtml(p.file || '')}" title="Listen to this video and re-time the subtitles beside it" class="rounded-md bg-slate-900 hover:bg-slate-800 border border-slate-700 px-2 py-0.5 text-[11px]">Re-time</button></td></tr>`).join('');
-    document.getElementById('sync-problems').innerHTML = rows
-      ? `<table class="w-full text-xs"><thead><tr class="text-slate-500 text-left"><th class="py-1 pr-3 font-medium">Subtitle</th><th class="py-1 pr-3 font-medium">Found</th><th class="py-1 pr-3 font-medium">Why</th><th class="py-1 pr-3 font-medium">Done</th><th></th></tr></thead><tbody>${rows}</tbody></table>`
-      : '';
+    syncProblems = data.problems || [];
+    document.getElementById('subtab-problems-count').textContent = syncProblems.length || '';
+    // The filter lists only what the check found, with how many of each.
+    const filter = document.getElementById('sync-filter');
+    const found = {};
+    syncProblems.forEach(p => { found[p.verdict] = (found[p.verdict] || 0) + 1; });
+    const chosen = filter.value;
+    filter.innerHTML = '<option value="">Everything found</option>' + Object.entries(found).map(([verdict, n]) =>
+      `<option value="${escapeHtml(verdict)}">${escapeHtml(SYNC_LABELS[verdict] || verdict)} (${n})</option>`).join('');
+    filter.value = found[chosen] ? chosen : '';
+    (PAGERS.sync || (PAGERS.sync = { page: 0 })).draw = drawSyncProblems;
+    drawSyncProblems();
     const audio = data.audio_defaults || [];
     const box = document.getElementById('sync-audio');
     box.classList.toggle('hidden', !audio.length);
@@ -2303,15 +2702,11 @@ async function refreshScriptLog(job, logEl) {
     if (queue.length) parts.push(`${queue.length} video(s) queued.`);
     if (queue.length && !job?.running && job?.last_status === 'skipped_locked') parts.push('The last start did not run (another job had the GPU, or a throttle limit held it): press Re-time again later.');
     if (last) parts.push(`Last run ${new Date(last.at * 1000).toLocaleString()}: ${last.videos} video(s) checked, ${last.retimed} subtitle file(s) re-timed${last.errors ? `, ${last.errors} error(s)` : ''}.`);
-    document.getElementById('retime-summary').textContent = parts.join(' ') || 'Nothing re-timed yet. Press Re-time on a row above, or re-time everything the check reported.';
-    const rows = (data.results || []).slice(0, 50).map(r => `<tr class="border-t border-slate-800 align-top">
-        <td class="py-1.5 pr-3 text-slate-300 break-all">${escapeHtml((r.file || '').split('/').pop())}</td>
-        <td class="py-1.5 pr-3 whitespace-nowrap">${escapeHtml(RETIME_LABELS[r.result] || r.result || '')}</td>
-        <td class="py-1.5 pr-3 text-slate-400">${escapeHtml(r.why || '')}</td>
-        <td class="py-1.5 text-slate-400 whitespace-nowrap">${r.at ? escapeHtml(new Date(r.at * 1000).toLocaleString()) : ''}</td></tr>`).join('');
-    document.getElementById('retime-results').innerHTML = rows
-      ? `<table class="w-full text-xs"><thead><tr class="text-slate-500 text-left"><th class="py-1 pr-3 font-medium">Subtitle</th><th class="py-1 pr-3 font-medium">Result</th><th class="py-1 pr-3 font-medium">What was found</th><th class="py-1 font-medium">When</th></tr></thead><tbody>${rows}</tbody></table>`
-      : '';
+    document.getElementById('retime-summary').textContent = parts.join(' ') || 'Nothing re-timed yet. Press Re-time on a row under Out of sync, or re-time everything the check reported.';
+    retimeResults = data.results || [];
+    document.getElementById('subtab-retime-count').textContent = retimeResults.length || '';
+    (PAGERS.retime || (PAGERS.retime = { page: 0 })).draw = drawRetimeResults;
+    drawRetimeResults();
   }
   async function loadSubtitleRetime() {
     if (DEMO) { renderSubtitleRetime({ queue: [], results: [] }); return; }
@@ -2341,9 +2736,10 @@ async function refreshScriptLog(job, logEl) {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ run_now: true, max_runtime_minutes: 0 }), signal: AbortSignal.timeout(10000) });
     // 409: the job is already running, and takes what was just queued.
-    if (start.ok || start.status === 409) toast(`${data.queue.length} video(s) queued for re-timing. Results appear under Subtitle sync.`, 'success');
+    if (start.ok || start.status === 409) toast(`${data.queue.length} video(s) queued for re-timing. Results appear on the Re-timed tab.`, 'success');
     else toast(`Queued, but the job did not start (HTTP ${start.status}). Press Re-time again later.`, 'error');
     loadSubtitleRetime();
+    fetchJobStates();
   }
   document.getElementById('sync-problems').addEventListener('click', async (e) => {
     const button = e.target.closest('[data-retime]');

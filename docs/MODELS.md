@@ -7,8 +7,8 @@ recommendations and subtitle translation, and Whisper for transcription.
 
 **PlexMind is model-agnostic.** It talks to llama.cpp's OpenAI-compatible API,
 so any GGUF that llama.cpp can load and that follows a JSON schema works. Put
-GGUF files in `LLAMA_CPP_MODELS_DIR` and choose one on the dashboard's **Model
-Advisor** card; PlexMind remembers the choice. `LLAMA_CPP_MODEL_ALIAS` only sets
+GGUF files in `LLAMA_CPP_MODELS_DIR` and choose one on the dashboard's **Models**
+page; PlexMind remembers the choice. `LLAMA_CPP_MODEL_ALIAS` only sets
 the model used before one is chosen. Choosing between models uses llama.cpp's
 router mode (`--models-dir`), which the Compose file turns on. In router mode a
 model's name is its file name without `.gguf`. If you run llama.cpp with a single
@@ -32,7 +32,7 @@ an 8K context.
 
 ### Try a model before switching: Model Trial
 
-On the Model Advisor card, pick a model and click **Try on this GPU**. PlexMind
+On the Models page, pick a model and click **Try on this GPU**. PlexMind
 pauses translation, then runs the same work on that model and on the one in use:
 
 - the subtitle batches translation really sends (same prompts, same JSON schema,

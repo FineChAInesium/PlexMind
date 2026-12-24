@@ -46,12 +46,12 @@ Values shown are the defaults.
 | `FAILED_RETRY_HOURS` | Hours before a failed file is tried again. | `24` |
 | `TRANSCRIBE_FAILED_RETRY_DAYS` | Days before transcription retries a video that failed permanently (validation, no usable audio); `0` never retries. | `30` |
 | `SUBTITLE_INVENTORY_TTL_HOURS` | Transcription and translation skip a video that already has a full subtitle in that language: a `.srt` beside it, a track inside the file, or any subtitle Plex lists for it (including ones Plex downloaded). Forced tracks don't count, and languages match on their base (any Spanish covers `es-MX`). The answer is cached per file for this many hours. | `24` |
-| `SUBTITLE_SYNC` | After each transcription run, compare downloaded subtitles with the audio. `fix` shifts or rescales a mistimed subtitle and replaces one made for another cut with a Whisper transcript (originals go to quarantine); `report` only lists them on the Maintenance page; `off` skips the check. The Maintenance page setting overrides this. | `fix` |
+| `SUBTITLE_SYNC` | After each transcription run, compare downloaded subtitles with the audio. `fix` shifts or rescales a mistimed subtitle and replaces one made for another cut with a Whisper transcript (originals go to quarantine); `report` only lists them on the Subtitle sync page; `off` skips the check. The setting on the Subtitle sync page overrides this. | `fix` |
 | `TRANSLATE_FOREIGN_LINES` | Translate lines spoken in another language inside an English audio track into English (Whisper, same timing). | `1` |
 | `WHISPER_CAST_PROMPT` | Start Whisper's prompt with the show's title and cast from Plex, so it spells their names (Porsha, not Portia). Being tested; `scripts/subtitle_review.py review` checks a transcript's names with the LLM and reports what it would change. | `0` |
 | `REVIEW_VERIFY` | `subtitle_review.py review` asks the LLM a second time about each edit its checks keep, and only suggests the ones it doubts. Off: in a 6-episode trial it mostly doubted correct names (Helena → Helaena, Damon → Daemon). | `0` |
 | `SUBTITLE_SYNC_MAX_PER_RUN` | Subtitles checked per transcription run, about 15 s of GPU time each. | `200` |
-| (no setting) | **Subtitle re-time.** The Maintenance page's Re-time buttons queue a video for the `retime` job, which listens to the whole video with Whisper and moves each subtitle beside it to where its lines are spoken (a shift, another frame rate, or another edit). It needs a Whisper service that returns word timestamps (`word_timestamps=true`), uses `WHISPER_API_URL` and `WHISPER_CONTAINER_NAME` like transcription, and copies each original to `DATA_DIR/quarantine/retime-backups` first. It never runs on its own. | |
+| (no setting) | **Subtitle re-time.** The Subtitle sync page's Re-time buttons queue a video for the `retime` job, which listens to the whole video with Whisper and moves each subtitle beside it to where its lines are spoken (a shift, another frame rate, or another edit). It needs a Whisper service that returns word timestamps (`word_timestamps=true`), uses `WHISPER_API_URL` and `WHISPER_CONTAINER_NAME` like transcription, and copies each original to `DATA_DIR/quarantine/retime-backups` first. It never runs on its own. | |
 | `THROTTLE_GPU_TEMP` / `THROTTLE_CPU_TEMP` / `THROTTLE_NVME_TEMP` / `THROTTLE_DISK_TEMP` / `THROTTLE_RAM_PCT` | Jobs hold while a sensor is at its limit (degrees C, or percent of memory used). Blank turns that sensor off; a sensor that can't be read is skipped. Translation checks between batches, recommendations between users, maintenance between phases, and transcription between files and upload chunks, so a Whisper upload in progress finishes first. Hard drive temperatures need `UNRAID_EMHTTP_DIR=/var/local/emhttp`. | blank |
 | `THROTTLE_RESUME_MARGIN` / `THROTTLE_CHECK_SECONDS` | Jobs resume once every enabled sensor is this far below its limit; sensors are read at most this often. | `5` / `30` |
 | `LLAMA_ON_DEMAND` | Start llama.cpp when needed and stop it when idle. | `0` |
@@ -134,7 +134,7 @@ WHISPER_BIND_ADDRESS=127.0.0.1
 # --- AI MODELS ---
 
 # Default model for recommendations + translation: a GGUF file name in LLAMA_CPP_MODELS_DIR,
-# without .gguf. PlexMind is model-agnostic, and the dashboard's Model Advisor card can switch
+# without .gguf. PlexMind is model-agnostic, and the dashboard's Models page can switch
 # to any other GGUF in that folder; the choice there is remembered and overrides this.
 LLAMA_CPP_MODEL_ALIAS=gemma-4-12b-it-Q5_K_M
 LLAMA_CPP_MAX_TOKENS=768

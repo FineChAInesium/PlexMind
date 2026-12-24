@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+- Dashboard layout: less on each page, after the layout of Radarr and Sonarr. Nothing was removed; some things moved.
+  - The menu is grouped into Jobs and System, and a green dot marks a job that is running.
+  - **Dashboard** fits one screen: the four health tiles, then a **Tasks** table with every job's schedule, last run and state, and buttons to start it, stop it or open its log. It replaces the Quick Actions and scheduler cards. On a phone the table keeps to the task, its state and the buttons.
+  - **Models** is a new page: the model in use, the Model Trial and the suggested models. This was the Model Advisor card on the Dashboard page.
+  - **Subtitle sync** is a new page: the sync check and the re-time results, each on its own tab. This was most of the Maintenance page. The out-of-sync list can be filtered by verdict and by file name and shows 12 rows a page; every row can be reached, where only the first 50 were shown.
+  - **Maintenance** is three task rows, each with its schedule and last run, and the latest report. A schedule opens for editing from its pencil.
+  - **Recommendations** has the next run, its schedule and Generate All at the top. The users table can be filtered and shows 10 users a page; recent recommendations show one row until **Show all**.
+  - Transcribe and Translate show their totals in a strip at the top instead of under the settings.
+  - Fixed: the schedule cards showed "Loading schedule…" for up to 30 seconds after the page opened.
+  - The demo page fills its Plex and Whisper tiles and the suggested models, which stayed on "checking".
+
 ## v1.0.9 - 2026-12-23
 
 - Release build: two control-server tests waited on a job by looking it up after `/start` had answered, and failed when the job had already exited and been collected by then. They now wait only when the job is still there. The v1.0.8 build stopped on these tests, so no v1.0.8 image was published; v1.0.9 is the first image with subtitle re-time (below).
