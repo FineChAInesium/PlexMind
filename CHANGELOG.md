@@ -14,7 +14,7 @@
   - Like Cloud, an Agent run takes no GPU lock and does not start llama.cpp. Recommendations cannot go to the agent.
   - Google's terms for Antigravity apply to your use of it; `docs/CONFIGURATION.md` (Agent) says what PlexMind does to keep within them and links to them.
   - The companion image is published as `ghcr.io/finechainesium/plexmind:agent` (and `agent-1.0.15`). PlexMind's own image is unchanged in what it contains and needs: without a companion, nothing about translation or the Settings page changes.
-- README: the agent has its own section under **What it does**, and the opening list and the Translate entry say where translation can run.
+- README: the agent has its own section under **What it does**, and the opening list and the Translate entry say where translation can run. The install steps are unchanged; the page now says so, and what the GPU is still needed for.
 
 ## v1.0.14 - 2026-12-24
 

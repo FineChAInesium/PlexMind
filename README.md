@@ -38,6 +38,8 @@ git clone https://github.com/FineChAInesium/PlexMind.git && cd PlexMind && ./set
 
 No tokens to copy. No API keys to make.
 
+That is the whole install. Languages, schedules, the sync check, re-time and Cloud AI are all set from the dashboard afterwards. Only the optional [agent](#agent-optional) adds a container of its own.
+
 ## Bring any model
 
 PlexMind works with any GGUF llama.cpp can run. The default is **Gemma 4 12B**, which made a third of the translation errors of the runner-up in blind tests. Want to try another? **Model Trial** runs real translation and recommendation work on it on your GPU, next to the current model, and won't let you switch to one that doesn't fit or breaks. [More on models →](docs/MODELS.md)
@@ -89,7 +91,7 @@ PlexMind works with any GGUF llama.cpp can run. The default is **Gemma 4 12B**, 
 ## Needs
 
 - Plex Media Server
-- An NVIDIA GPU with 8 GB or more (12 GB for the default model)
+- An NVIDIA GPU with 8 GB or more (12 GB for the default model). A job switched to a cloud AI or the agent does not use it; transcription and re-time always do.
 - Docker, or Unraid
 
 ## Docs

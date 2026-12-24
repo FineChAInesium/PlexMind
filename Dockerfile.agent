@@ -6,11 +6,13 @@
 #
 # The CLI is not in this image: the runner fetches it from Google, with
 # Google's installer, at first start. See docs/CONFIGURATION.md, Agent.
-FROM python:3.12-slim@sha256:dd29372629eeba2dd003fd9e9d35a5b8236c44727875a0364254b5127af88e65
+FROM python:3.12-slim@sha256:df5f432ededef71dda688441d1e57f631b2427541ac6cce5cf65da41745d3f76
 
 # curl and ca-certificates are what Google's installer needs; tini passes the
-# stop signal on to the runner.
+# stop signal on to the runner. The upgrade pulls in security fixes released
+# since the pinned base image, as the apk upgrade in PlexMind's image does.
 RUN apt-get update \
+    && apt-get upgrade -y \
     && apt-get install -y --no-install-recommends ca-certificates curl tini \
     && rm -rf /var/lib/apt/lists/* \
     && useradd --uid 1000 --user-group --create-home --home-dir /home/agent --shell /usr/sbin/nologin agent \
