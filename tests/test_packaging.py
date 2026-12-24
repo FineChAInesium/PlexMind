@@ -29,8 +29,36 @@ class PackagingTests(unittest.TestCase):
         for instruction in re.findall(r"(?m)^COPY ((?:[^\n]*\\\n)*[^\n]*)", dockerfile):
             copied.update(Path(src).name for src in instruction.replace("\\\n", " ").split()[:-1])
         shipped = {p.name for p in (ROOT / "scripts").iterdir() if p.suffix in (".sh", ".py")}
-        self.assertEqual(shipped - copied, set())
+        # The agent's runner is the companion image's only program, and is in no other image.
+        self.assertEqual(shipped - copied, {"agent_runner.py"})
         self.assertIn('CMD ["python3", "/app/supervisor.py"]', dockerfile)
+
+    def test_agent_companion_is_its_own_small_image(self):
+        dockerfile = (ROOT / "Dockerfile.agent").read_text(encoding="utf-8")
+        self.assertRegex(dockerfile, r"(?m)^FROM python:3\.12-slim@sha256:[0-9a-f]{64}$")
+        self.assertEqual(re.findall(r"(?m)^COPY (.+)$", dockerfile),
+                         ["scripts/agent_runner.py /opt/plexmind-agent/agent_runner.py"])
+        self.assertIn('CMD ["python3", "/opt/plexmind-agent/agent_runner.py"]', dockerfile)
+        self.assertIn("AGY_CLI_DISABLE_AUTO_UPDATE=true", dockerfile)
+        # Google's CLI is fetched by the runner at first start, not baked in or bundled.
+        self.assertNotIn("antigravity.google", dockerfile)
+        compose = (ROOT / "docker-compose.yml").read_text(encoding="utf-8")
+        agent = compose_service(compose, "agent", "does-not-exist").split("\nvolumes:\n", 1)[0]
+        self.assertIn('profiles: ["agent"]', agent)
+        self.assertIn("- ./data/agent:/work", agent)
+        self.assertIn("- agent-home:/home/agent", agent)
+        self.assertIn("- no-new-privileges:true", agent)
+        self.assertIn("    cap_drop:\n      - ALL\n", agent)
+        self.assertEqual(re.findall(r"(?m)^      - ([A-Z_]+)$", agent.split("cap_add:", 1)[1].split("security_opt:", 1)[0]),
+                         ["CHOWN", "DAC_OVERRIDE", "KILL", "SETGID", "SETUID"])
+        # The agent gets neither the Docker socket, the media nor PlexMind's data.
+        for kept_out in ("docker.sock", "/media/", "./data:/app/data", "env_file", "ports:"):
+            self.assertNotIn(kept_out, agent)
+        # PlexMind's own container does not mount the agent's home.
+        self.assertNotIn("agent-home", compose_service(compose, "plexmind", "ffmpeg"))
+        workflow = (ROOT / ".github" / "workflows" / "docker-publish.yml").read_text(encoding="utf-8")
+        self.assertIn("file: Dockerfile.agent", workflow)
+        self.assertIn("type=semver,pattern=agent-{{version}}", workflow)
 
     def test_unraid_template_is_the_whole_single_container(self):
         template = (ROOT / "templates" / "PlexMind.xml").read_text(encoding="utf-8")

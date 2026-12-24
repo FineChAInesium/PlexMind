@@ -238,6 +238,44 @@ services:
               capabilities: [gpu]
     profiles: ["tools"]
 
+  # ---------------------------------------------------------------------------
+  # Agent (optional) — Google's Antigravity CLI, for subtitle translation on
+  # your own Antigravity plan. See docs/CONFIGURATION.md, Agent.
+  #   docker compose --profile agent up -d agent
+  #   docker exec -it plexmind-agent agy login --no-browser
+  # ---------------------------------------------------------------------------
+  agent:
+    build:
+      context: .
+      dockerfile: Dockerfile.agent
+    image: plexmind-agent:1.0.14
+    container_name: plexmind-agent
+    restart: unless-stopped
+    # Root only long enough to hand /work and the home to PUID:PGID. KILL lets
+    # the init process pass the stop signal on to the runner after that.
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - DAC_OVERRIDE
+      - KILL
+      - SETGID
+      - SETUID
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      - PUID=${PUID:-1000}
+      - PGID=${PGID:-1000}
+      - TZ=${TZ:-UTC}
+    volumes:
+      # The one folder shared with PlexMind: task files and the agent's status.
+      - ./data/agent:/work
+      # The CLI and its sign-in. PlexMind's container does not mount this.
+      - agent-home:/home/agent
+    profiles: ["agent"]
+
 volumes:
   # Whisper's /tmp scratch space (WHISPER_TMP_DIR can point it at a host directory instead).
   whisper-tmp:
+  # The agent companion's home: the Antigravity CLI and its sign-in.
+  agent-home:

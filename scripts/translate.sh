@@ -4,7 +4,8 @@
 # Version: 1.0.14 — PlexMind release line
 #
 # Finds .en.srt files, translates to target languages using llama.cpp's OpenAI-compatible chat API,
-# or a cloud API with the same protocol when Settings sends translation there (llm_route.py).
+# or a cloud API with the same protocol when Settings sends translation there (llm_route.py),
+# or hands each file whole to the agent companion when Settings says so (agent_task.py).
 # A video with no .en.srt is translated from an English text subtitle inside the
 # file or held by Plex, if it has one (see subtitle_inventory.py).
 # Sends TRANSLATION_BATCH_CUES consecutive cues per request as a JSON array and
@@ -68,10 +69,26 @@ acquire_lock "${DATA_DIR}/plexmind_media_mutation.lock"
 
 # --- WHERE TRANSLATION IS SENT ---
 # llama.cpp, or a cloud API when Settings (Cloud AI) or LLM_API_KEY sends
-# translation there; llm_route.py holds the rules. Decided once, for the whole
-# run: a cloud run takes no GPU lock and starts no llama.cpp, so it cannot
-# change sides halfway. A change in Settings applies from the next run.
+# translation there, or the agent companion; llm_route.py holds the rules.
+# Decided once, for the whole run: a cloud or agent run takes no GPU lock and
+# starts no llama.cpp, so it cannot change sides halfway. A change in Settings
+# applies from the next run.
 LLM_CLOUD=0
+# The agent (Google's Antigravity CLI in its companion container) gets each
+# file as one task: a folder under AGENT_DIR it reads the cues from and
+# writes the translation to. Nothing is asked of it one line at a time.
+LLM_AGENT=0
+AGENT_MODEL=""
+AGENT_DIR="${DATA_DIR:-/app/data}/agent"
+AGENT_TASK_TIMEOUT_MINUTES="${AGENT_TASK_TIMEOUT_MINUTES:-30}"
+case "$AGENT_TASK_TIMEOUT_MINUTES" in ''|*[!0-9]*|0*) AGENT_TASK_TIMEOUT_MINUTES=30 ;; esac
+export AGENT_TASK_TIMEOUT_MINUTES
+# The task the agent is working on for this run, called off if the run ends first.
+AGENT_OPEN_TASK=""
+# Set when the agent can take no more work now (signed out, allowance used
+# up, container gone): the run ends there, and no file is marked failed.
+AGENT_STOPPED=0
+AGENT_STOP_REASON=""
 LLM_NAME="llama.cpp"
 CHAT_URL="$LLAMA_CPP_API_URL"
 MODELS_URL="${LLAMA_CPP_API_URL%/v1/chat/completions}/v1/models"
@@ -98,6 +115,12 @@ resolve_llm_route() {
         return 0
     fi
     { IFS= read -r mode; IFS= read -r url; IFS= read -r model; IFS= read -r host; } <<< "$answer"
+    if [ "$mode" = "agent" ]; then
+        LLM_AGENT=1
+        LLM_NAME="the agent"
+        AGENT_MODEL="$model"
+        return 0
+    fi
     if [ "$mode" != "cloud" ] || [ -z "$url" ] || [ -z "$model" ] || [ ! -s "$LLM_AUTH_FILE" ]; then
         return 0
     fi
@@ -115,8 +138,8 @@ trap '[ -z "$LLM_AUTH_FILE" ] || rm -f "$LLM_AUTH_FILE"' EXIT
 resolve_llm_route
 # Nothing is kept in /tmp for a local run.
 if [ "$LLM_CLOUD" -eq 0 ] && [ -n "$LLM_AUTH_FILE" ]; then rm -f "$LLM_AUTH_FILE"; LLM_AUTH_FILE=""; fi
-# A cloud run leaves the GPU alone: recommendations on llama.cpp can run beside it.
-[ "$LLM_CLOUD" -eq 1 ] || acquire_lock "${DATA_DIR}/plexmind_gpu.lock"
+# A cloud or agent run leaves the GPU alone: recommendations on llama.cpp can run beside it.
+[ "$LLM_CLOUD" -eq 1 ] || [ "$LLM_AGENT" -eq 1 ] || acquire_lock "${DATA_DIR}/plexmind_gpu.lock"
 
 TEMP_JSON_PAYLOAD="/tmp/llama_cpp_payload.json"
 TEMP_RESPONSE_FILE="/tmp/llama_cpp_response.json"
@@ -160,7 +183,7 @@ get_batch_system_prompt() {
 # names a llama.cpp model, so a cloud run keeps the model it started with.
 refresh_llm_model() {
     local saved
-    [ "$LLM_CLOUD" -eq 0 ] || return 0
+    [ "$LLM_CLOUD" -eq 0 ] && [ "$LLM_AGENT" -eq 0 ] || return 0
     saved=$(jq -r '.model // empty' "${DATA_DIR}/llm_model.json" 2>/dev/null)
     if [ -n "$saved" ] && [ "$saved" != "$LLAMA_CPP_MODEL" ]; then
         LLAMA_CPP_MODEL="$saved"
@@ -236,7 +259,10 @@ EOF
     log "Lifetime Total: ${LIFETIME_PROCESSED}"
     log "========================================================="
     rm -f "$TEMP_JSON_PAYLOAD" "${TEMP_JSON_PAYLOAD}.cloud" "$TEMP_RESPONSE_FILE" "$LLM_AUTH_FILE" /tmp/translation_backfill.pid 2>/dev/null
-    if [ "$LLM_CLOUD" -eq 1 ]; then
+    # A run stopped while the agent works on its file: the agent stops too,
+    # so the allowance is not spent on a translation nobody collects.
+    [ -z "$AGENT_OPEN_TASK" ] || python3 "${SCRIPT_DIR}/agent_task.py" cancel "$AGENT_OPEN_TASK" >/dev/null 2>&1
+    if [ "$LLM_CLOUD" -eq 1 ] || [ "$LLM_AGENT" -eq 1 ]; then
         :  # llama.cpp was not used: nothing to count down or stop
     elif [ "${LLAMA_ON_DEMAND:-0}" = "1" ]; then
         # Start the shared idle countdown; the recommendation worker stops
@@ -267,8 +293,71 @@ cloud_api_check() {
     esac
 }
 
+# Why the agent cannot take a task now; empty when it can.
+agent_problem() {
+    python3 "${SCRIPT_DIR}/agent_task.py" ready 2>/dev/null
+}
+
+# --- AGENT: ONE FILE, ONE TASK ---
+# Hands the cues of chunk files $4... to the agent as task $2 and writes each
+# translation it accepts to $1/<position of the chunk file>.cue. A cue with
+# no .cue file keeps its source line (process_subtitle counts those).
+# Returns 0 when the agent delivered a usable file, 1 when this file failed,
+# 2 when the agent itself cannot work now: the file is not at fault then.
+agent_translate_file() {
+    local out_dir="$1" task_dir="$2" target_lang="$3"
+    shift 3
+    local made waited summary status title="${BASENAME_NO_EXT:-subtitles}"
+    made=$(AGENT_TASK_CONTEXT="$SHOW_CONTEXT" SOURCE_LANG="$SOURCE_LANG" \
+        python3 "${SCRIPT_DIR}/agent_task.py" make "$task_dir" "$target_lang" "$title" "$@" 2>&1)
+    status=$?
+    if [ "$status" -eq 3 ]; then
+        return 0  # nothing but cues that are copied as they are
+    elif [ "$status" -ne 0 ]; then
+        log "ERROR: Could not write the agent's task: ${made:0:200}"
+        return 1
+    fi
+    case "$made" in
+        done) log "AGENT: an earlier run already has this file's translation; using it." ;;
+        waiting) log "AGENT: the agent already has this file from an interrupted run; waiting for it." ;;
+        *) log "AGENT: handed the file to the agent${AGENT_MODEL:+ (model ${AGENT_MODEL})}; waiting up to ${AGENT_TASK_TIMEOUT_MINUTES} min." ;;
+    esac
+    AGENT_OPEN_TASK="$task_dir"
+    # The agent's own limit, a rest it may be taking after the last file, and some slack.
+    waited=$(python3 "${SCRIPT_DIR}/agent_task.py" wait "$task_dir" "$(( AGENT_TASK_TIMEOUT_MINUTES * 60 + 300 ))" 2>&1)
+    status=$?
+    AGENT_OPEN_TASK=""
+    if [ "$status" -eq 2 ]; then
+        AGENT_STOP_REASON="${waited:0:300}"
+        # Not left for the agent to pick up later, outside a translation run.
+        python3 "${SCRIPT_DIR}/agent_task.py" cancel "$task_dir" >/dev/null 2>&1
+        return 2
+    elif [ "$status" -ne 0 ]; then
+        log "ERROR: The agent did not deliver this file: ${waited:0:300}"
+        rm -rf "$task_dir"
+        return 1
+    fi
+    summary=$(python3 "${SCRIPT_DIR}/agent_task.py" collect "$task_dir" "$target_lang" "$out_dir" "$@" 2>&1)
+    status=$?
+    rm -rf "$task_dir"
+    if [ "$status" -ne 0 ] && [ "$status" -ne 1 ]; then
+        log "ERROR: The agent's file cannot be used (${summary:0:200})."
+        return 1
+    fi
+    log "AGENT: ${waited:0:60}; ${summary:0:400}."
+    return 0
+}
+
 health_check_llm() {
     local STATUS
+    if [ "$LLM_AGENT" -eq 1 ]; then
+        STATUS=$(agent_problem) && return 0
+        log "HEALTH CHECK: the agent is not ready (${STATUS:-no answer}). Waiting ${HEALTH_RETRY_SECONDS:-60}s..."
+        sleep "${HEALTH_RETRY_SECONDS:-60}"
+        STATUS=$(agent_problem) && { log "HEALTH CHECK: the agent is ready again."; return 0; }
+        log "HEALTH CHECK: the agent is still not ready (${STATUS:-no answer})."
+        return 1
+    fi
     if [ "$LLM_CLOUD" -eq 1 ]; then
         cloud_api_check; STATUS=$?
         if [ "$STATUS" -eq 1 ]; then
@@ -846,9 +935,35 @@ PYEOF
         fi
     fi
     [ "$resume_chunk" -eq 0 ] && true > "$TEMP_FINAL_FILE"
-    draw_progress "$resume_chunk" "$total_chunks"
     local chunk_index="$resume_chunk" batch_failures=0 source_hash
     source_hash=$(printf '%s' "${SOURCE_FILE}:${TARGET_LANG}" | sha256sum | cut -c1-16)
+    # The agent translates the whole file before any cue is written.
+    local agent_cue_dir="${CHUNK_DIR}/agent"
+    if [ "$LLM_AGENT" -eq 1 ] && [ "$chunk_index" -lt "${#chunk_list[@]}" ]; then
+        local agent_status=1
+        if [ "${#cue_kinds[@]}" -eq 0 ]; then
+            log "ERROR: Could not tell which cues to translate; nothing was handed to the agent."
+        else
+            AGENT_STOP_REASON=""
+            agent_translate_file "$agent_cue_dir" "${AGENT_DIR}/tasks/${source_hash}-${TARGET_LANG}" "$TARGET_LANG" "${chunk_list[@]}"
+            agent_status=$?
+        fi
+        if [ "$agent_status" -eq 2 ]; then
+            # Signed out, out of allowance or gone: every file would fail the
+            # same way, and none of them is at fault.
+            rm -rf "$CHUNK_DIR"
+            [ "$resume_chunk" -gt 0 ] || rm -f "$TEMP_FINAL_FILE"
+            log "STOPPED: the agent cannot work now (${AGENT_STOP_REASON:-no reason given}); ${SOURCE_FILE##*/} and the rest wait for the next run."
+            AGENT_STOPPED=1
+            return
+        elif [ "$agent_status" -ne 0 ]; then
+            rm -rf "$CHUNK_DIR"
+            [ "$resume_chunk" -gt 0 ] || rm -f "$TEMP_FINAL_FILE" "$CHECKPOINT_FILE"
+            FAILED_THIS_RUN=$((FAILED_THIS_RUN+1)); touch "$FAILED_MARKER_FILE"
+            return
+        fi
+    fi
+    draw_progress "$resume_chunk" "$total_chunks"
     if [ "$chunk_index" -gt 0 ] && [ "${cue_kinds[chunk_index-1]:-}" != "passthrough" ]; then
         previous_chunk=$(cat "${chunk_list[chunk_index-1]}")
     fi
@@ -857,7 +972,7 @@ PYEOF
         local batch_start="$chunk_index" batch_size=1 batch_dir=""
         # Three unusable batches in a row: this server cannot batch, so stop
         # paying a failed request per batch for the rest of the file.
-        if [ "$batch_failures" -lt 3 ] && [ "${cue_kinds[batch_start]:-}" = "translate" ]; then
+        if [ "$LLM_AGENT" -eq 0 ] && [ "$batch_failures" -lt 3 ] && [ "${cue_kinds[batch_start]:-}" = "translate" ]; then
             while [ "$batch_size" -lt "$TRANSLATION_BATCH_CUES" ] \
                 && [ "${cue_kinds[batch_start+batch_size]:-}" = "translate" ]; do
                 batch_size=$((batch_size+1))
@@ -897,6 +1012,14 @@ PYEOF
             # An empty .cue is a write the helper did not finish, not a translation.
             if [ -n "$batch_dir" ] && [ -s "$batch_cue" ]; then
                 cat "$batch_cue" >> "$TEMP_FINAL_FILE"
+            elif [ "$LLM_AGENT" -eq 1 ] && [ "${cue_kinds[chunk_index]:-}" = "translate" ]; then
+                if [ -s "${agent_cue_dir}/${chunk_index}.cue" ]; then
+                    cat "${agent_cue_dir}/${chunk_index}.cue" >> "$TEMP_FINAL_FILE"
+                else
+                    # A line the agent's file did not deliver keeps its source text.
+                    printf '%s\n\n' "$cc" >> "$TEMP_FINAL_FILE"
+                    CUE_FALLBACKS=$((CUE_FALLBACKS + 1))
+                fi
             else
                 local diagnostic_key
                 diagnostic_key=$(printf '%s-%s-%05d' "$source_hash" "$TARGET_LANG" "$chunk_index")
@@ -1011,6 +1134,7 @@ translate_from_existing_source() {
     for tl in "${TARGET_LANGUAGES[@]}"; do
         check_runtime
         process_subtitle "$source_file" "$tl" "$dir"
+        [ "$AGENT_STOPPED" -eq 0 ] || return 0
     done
 
     for tl in "${TARGET_LANGUAGES[@]}"; do
@@ -1029,9 +1153,9 @@ log "Schedule: launched by PlexMind; max runtime: ${MAX_RUNTIME_MINUTES:-0}m; re
 log "========================================================="
 check_dependencies curl jq python3
 
-# Wait for PlexMind to finish if it's holding the GPU (a cloud run needs none)
+# Wait for PlexMind to finish if it's holding the GPU (a cloud or agent run needs none)
 PLEXMIND_SENTINEL="${DATA_DIR}/plexmind.running"
-if [ "$LLM_CLOUD" -eq 0 ] && [ -f "$PLEXMIND_SENTINEL" ]; then
+if [ "$LLM_CLOUD" -eq 0 ] && [ "$LLM_AGENT" -eq 0 ] && [ -f "$PLEXMIND_SENTINEL" ]; then
     log "PlexMind is running — waiting before using llama.cpp..."
     while [ -f "$PLEXMIND_SENTINEL" ]; do
         sleep 30
@@ -1045,7 +1169,14 @@ validate_media_directories || exit 1
 # Rejected-batch diagnostics are for looking into a problem, not an archive:
 # keep two weeks (they piled up to tens of thousands of files).
 find "${DATA_DIR:-/app/data}/translation-failures" -type f -name '*.json' -mtime +14 -delete 2>/dev/null || true
-if [ "$LLM_CLOUD" -eq 1 ]; then
+if [ "$LLM_AGENT" -eq 1 ]; then
+    log "LLM: translation is handed to the agent (Antigravity CLI, ${AGENT_MODEL:-its own default model}), one whole file at a time, as set under Settings > Cloud AI. llama.cpp and the GPU are not used."
+    # Asked before the library is walked. Nothing falls back to llama.cpp:
+    # that would start the GPU model unasked.
+    AGENT_NOT_READY=$(agent_problem) || { log "ERROR: The agent is not ready (${AGENT_NOT_READY:-no answer}); nothing was translated."; exit 1; }
+    # Task folders an interrupted run left behind, once they are a week old.
+    find "${AGENT_DIR}/tasks" -mindepth 1 -maxdepth 1 -type d -mtime +7 -exec rm -rf {} + 2>/dev/null || true
+elif [ "$LLM_CLOUD" -eq 1 ]; then
     log "LLM: translation is sent to ${LLM_NAME} (model ${CHAT_MODEL}), as set under Settings > Cloud AI. llama.cpp and the GPU are not used."
     # Asked before the library is walked: a wrong key fails here, at once.
     health_check_llm || { log "ERROR: ${LLM_NAME} is not ready; nothing was translated."; exit 1; }
@@ -1061,7 +1192,7 @@ else
     log "llama.cpp lifecycle is externally managed; waiting for the configured endpoint."
 fi
 
-if [ "$LLM_CLOUD" -eq 0 ]; then
+if [ "$LLM_CLOUD" -eq 0 ] && [ "$LLM_AGENT" -eq 0 ]; then
     LLAMA_READY=0
     for LLAMA_ATTEMPT in $(seq 1 "${LLAMA_STARTUP_ATTEMPTS:-60}"); do
         if curl -sS --fail --connect-timeout 3 --max-time 5 "$MODELS_URL" >/dev/null 2>&1; then
@@ -1100,10 +1231,12 @@ for WORK_ITEM in "${WORK_QUEUE[@]}"; do
             for LANG in "${TARGET_LANGUAGES[@]}"; do
                 check_runtime
                 process_subtitle "$WORK_ITEM" "$LANG"
+                [ "$AGENT_STOPPED" -eq 0 ] || break
             done
             ;;
         *) translate_from_existing_source "$WORK_ITEM" ;;
     esac
+    [ "$AGENT_STOPPED" -eq 0 ] || break
 done
 
 

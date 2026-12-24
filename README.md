@@ -75,6 +75,7 @@ PlexMind works with any GGUF llama.cpp can run. The default is **Gemma 4 12B**, 
 - **Settings > Cloud AI** takes a provider's API address, key and model. Any provider with an OpenAI-compatible API works.
 - One Local/Cloud switch each for Recommendations and Subtitle translation. A job on Cloud needs no GPU. Transcription and the Model Trial always run on your server.
 - The card says what each job sends to the provider. The key stays on your server and is never shown again. [More on Cloud AI →](docs/CONFIGURATION.md#cloud-ai)
+- **Agent** (optional): subtitle translation can instead be handed, one whole file at a time, to Google's Antigravity CLI on your own Antigravity plan. It runs in a small companion container that you sign in to yourself, stops while your allowance is under the share you want kept free, and suits new episodes rather than a backlog. [More on the agent →](docs/CONFIGURATION.md#agent)
 
 ## Needs
 

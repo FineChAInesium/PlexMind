@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+- Subtitle translation can be handed to an agent: Google's Antigravity CLI, on your own Antigravity plan. The Subtitle translation switch under Settings > Cloud AI gets a third side, **Agent**, once the optional companion container is running and signed in.
+  - A whole subtitle file is one task. PlexMind writes the cues and the instructions into `data/agent/tasks/`; the companion (`Dockerfile.agent`, image tag `agent`) runs the unmodified CLI in headless mode on that folder with a fixed command; PlexMind then checks every line the way it checks its own model's. A line that fails keeps its source text, and the limit on those (`TRANSLATION_MAX_FALLBACK_PCT`) still applies.
+  - The sign-in is yours and stays in the companion: you run `agy login` in it once. PlexMind's container does not mount the companion's home, never reads or forwards the sign-in, and never starts the CLI itself. The companion gets no Docker socket, no media and none of PlexMind's other data; the CLI's settings deny shell commands and its own home folder.
+  - It keeps to your allowance: one task at a time with a pause after each, no paid credits, and no task while less than the share you set (25% unless changed) of the 5-hour or weekly allowance is left. When the allowance is short, the CLI is signed out or the companion is not running, the translation run stops and says why; no file is marked failed, and nothing falls back to llama.cpp on its own.
+  - The card shows the CLI's version, whether it is signed in, what it is doing and the allowance left, and lets you pick one of the models the CLI lists.
+  - In a trial, a 424-line episode took just under four minutes and came back complete (every line passed PlexMind's checks); it used about 2.6% of the plan's 5-hour allowance and 0.65% of the weekly one. That makes it a fit for new episodes, not for a backlog.
+  - Like Cloud, an Agent run takes no GPU lock and does not start llama.cpp. Recommendations cannot go to the agent.
+  - Google's terms for Antigravity apply to your use of it; `docs/CONFIGURATION.md` (Agent) says what PlexMind does to keep within them and links to them.
+
 ## v1.0.14 - 2026-12-24
 
 - Cloud AI is now set on the dashboard, with a Local/Cloud switch per job. Settings has a Cloud AI card: the provider's API address, its key and the model, and one switch each for Recommendations and Subtitle translation. Any provider with an OpenAI-compatible chat API works. Everything stays on this server until a job is switched to Cloud.

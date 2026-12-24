@@ -360,7 +360,7 @@
                 </div>
                 <div class="rounded-xl bg-slate-900 border border-slate-700 p-3 text-xs text-slate-400">
                   <i data-lucide="info" class="w-3.5 h-3.5 inline mr-1 text-violet-400"></i>
-                  Uses <span id="tl-engine-label">llama.cpp</span> (<span id="tl-model-label">configured model</span>) to translate several subtitle lines per request. Scheduled runs start between <span id="tl-window-label">the configured hours</span> and continue until the backlog is done; Start runs now, for up to the max runtime under Schedule.
+                  Uses <span id="tl-engine-label">llama.cpp</span> (<span id="tl-model-label">configured model</span>) to translate <span id="tl-how-label">several subtitle lines per request</span>. Scheduled runs start between <span id="tl-window-label">the configured hours</span> and continue until the backlog is done; Start runs now, for up to the max runtime under Schedule.
                 </div>
                 <div class="grid grid-cols-2 gap-2 mt-2">
                   <button id="btn-translate" class="rounded-xl bg-violet-600 hover:bg-violet-500 py-3 font-medium flex items-center justify-center gap-2 shadow-glow transition">
@@ -604,7 +604,7 @@
           </form>
         </div>
 
-        <!-- Cloud AI: an optional cloud LLM API, and a Local/Cloud switch per job -->
+        <!-- Cloud AI: an optional cloud LLM API or agent, and a switch per job -->
         <div class="rounded-2xl bg-slate-800/40 border border-slate-700/60 overflow-hidden max-w-3xl">
           <div class="px-6 py-4 border-b border-slate-700/60 flex items-start justify-between gap-3">
             <div>
@@ -618,6 +618,24 @@
               <p class="text-xs text-slate-400 mb-1.5">Where each job runs</p>
               <div id="cloud-jobs" class="space-y-3"></div>
               <p class="text-[11px] text-slate-500 mt-1.5">A job set to Cloud sends its text to the provider below. Transcription and the Model Trial always run on this server.</p>
+            </div>
+            <!-- Shown once an agent container answers, or while translation is set to it -->
+            <div id="agent-box" class="hidden rounded-xl bg-slate-900/70 border border-slate-800 px-4 py-3 space-y-3">
+              <div>
+                <p class="text-sm font-medium">Agent <span class="text-slate-500 font-normal">· Antigravity CLI in its own container</span></p>
+                <p id="agent-state" class="text-xs text-slate-400 mt-1"></p>
+              </div>
+              <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label for="agent-model" class="text-xs text-slate-400 mb-1.5 block">Agent model</label>
+                  <select id="agent-model" class="w-full bg-slate-900 border border-slate-700 rounded-xl px-3.5 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-violet-500/50"></select>
+                </div>
+                <div>
+                  <label for="agent-reserve" class="text-xs text-slate-400 mb-1.5 block">Allowance to keep free (%)</label>
+                  <input id="agent-reserve" type="number" min="0" max="95" step="5" class="w-full bg-slate-900 border border-slate-700 rounded-xl px-3.5 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-violet-500/50">
+                </div>
+              </div>
+              <p class="text-[11px] text-slate-500">On Agent, each subtitle file is handed whole to Google's Antigravity CLI, signed in with your Google account inside the agent container. It uses your plan's allowance, shared with your own Antigravity work, and stops while less than the share above is left. Subtitle lines and what Plex says about the title go to Google.</p>
             </div>
             <div>
               <label for="cloud-api-url" class="text-xs text-slate-400 mb-1.5 block">API address</label>
@@ -730,7 +748,9 @@ const DEMO = !!window.__PLEXMIND_DEMO__;
 const MOCK = {
   health: { status: 'ok', llm: 'gemma-4-12b-it-Q5_K_M', llm_ready: true, plex: { ready: true }, whisper: { state: 'standby' } },
   cloud: { api_url: 'https://openrouter.ai/api/v1', host: 'openrouter.ai', model: 'deepseek/deepseek-v4.1-flash-1017', key_set: false, key_source: '', key_hint: '',
-    jobs: { recommendations: 'cloud', translation: 'local' }, cloud_jobs: { recommendations: false, translation: false }, problem: null },
+    jobs: { recommendations: 'cloud', translation: 'local' }, cloud_jobs: { recommendations: false, translation: false }, problem: null,
+    where: { recommendations: 'local', translation: 'local' },
+    agent: { present: false, ready: false, signed_in: false, cli: '', state: '', note: '', models: [], allowance: [], model: '', reserve_pct: 25 } },
   advisor: { gpu: { name: 'Demo GPU', memory_total_gb: 12 }, active_model: 'gemma-4-12b-it-Q5_K_M', recommendations: [
     { model: 'Gemma 4 12B', quantization: 'Q5_K_M', provenance: 'community-conversion', tier: 'production', active: true, fits: true, estimated_vram_gb: 8.68,
       url: 'https://huggingface.co/unsloth/gemma-4-12b-it-GGUF', summary: 'Default. Fewer translation errors than Qwen 3.5 9B in blind Chinese and Spanish tests, but about 25% slower.' },
@@ -933,28 +953,42 @@ function updateHealthUI(h) {
   // tile and Settings say which is which. The tile's status is recommendations'.
   const cloud = !!h?.llm_cloud;
   const tlCloud = !!h?.llm_cloud_jobs?.translation;
+  // Translation handed to the agent (Antigravity CLI in its own container).
+  const tlAgent = h?.llm_where?.translation === 'agent';
+  const agentDown = tlAgent && h.llm_agent && !h.llm_agent.ready;
   const anyCloud = cloud || tlCloud;
   const cloudHost = h?.llm_cloud_host || 'a cloud API';
   const cloudModel = h?.llm_cloud_model || h?.llm || 'the cloud model';
-  document.getElementById('llm-kind').textContent = cloud && tlCloud ? 'LLM (cloud)' : anyCloud ? 'LLM (cloud + llama.cpp)' : 'LLM (llama.cpp)';
-  document.getElementById('llm-sub-text').textContent = !anyCloud ? 'Recommendations and translation'
+  document.getElementById('llm-kind').textContent = tlAgent ? (cloud ? 'LLM (cloud + agent)' : 'LLM (llama.cpp + agent)')
+    : cloud && tlCloud ? 'LLM (cloud)' : anyCloud ? 'LLM (cloud + llama.cpp)' : 'LLM (llama.cpp)';
+  document.getElementById('llm-sub-text').textContent = tlAgent
+    ? (cloud && h.llm_error ? h.llm_error
+      : agentDown ? `Translation: the agent is not ready${h.llm_agent.note ? ` (${h.llm_agent.note})` : ''}`
+      : cloud ? `Recommendations through ${cloudHost} · translation by the agent`
+      : 'Recommendations here · translation by the agent')
+    : !anyCloud ? 'Recommendations and translation'
     // The status above is recommendations'; say so when only translation is affected.
     : h.llm_error ? (cloud ? h.llm_error : `Translation: ${h.llm_error}`)
     : cloud && tlCloud ? `Recommendations and translation, through ${cloudHost}`
     : cloud ? `Recommendations, through ${cloudHost}`
     : `Recommendations here · translation through ${cloudHost}`;
   // The tile shows two lines; a long reason is still readable on hover.
-  document.getElementById('llm-sub').title = anyCloud && h.llm_error ? h.llm_error : '';
+  document.getElementById('llm-sub').title = anyCloud && h.llm_error ? h.llm_error : agentDown ? (h.llm_agent.note || '') : '';
   const cloudNote = document.getElementById('llm-cloud-note');
-  cloudNote.classList.toggle('hidden', !anyCloud);
-  cloudNote.textContent = cloud && tlCloud ? `Recommendations and subtitle translation use ${cloudModel} through ${cloudHost} (Cloud AI, above). The model below is the llama.cpp model, used by the Model Trial and by any job switched back to Local.`
+  cloudNote.classList.toggle('hidden', !anyCloud && !tlAgent);
+  cloudNote.textContent = tlAgent ? (cloud
+      ? `Recommendations use ${cloudModel} through ${cloudHost}, and subtitle translation is handed to the agent (Cloud AI, above). The model below is the llama.cpp model, used by the Model Trial and by any job switched back to Local.`
+      : 'Subtitle translation is handed to the agent (Cloud AI, above). The model below is the llama.cpp model that recommendations use.')
+    : cloud && tlCloud ? `Recommendations and subtitle translation use ${cloudModel} through ${cloudHost} (Cloud AI, above). The model below is the llama.cpp model, used by the Model Trial and by any job switched back to Local.`
     : cloud ? `Recommendations use ${cloudModel} through ${cloudHost} (Cloud AI, above). The model below is the llama.cpp model that subtitle translation uses.`
     : tlCloud ? `Subtitle translation uses ${cloudModel} through ${cloudHost} (Cloud AI, above). The model below is the llama.cpp model that recommendations use.` : '';
-  document.getElementById('llm-model-label').textContent = cloud && tlCloud ? 'llama.cpp model, not in use while both jobs are on Cloud'
+  document.getElementById('llm-model-label').textContent = tlAgent ? (cloud ? 'llama.cpp model, not in use while no job is on Local' : 'llama.cpp model, for recommendations')
+    : cloud && tlCloud ? 'llama.cpp model, not in use while both jobs are on Cloud'
     : cloud ? 'llama.cpp model, for translation' : tlCloud ? 'llama.cpp model, for recommendations' : 'Model in use';
   const tmdbNote = document.getElementById('tmdb-missing');
   if (tmdbNote) tmdbNote.classList.toggle('hidden', !h || h.tmdb_configured !== false);
-  document.getElementById('tl-engine-label').textContent = tlCloud ? `${cloudHost}, a cloud API` : 'llama.cpp';
+  document.getElementById('tl-engine-label').textContent = tlAgent ? 'the agent' : tlCloud ? `${cloudHost}, a cloud API` : 'llama.cpp';
+  document.getElementById('tl-how-label').textContent = tlAgent ? 'each subtitle file as one task' : 'several subtitle lines per request';
   document.getElementById('tl-model-label').textContent = h ? (h.llm_translation || h.llm_local || h.llm || 'configured model') : 'configured model';
 
   // Whisper ASR
@@ -1441,21 +1475,71 @@ async function selectModel(event) {
 
 // ─── Cloud AI (Settings) ────────────────────────────────────────────────────
 // One Local/Cloud switch per job an LLM does; `sends` says what leaves the server.
+// A job with `agent` can also be handed to the agent container, once there is one.
 const CLOUD_JOB_ROWS = [
   { id: 'recommendations', name: 'Recommendations', sends: 'On Cloud, watched titles, likes and notes, and the titles to pick from go to the provider. No account names.' },
-  { id: 'translation', name: 'Subtitle translation', sends: 'On Cloud, subtitle lines and what Plex says about the title go to the provider. The GPU is left free.' },
+  { id: 'translation', name: 'Subtitle translation', agent: true, sends: 'On Cloud, subtitle lines and what Plex says about the title go to the provider. The GPU is left free.' },
 ];
 let cloudSaved = null;   // the server's last answer
 let cloudChoice = {};    // what the switches show; saved with the form
 
-function cloudShown(data, job) { return data?.cloud_jobs?.[job] ? 'cloud' : 'local'; }
+function cloudShown(data, job) { return data?.where?.[job] || (data?.cloud_jobs?.[job] ? 'cloud' : 'local'); }
+
+// The agent's part of the card is there once an agent container answers, or
+// while a job is (or is being) set to it.
+function agentShown() {
+  return !!cloudSaved?.agent?.present || Object.values(cloudChoice).includes('agent')
+    || Object.values(cloudSaved?.where || {}).includes('agent');
+}
+
+function agentReserve() {
+  const typed = document.getElementById('agent-reserve').value.trim();
+  return /^\d{1,2}$/.test(typed) && Number(typed) <= 95 ? Number(typed) : null;
+}
 
 function cloudDirty() {
   if (!cloudSaved) return false;
   return document.getElementById('cloud-api-url').value.trim() !== (cloudSaved.api_url || '')
     || document.getElementById('cloud-model').value.trim() !== (cloudSaved.model || '')
     || document.getElementById('cloud-api-key').value !== ''
-    || CLOUD_JOB_ROWS.some(row => cloudChoice[row.id] !== cloudShown(cloudSaved, row.id));
+    || CLOUD_JOB_ROWS.some(row => cloudChoice[row.id] !== cloudShown(cloudSaved, row.id))
+    || (agentShown() && (document.getElementById('agent-model').value !== (cloudSaved.agent?.model || '')
+      || agentReserve() !== (cloudSaved.agent?.reserve_pct ?? 25)));
+}
+
+// What the agent container last said about itself, in a sentence or two.
+function agentStateText(agent) {
+  if (!agent?.present) return 'No agent container answers. Start it, or switch translation back to Local.';
+  if (!agent.cli) return agent.note || 'The agent container is fetching the Antigravity CLI.';
+  if (!agent.signed_in) return `Antigravity CLI ${agent.cli} is not signed in. On the server, run: docker exec -it plexmind-agent agy login --no-browser`;
+  const model = document.getElementById('agent-model').value || agent.model || '';
+  const family = /^(claude|gpt)/i.test(model) ? 'claude' : 'gemini';
+  const mine = (agent.allowance || []).filter(item => (item.group || '').toLowerCase().includes(family));
+  const left = (mine.length ? mine : agent.allowance || [])
+    .map(item => `${item.window === '5h' ? '5-hour' : item.window === 'weekly' ? 'week' : item.window} ${item.remaining_pct}%`).join(', ');
+  const doing = agent.state === 'working' ? 'Working on a file.' : agent.state === 'waiting' ? `Holding back: ${agent.note}.` : 'Idle.';
+  return `Antigravity CLI ${agent.cli}, signed in. ${doing}${left ? ` Allowance left: ${left}.` : ''}`;
+}
+
+function paintAgent() {
+  const box = document.getElementById('agent-box');
+  const agent = cloudSaved?.agent;
+  box.classList.toggle('hidden', !agentShown());
+  if (!agentShown()) return;
+  const state = document.getElementById('agent-state');
+  state.textContent = agentStateText(agent);
+  state.className = `text-xs mt-1 ${agent?.ready ? 'text-slate-400' : 'text-amber-300'}`;
+}
+
+// The models the agent's CLI lists, with the saved one kept even when the list is empty.
+function fillAgentModels(agent) {
+  const select = document.getElementById('agent-model');
+  const saved = agent?.model || '';
+  const models = [...(agent?.models || [])];
+  if (saved && !models.some(item => item.id === saved)) models.unshift({ id: saved, name: saved });
+  select.innerHTML = `<option value="">The CLI's own default</option>`
+    + models.map(item => `<option value="${escapeHtml(item.id)}">${escapeHtml(item.name)}</option>`).join('');
+  select.value = saved;
 }
 
 function paintCloudJobs() {
@@ -1469,8 +1553,9 @@ function paintCloudJobs() {
         <p class="text-sm font-medium">${row.name}</p>
         <p class="text-[11px] text-slate-500 mt-0.5">${row.sends}</p>
       </div>
-      <div role="group" aria-label="${row.name}" class="inline-flex shrink-0 rounded-lg border border-slate-700 overflow-hidden">${side(row, 'local', 'Local')}${side(row, 'cloud', 'Cloud')}</div>
+      <div role="group" aria-label="${row.name}" class="inline-flex shrink-0 rounded-lg border border-slate-700 overflow-hidden">${side(row, 'local', 'Local')}${side(row, 'cloud', 'Cloud')}${row.agent && agentShown() ? side(row, 'agent', 'Agent') : ''}</div>
     </div>`).join('');
+  paintAgent();
 }
 
 function paintCloudStatus() {
@@ -1484,9 +1569,12 @@ function paintCloudStatus() {
   } else {
     const names = CLOUD_JOB_ROWS.filter(row => data.cloud_jobs?.[row.id]).map(row => row.name.toLowerCase());
     const sent = names.join(' and ').replace(/^./, first => first.toUpperCase());
-    if (!names.length) text = data.key_set ? 'Everything runs on this server. Switch a job to Cloud to use the key.' : 'Everything runs on this server.';
-    else if (data.problem) { text = `Problem: ${data.problem}. ${sent} will fail until it is fixed.`; tone = 'text-amber-300'; }
-    else { text = `${sent} ${names.length > 1 ? 'are' : 'is'} sent to ${data.host}, model ${data.model}.`; tone = 'text-emerald-300'; }
+    const handed = CLOUD_JOB_ROWS.filter(row => cloudShown(data, row.id) === 'agent').map(row => row.name).join(' and ');
+    if (!names.length && !handed) text = data.key_set ? 'Everything runs on this server. Switch a job to Cloud to use the key.' : 'Everything runs on this server.';
+    else if (names.length && data.problem) { text = `Problem: ${data.problem}. ${sent} will fail until it is fixed.`; tone = 'text-amber-300'; }
+    else if (names.length) { text = `${sent} ${names.length > 1 ? 'are' : 'is'} sent to ${data.host}, model ${data.model}.`; tone = 'text-emerald-300'; }
+    if (handed && !data.agent?.ready) { text = `${text} ${handed} is set to the agent, which is not ready: it waits until the agent is.`.trim(); tone = 'text-amber-300'; }
+    else if (handed) { text = `${text} ${handed} is handed to the agent, one file at a time.`.trim(); tone = 'text-emerald-300'; }
   }
   el.textContent = text;
   el.className = `text-xs ${tone}`;
@@ -1498,6 +1586,8 @@ function renderCloud(data) {
   document.getElementById('cloud-model').value = data.model || '';
   document.getElementById('cloud-api-key').value = '';
   cloudChoice = Object.fromEntries(CLOUD_JOB_ROWS.map(row => [row.id, cloudShown(data, row.id)]));
+  fillAgentModels(data.agent);
+  document.getElementById('agent-reserve').value = data.agent?.reserve_pct ?? 25;
   const ending = data.key_hint ? ` ending in ${data.key_hint}` : '';
   const fromEnv = data.key_source === 'environment';
   document.getElementById('cloud-key-state').textContent = !data.key_set ? 'not set' : fromEnv ? 'from LLM_API_KEY' : 'saved';
@@ -1533,6 +1623,16 @@ function cloudFormChanges() {
   return body;
 }
 
+// The agent's own settings, when its part of the card is shown and changed.
+function agentFormChanges() {
+  const body = {};
+  if (!agentShown()) return body;
+  const model = document.getElementById('agent-model').value;
+  if (model !== (cloudSaved?.agent?.model || '')) body.agent_model = model;
+  if (agentReserve() !== (cloudSaved?.agent?.reserve_pct ?? 25)) body.agent_reserve_pct = agentReserve();
+  return body;
+}
+
 async function postCloud(path, body) {
   const res = await apiFetch(`${API_BASE}${path}`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -1545,10 +1645,15 @@ async function postCloud(path, body) {
 
 async function saveCloud(event) {
   event.preventDefault();
-  const body = { ...cloudFormChanges(), jobs: { ...cloudChoice } };
+  const body = { ...cloudFormChanges(), ...agentFormChanges(), jobs: { ...cloudChoice } };
   if (Object.values(body.jobs).includes('cloud') && !body.api_key && !cloudSaved?.key_set) {
     toast('Add an API key before switching a job to Cloud', 'error');
     document.getElementById('cloud-api-key').focus();
+    return;
+  }
+  if (agentShown() && agentReserve() === null) {
+    toast('The allowance to keep free is a whole number from 0 to 95', 'error');
+    document.getElementById('agent-reserve').focus();
     return;
   }
   if (DEMO) { toast('Demo mode: Cloud AI settings are not saved', 'info'); return; }
@@ -2249,10 +2354,17 @@ document.addEventListener('DOMContentLoaded', async () => {
   document.getElementById('cloud-jobs').addEventListener('click', event => {
     const side = event.target.closest('button[data-job]');
     if (!side) return;
+    if (side.dataset.where === 'agent' && cloudShown(cloudSaved, side.dataset.job) !== 'agent' && !cloudSaved?.agent?.ready) {
+      toast(`The agent is not ready: ${agentStateText(cloudSaved?.agent)}`, 'error');
+      return;
+    }
     cloudChoice[side.dataset.job] = side.dataset.where;
     paintCloudJobs();
     paintCloudStatus();
   });
+  document.getElementById('agent-model').addEventListener('change', () => { paintAgent(); paintCloudStatus(); });
+  // The agent's state and allowance move on their own; an edit in progress is left alone.
+  setInterval(() => { if (!DEMO && agentShown() && !cloudDirty()) loadCloud(); }, 60000);
   document.getElementById('cloud-key-remove').onclick = removeCloudKey;
   document.getElementById('cloud-test').onclick = withLoading(document.getElementById('cloud-test'), testCloud);
   loadCloud();

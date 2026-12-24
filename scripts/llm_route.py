@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """
-Where each LLM job is sent: the local llama.cpp server, or a cloud API.
+Where each LLM job is sent: the local llama.cpp server, a cloud API, or (for
+translation) an agent that takes a whole subtitle file as one task.
 
 The cloud API is any provider with an OpenAI-compatible chat API. It is set on
 the dashboard (Settings, Cloud AI), which saves DATA_DIR/llm_cloud.json, or
@@ -15,11 +16,19 @@ A job set to cloud with no key stays on llama.cpp. The dashboard
 (app/llm_client.py) and translate.sh both read the answer here, so they
 cannot disagree.
 
+The agent is Google's Antigravity CLI in a companion container
+(scripts/agent_runner.py), signed in by the server's owner. PlexMind never
+sees that sign-in: it writes task folders under DATA_DIR/agent and reads the
+companion's status.json there. Only translation can go to it: an agent is
+given a file to work on, not one request per line.
+
   llm_route.py export JOB HEADER_FILE
-      Print four lines for JOB: "cloud" or "local", the API base URL, the
-      model, and the provider's host name. For "cloud" the Authorization
-      header is written to HEADER_FILE (mode 600) for `curl -H @HEADER_FILE`,
-      so the key is never on a command line.
+      Print four lines for JOB: "cloud", "agent" or "local", the API base
+      URL, the model, and the provider's host name. For "cloud" the
+      Authorization header is written to HEADER_FILE (mode 600) for
+      `curl -H @HEADER_FILE`, so the key is never on a command line. For
+      "agent" the address is empty and the model is the agent's (empty for
+      the CLI's own default).
   llm_route.py show
       Print the settings as JSON, without the key.
 """
@@ -27,8 +36,10 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 import tempfile
+import time
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -39,7 +50,16 @@ DEFAULT_MODEL = "deepseek/deepseek-v4.1-flash-1017"
 # that before the choice existed.
 DEFAULT_JOBS = {"recommendations": "cloud", "translation": "local"}
 JOBS = tuple(DEFAULT_JOBS)
+# Where each job may go. The agent works on whole files, which only translation has.
+WHERE = {"recommendations": ("local", "cloud"), "translation": ("local", "cloud", "agent")}
 MAX_URL, MAX_MODEL, MAX_KEY = 300, 200, 500
+# A model name is handed to the agent's command line: plain characters only.
+AGENT_MODEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
+# The agent stops before its allowance falls under this share, so translation
+# cannot use up what its owner needs for their own work.
+DEFAULT_AGENT_RESERVE = 25
+# The companion rewrites status.json several times a minute; older than this, it is gone.
+AGENT_FRESH_SECONDS = 150
 
 
 def data_dir() -> Path:
@@ -48,6 +68,57 @@ def data_dir() -> Path:
 
 def settings_path() -> Path:
     return data_dir() / "llm_cloud.json"
+
+
+def agent_dir() -> Path:
+    """Shared with the agent's container: its status file and the task folders."""
+    return data_dir() / "agent"
+
+
+def _text(value, limit: int) -> str:
+    """A short printable string from a file another container wrote."""
+    if not isinstance(value, str):
+        return ""
+    return "".join(ch for ch in value if ch.isprintable())[:limit]
+
+
+def agent_status(now: float | None = None) -> dict:
+    """What the agent's container last said about itself, read as data: the
+    file is written outside PlexMind. "present" means it is running now,
+    "ready" that it can take a task (its CLI is installed and signed in)."""
+    empty = {"present": False, "ready": False, "signed_in": False, "cli": "", "state": "", "note": "",
+             "task": "", "models": [], "allowance": [], "updated": 0}
+    try:
+        path = agent_dir() / "status.json"
+        if path.stat().st_size > 200_000:
+            return empty
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return empty
+    if not isinstance(raw, dict):
+        return empty
+    updated = raw.get("updated")
+    updated = int(updated) if isinstance(updated, (int, float)) and not isinstance(updated, bool) else 0
+    now = time.time() if now is None else now
+    present = 0 <= now - updated <= AGENT_FRESH_SECONDS
+    models = []
+    for item in raw.get("models") if isinstance(raw.get("models"), list) else []:
+        if isinstance(item, dict) and isinstance(item.get("id"), str) and AGENT_MODEL.fullmatch(item["id"]):
+            models.append({"id": item["id"], "name": _text(item.get("name"), 80) or item["id"]})
+    allowance = []
+    for item in raw.get("allowance") if isinstance(raw.get("allowance"), list) else []:
+        left = item.get("remaining_pct") if isinstance(item, dict) else None
+        if isinstance(left, (int, float)) and not isinstance(left, bool) and 0 <= left <= 100:
+            allowance.append({"group": _text(item.get("group"), 60), "window": _text(item.get("window"), 20),
+                              "remaining_pct": int(left), "resets": _text(item.get("resets"), 40)})
+    signed_in = raw.get("signed_in") is True
+    cli = _text(raw.get("cli"), 40)
+    state = _text(raw.get("state"), 20)
+    return {"present": present, "signed_in": signed_in, "cli": cli,
+            "ready": present and signed_in and bool(cli) and state not in ("setup", "stopped"),
+            "state": state, "note": _text(raw.get("note"), 300),
+            "task": _text(raw.get("task"), 100), "models": models[:60], "allowance": allowance[:12],
+            "updated": updated}
 
 
 def stamp() -> tuple | None:
@@ -106,6 +177,25 @@ def _model_problem(model: str) -> str | None:
     return None
 
 
+def _agent_model_problem(model: str) -> str | None:
+    if not AGENT_MODEL.fullmatch(model):
+        return "The agent's model must be one of the names its CLI lists, such as gemini-4-hydrogen-medium"
+    return None
+
+
+def _reserve(value) -> int | None:
+    """A share of the allowance to leave alone, or None when it is not one."""
+    if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= 95:
+        return None
+    return value
+
+
+def _jobs_problem(jobs) -> str | None:
+    if not isinstance(jobs, dict) or any(job not in JOBS or where not in WHERE[job] for job, where in jobs.items()):
+        return "jobs must map " + " and ".join(f"{job} to {' or '.join(WHERE[job])}" for job in JOBS)
+    return None
+
+
 def saved() -> dict:
     """What the dashboard saved, checked again as it is read: a hand-edited
     or damaged file must not put a line break into a header or a job on a
@@ -128,9 +218,14 @@ def saved() -> dict:
         out["api_key"] = key.strip()
     jobs = raw.get("jobs")
     if isinstance(jobs, dict):
-        chosen = {job: where for job, where in jobs.items() if job in JOBS and where in ("local", "cloud")}
+        chosen = {job: where for job, where in jobs.items() if job in JOBS and where in WHERE[job]}
         if chosen:
             out["jobs"] = chosen
+    agent_model = raw.get("agent_model")
+    if isinstance(agent_model, str) and AGENT_MODEL.fullmatch(agent_model.strip()):
+        out["agent_model"] = agent_model.strip()
+    if _reserve(raw.get("agent_reserve_pct")) is not None:
+        out["agent_reserve_pct"] = raw["agent_reserve_pct"]
     return out
 
 
@@ -167,7 +262,17 @@ def _in_effect(kept: dict, environ) -> dict:
         "api_key": key,
         "key_source": "settings" if kept.get("api_key") else "environment" if env_key else "",
         "jobs": {**DEFAULT_JOBS, **kept.get("jobs", {})},
+        "agent_model": kept.get("agent_model", ""),
+        "agent_reserve_pct": kept.get("agent_reserve_pct", DEFAULT_AGENT_RESERVE),
     }
+
+
+def _where(conf: dict) -> dict:
+    """{job: "local", "cloud" or "agent"} as it takes effect: cloud needs a
+    key. A job set to the agent stays there when the agent is away; the run
+    then stops and says so, rather than start llama.cpp unasked."""
+    return {job: "agent" if conf["jobs"].get(job) == "agent"
+            else "cloud" if conf["api_key"] and conf["jobs"].get(job) == "cloud" else "local" for job in JOBS}
 
 
 def route(job: str, environ=None) -> dict:
@@ -176,6 +281,18 @@ def route(job: str, environ=None) -> dict:
     cloud = bool(conf["api_key"]) and conf["jobs"].get(job) == "cloud"
     return {"cloud": cloud, "api_url": conf["api_url"], "model": conf["model"],
             "api_key": conf["api_key"] if cloud else "", "host": host(conf["api_url"])}
+
+
+def where(environ=None) -> dict:
+    """{job: "local", "cloud" or "agent"} for every job."""
+    return _where(configured(environ))
+
+
+def agent_route(environ=None) -> dict:
+    """The agent's own settings: its model ("" for the CLI's default) and the
+    share of its allowance it leaves alone."""
+    conf = configured(environ)
+    return {"model": conf["agent_model"], "reserve_pct": conf["agent_reserve_pct"]}
 
 
 def routes(environ=None) -> dict:
@@ -199,6 +316,8 @@ def public(environ=None) -> dict:
         "key_hint": key[-4:] if len(key) >= 16 else "",
         "jobs": conf["jobs"],
         "cloud_jobs": {job: bool(key) and conf["jobs"].get(job) == "cloud" for job in JOBS},
+        "where": _where(conf),
+        "agent": {**agent_status(), "model": conf["agent_model"], "reserve_pct": conf["agent_reserve_pct"]},
     }
 
 
@@ -225,12 +344,31 @@ def _merged(update: dict, environ) -> dict:
         if wrong:
             raise ValueError(wrong)
         kept[name] = value
+    agent_model = update.get("agent_model")
+    if agent_model is not None:
+        if not isinstance(agent_model, str):
+            raise ValueError("agent_model must be text")
+        agent_model = agent_model.strip()
+        if not agent_model:
+            kept.pop("agent_model", None)
+        elif _agent_model_problem(agent_model):
+            raise ValueError(_agent_model_problem(agent_model))
+        else:
+            kept["agent_model"] = agent_model
+    reserve = update.get("agent_reserve_pct")
+    if reserve is not None:
+        if _reserve(reserve) is None:
+            raise ValueError("The share of the allowance to leave alone must be a whole number from 0 to 95")
+        kept["agent_reserve_pct"] = reserve
     jobs = update.get("jobs")
     if jobs is not None:
-        if not isinstance(jobs, dict) or any(
-                job not in JOBS or where not in ("local", "cloud") for job, where in jobs.items()):
-            raise ValueError(f"jobs must map {', '.join(JOBS)} to local or cloud")
+        if _jobs_problem(jobs):
+            raise ValueError(_jobs_problem(jobs))
+        newly_agent = [job for job, to in jobs.items() if to == "agent" and before["jobs"].get(job) != "agent"]
         kept["jobs"] = {**kept.get("jobs", {}), **jobs}
+        if newly_agent and not agent_status()["ready"]:
+            raise ValueError("No signed-in agent was found. Start the PlexMind agent container and sign in to its "
+                             "CLI first (docs/CONFIGURATION.md, Agent)")
     after = _in_effect(kept, environ)
     # A key belongs to the provider it was entered for. Without this, changing
     # only the address would hand the key already here to whoever runs the new
@@ -279,8 +417,11 @@ def _export(job: str, header_file: str) -> int:
     if job not in JOBS:
         print(f"Unknown job {job}; one of: {', '.join(JOBS)}", file=sys.stderr)
         return 2
-    where = route(job)
-    if not where["cloud"]:
+    if where().get(job) == "agent":
+        print(f"agent\n\n{agent_route()['model']}\nthe agent")
+        return 0
+    where_to = route(job)
+    if not where_to["cloud"]:
         print("local\n\n\n")
         return 0
     # Never through a link: /tmp is shared, and this runs as root.
@@ -293,8 +434,8 @@ def _export(job: str, header_file: str) -> int:
     with os.fdopen(handle, "w", encoding="ascii") as stream:
         if hasattr(os, "fchmod"):
             os.fchmod(stream.fileno(), 0o600)  # it may have existed with other permissions
-        stream.write(f"Authorization: Bearer {where['api_key']}\n")
-    print(f"cloud\n{where['api_url']}\n{where['model']}\n{where['host']}")
+        stream.write(f"Authorization: Bearer {where_to['api_key']}\n")
+    print(f"cloud\n{where_to['api_url']}\n{where_to['model']}\n{where_to['host']}")
     return 0
 
 

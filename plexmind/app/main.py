@@ -130,8 +130,11 @@ async def lifespan(app: FastAPI):
         problem = await llm_client.cloud_problem()
         print(f"The cloud API does {' and '.join(sent)}: {llm_client.LLM_MODEL} @ {llm_client.LLM_API_URL}"
               + (f". WARNING: {problem}. Those jobs will fail until resolved." if problem else " (ready)."))
+    if llm_client.where().get("translation") == "agent":
+        print("Translation is handed to the agent (Antigravity CLI), "
+              + ("which is ready." if llm_client.agent()["ready"] else "which is NOT ready: translation will stop until it is."))
     if llm_client.CLOUD:
-        if not cloud_jobs.get("translation"):
+        if not cloud_jobs.get("translation") and llm_client.where().get("translation") != "agent":
             print(f"Translation keeps using llama.cpp ({llm_client.current_model()}).")
     elif not ok and llama_lifecycle.ON_DEMAND:
         print(f"llama.cpp is on standby; it starts on demand ({llm_client.current_model()}).")
@@ -672,6 +675,8 @@ async def health():
     # Which jobs the cloud API does, as saved on the dashboard since last asked.
     cloud_jobs = llm_client.cloud_jobs()
     uses_cloud = any(cloud_jobs.values())
+    where = llm_client.where()
+    agent = llm_client.agent() if "agent" in where.values() else None
     llm_ok, whisper, plex = await asyncio.gather(
         llm_client.recommendations_ready(),
         _whisper_health(),
@@ -705,7 +710,8 @@ async def health():
         # translation uses: all the same unless a job is sent to a cloud API.
         "llm": llm_client.recommendation_model(),
         "llm_local": llm_client.current_model(),
-        "llm_translation": llm_client.LLM_MODEL if cloud_jobs.get("translation") else llm_client.current_model(),
+        "llm_translation": (agent["model"] or "Antigravity CLI") if where.get("translation") == "agent"
+        else llm_client.LLM_MODEL if cloud_jobs.get("translation") else llm_client.current_model(),
         "llm_ready": llm_ok,
         "llm_state": llm_state,
         "llm_on_demand": llama_lifecycle.ON_DEMAND and not llm_client.CLOUD,
@@ -715,6 +721,11 @@ async def health():
         "llm_cloud_host": llm_client.cloud_host() if uses_cloud else None,
         "llm_cloud_model": llm_client.LLM_MODEL if uses_cloud else None,
         "llm_error": llm_error,
+        # Where each job goes: "local", "cloud" or "agent". llm_agent is set
+        # while a job is handed to the agent: whether it can work, and why not.
+        "llm_where": where,
+        "llm_agent": {"ready": agent["ready"], "note": agent["note"], "cli": agent["cli"], "model": agent["model"]}
+        if agent else None,
         "whisper": whisper,
         "scripts": scripts,
         "recommendation_worker_ready": recommendation_worker_ready,
@@ -1007,7 +1018,11 @@ class CloudSettings(BaseModel):
     api_url: str | None = Field(None, max_length=400)
     model: str | None = Field(None, max_length=300)
     api_key: str | None = Field(None, max_length=600)
-    jobs: dict[Literal["recommendations", "translation"], Literal["local", "cloud"]] | None = None
+    jobs: dict[Literal["recommendations", "translation"], Literal["local", "cloud", "agent"]] | None = None
+    # The agent (Antigravity CLI in its companion container): its model, ""
+    # for the CLI's own default, and the share of its allowance left alone.
+    agent_model: str | None = Field(None, max_length=100)
+    agent_reserve_pct: int | None = Field(None, ge=0, le=95)
 
 
 async def _cloud_status() -> dict:
@@ -1045,7 +1060,8 @@ async def check_cloud_llm_settings(request: Request, body: CloudSettings):
     """Ask the provider whether an address, key and model work: the values
     given, and the saved ones for the rest. Nothing is saved."""
     try:
-        candidate = llm_client.llm_route.preview(body.model_dump(exclude_none=True, exclude={"jobs"}))
+        candidate = llm_client.llm_route.preview(
+            body.model_dump(exclude_none=True, exclude={"jobs", "agent_model", "agent_reserve_pct"}))
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     host = llm_client.llm_route.host(candidate["api_url"])

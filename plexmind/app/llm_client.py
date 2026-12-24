@@ -123,8 +123,18 @@ def cloud_jobs() -> dict:
     return {**CLOUD_JOBS, "recommendations": CLOUD}
 
 
+def where() -> dict:
+    """{job: "local", "cloud" or "agent"}, as the settings stand now."""
+    return llm_route.where()
+
+
+def agent() -> dict:
+    """The agent companion's state and its settings, for /health."""
+    return {**llm_route.agent_status(), **llm_route.agent_route()}
+
+
 def cloud_settings() -> dict:
-    """The cloud settings for the dashboard, without the key."""
+    """The cloud and agent settings for the dashboard, without the key."""
     return llm_route.public()
 
 

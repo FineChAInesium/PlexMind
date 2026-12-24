@@ -1,0 +1,36 @@
+# The agent companion (optional): runs scripts/agent_runner.py, which hands
+# PlexMind's subtitle translation tasks to Google's Antigravity CLI on the
+# owner's own Antigravity plan. A container of its own because Google ships the
+# CLI for glibc only (PlexMind's image is Alpine), and so that the CLI's
+# sign-in lives where PlexMind's container cannot read it.
+#
+# The CLI is not in this image: the runner fetches it from Google, with
+# Google's installer, at first start. See docs/CONFIGURATION.md, Agent.
+FROM python:3.12-slim@sha256:dd29372629eeba2dd003fd9e9d35a5b8236c44727875a0364254b5127af88e65
+
+# curl and ca-certificates are what Google's installer needs; tini passes the
+# stop signal on to the runner.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates curl tini \
+    && rm -rf /var/lib/apt/lists/* \
+    && useradd --uid 1000 --user-group --create-home --home-dir /home/agent --shell /usr/sbin/nologin agent \
+    && mkdir -p /work /opt/plexmind-agent \
+    && chown agent:agent /work
+
+COPY scripts/agent_runner.py /opt/plexmind-agent/agent_runner.py
+
+# The CLI installs into its user's home and keeps its sign-in there; the
+# volume keeps both across updates of this image.
+ENV HOME=/home/agent \
+    PATH=/home/agent/.local/bin:/usr/local/bin:/usr/bin:/bin \
+    AGENT_WORK_DIR=/work \
+    AGY_CLI_DISABLE_AUTO_UPDATE=true \
+    PYTHONUNBUFFERED=1 \
+    PYTHONDONTWRITEBYTECODE=1
+VOLUME ["/home/agent"]
+WORKDIR /work
+
+# Started as root, the runner makes /work and the home its own and becomes
+# PUID:PGID (1000:1000 unless set) before it does anything else.
+ENTRYPOINT ["tini", "--"]
+CMD ["python3", "/opt/plexmind-agent/agent_runner.py"]

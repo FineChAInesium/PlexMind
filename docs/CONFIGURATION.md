@@ -111,6 +111,44 @@ Transcription (Whisper) and the Model Trial always run on this server.
 - `LLM_API_KEY`, `LLM_API_URL` and `LLM_MODEL` do the same from `.env`; a value saved on the dashboard wins. With only the variables set, recommendations go to the cloud API and translation stays local.
 - When the provider rejects the key, has no credit left or keeps answering with a rate limit, a translation run stops and says so in its log; the files it had not finished are not marked failed.
 
+## Agent
+
+Subtitle translation has a third choice beside Local and Cloud: **Agent**. PlexMind then hands each subtitle file, whole, to Google's Antigravity CLI (`agy`), which translates it on your own Antigravity plan. No API key is involved. The CLI runs in a small companion container, signed in with your Google account; PlexMind never sees that sign-in.
+
+It suits new episodes as they arrive. It does not suit a backlog: in a trial, one half-hour episode in one language took about four minutes and about 2.6% of the plan's 5-hour allowance (0.65% of the weekly one). That is your allowance for your own Antigravity work too.
+
+Set it up once:
+
+1. Start the companion. With Compose: `docker compose --profile agent up -d agent`. On Unraid or plain Docker:
+
+   ```bash
+   docker run -d --name plexmind-agent --restart unless-stopped \
+     --cap-drop ALL --cap-add CHOWN --cap-add DAC_OVERRIDE --cap-add KILL --cap-add SETGID --cap-add SETUID \
+     --security-opt no-new-privileges:true \
+     -e PUID=99 -e PGID=100 \
+     -v /mnt/user/appdata/plexmind-suite/data/agent:/work \
+     -v plexmind-agent-home:/home/agent \
+     ghcr.io/finechainesium/plexmind:agent
+   ```
+
+   `/work` is the `agent` folder inside PlexMind's data folder; it is the only thing the two containers share. At first start the companion fetches the CLI from Google with Google's own installer (about 130 MB), into its home volume.
+2. Sign in, yourself: `docker exec -it plexmind-agent agy login --no-browser`, and follow what it prints. The sign-in stays in the companion's home volume.
+3. On the dashboard, **Settings > Cloud AI** now shows an **Agent** box and a third side on the Subtitle translation switch. Pick Agent, choose a model if you want one other than the CLI's default, and save.
+
+How it behaves:
+
+- One file is one task. PlexMind writes the cues and the instructions into `data/agent/tasks/`, the CLI writes its translation there, and PlexMind checks every line as it checks its own model's: a line that fails keeps its source text, and a file with too many of those fails (`TRANSLATION_MAX_FALLBACK_PCT`).
+- What is sent to Google: the subtitle lines, and what Plex says about the film or episode (title, plot summary, genres, character names).
+- Like Cloud, an Agent run takes no GPU lock and does not start llama.cpp.
+- **Allowance to keep free** (25% unless changed): while less than that share of the 5-hour or weekly allowance is left, the companion takes no task and the translation run stops, without marking files failed. The same happens when the CLI is signed out or the companion is not running. Nothing falls back to llama.cpp on its own; switch translation back to Local for that.
+- One task at a time, with a pause after each (`AGENT_TASK_PAUSE_SECONDS`, 30). Paid credits beyond the plan stay off (`useG1Credits` is written as `false` in the CLI's settings at first start; after that the settings file is yours).
+- The CLI runs with a fixed command and prompt. Its settings deny shell commands and anything in its own home folder, and allow file reads and writes under `/work` only. The companion gets no Docker socket, no media folders and none of PlexMind's other data.
+- Recommendations cannot go to the agent: they are many small requests, which is not what the CLI is for.
+
+Google's terms for Antigravity apply to your use of it. They allow running the unmodified CLI in headless mode from your own scripts on your own plan, which is what the companion does; they forbid using the plan's sign-in in other software, sharing a plan, and using the CLI as a general model proxy. PlexMind keeps to that: it never reads or forwards the sign-in, and only hands the CLI whole-file tasks. Check the current terms yourself before relying on this: [terms](https://antigravity.google/terms), [FAQ](https://antigravity.google/docs/faq).
+
+Companion settings (environment of the `plexmind-agent` container): `PUID`/`PGID` (the user it runs as; 1000/1000), `AGENT_TASK_PAUSE_SECONDS` (30), `AGENT_RESERVE_PCT` (25, used when PlexMind names none), `AGENT_TASK_MAX_AGE_HOURS` (6), `AGENT_INSTALL_CLI` (1; 0 never fetches the CLI). On PlexMind's side, `AGENT_TASK_TIMEOUT_MINUTES` (30) is how long one file may take.
+
 ## Every setting, with its default
 
 ```

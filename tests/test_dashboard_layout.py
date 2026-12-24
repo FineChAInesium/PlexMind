@@ -120,6 +120,28 @@ class DashboardLayoutTests(unittest.TestCase):
         for rule in (".inline-flex", ".bg-violet-600", r".hover\:bg-slate-800:hover", r".bg-slate-900\/70", r".py-1\.5", ".text-amber-300", ".text-emerald-300"):
             self.assertIn(rule, css)
 
+    def test_agent_is_a_third_side_for_translation_only(self):
+        settings = section("settings")
+        # Hidden until an agent container answers, or translation is set to it.
+        self.assertIn('<div id="agent-box" class="hidden ', settings)
+        for wanted in ('id="agent-state"', 'id="agent-model"', 'id="agent-reserve" type="number" min="0" max="95"'):
+            self.assertIn(wanted, settings)
+        # The box says whose account is used and what goes to Google.
+        self.assertIn("signed in with your Google account inside the agent container", settings)
+        self.assertIn("go to Google", settings)
+        rows = SCRIPT.split("const CLOUD_JOB_ROWS = [", 1)[1].split("];", 1)[0]
+        self.assertEqual(re.findall(r"\{ id: '([a-z]+)', name: '[^']+', agent: true", rows), ["translation"])
+        self.assertEqual(SCRIPT.count("side(row, 'agent', 'Agent')"), 1)
+        self.assertIn("row.agent && agentShown() ? side(row, 'agent', 'Agent') : ''", SCRIPT)
+        route = (ROOT / "scripts" / "llm_route.py").read_text(encoding="utf-8")
+        self.assertIn('WHERE = {"recommendations": ("local", "cloud"), "translation": ("local", "cloud", "agent")}', route)
+        # The page never asks for, shows or sends a Google sign-in.
+        for field in ("agent_model", "agent_reserve_pct"):
+            self.assertIn(f"body.{field} = ", SCRIPT)
+        box = settings.split('id="agent-box"', 1)[1].split('id="cloud-api-url"', 1)[0]
+        self.assertNotIn('type="password"', box)
+        self.assertEqual(re.findall(r'<(?:input|select) id="([a-z-]+)"', box), ["agent-model", "agent-reserve"])
+
     def test_stylesheet_was_rebuilt_for_the_markup(self):
         # The image does not build the CSS: a class used in the page and missing
         # from styles.css shows unstyled. These came with the new layout.

@@ -72,9 +72,20 @@ class BlastRadiusTests(unittest.TestCase):
         workflow = (ROOT / ".github/workflows/docker-publish.yml").read_text()
         self.assertNotIn("plexmind-scripts", workflow)
         self.assertNotIn("plexmind-docker-broker", workflow)
-        self.assertEqual(workflow.count("file: Dockerfile"), 2)
-        self.assertEqual(workflow.count("docker/build-push-action@"), 2)
-        self.assertEqual(workflow.count("anchore/scan-action@"), 1)
+        # PlexMind itself stays one image. The optional agent companion is the
+        # only other one, built in a job of its own after PlexMind's is out;
+        # each is built to be scanned, scanned, then built again to be pushed.
+        plexmind, agent = workflow.split("\n  agent-image:\n")
+        self.assertIn("needs: build-and-push", agent)
+        self.assertEqual(plexmind.count("file: Dockerfile\n"), 2)
+        self.assertEqual(agent.count("file: Dockerfile.agent\n"), 2)
+        for job in (plexmind, agent):
+            self.assertEqual(job.count("docker/build-push-action@"), 2)
+            self.assertEqual(job.count("anchore/scan-action@"), 1)
+            self.assertLess(job.index("anchore/scan-action@"), job.index("push: true"))
+        # The agent never takes PlexMind's tags.
+        self.assertIn("flavor: latest=false", agent)
+        self.assertNotIn("type=raw,value=latest", agent)
 
     def test_broker_exposes_only_fixed_gpu_probe(self):
         source = (ROOT / "scripts/docker_broker.py").read_text()
