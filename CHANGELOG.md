@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v1.0.13 - 2026-12-24
 
 - A task that finished is no longer shown as "interrupted". The job controller noticed that a script had ended only when something asked for its state, and the dashboard asks only while its tab is in view. A library audit that ended with nobody watching stayed listed as running, and was labelled "interrupted" if the container was stopped or updated before the dashboard was next opened. The controller now records each job's result the moment it ends.
   - The "Last run" time is the time the job ended. It used to be the time of the next request after that: up to 15 minutes late for transcription and translation, and any length of time for the other tasks.
