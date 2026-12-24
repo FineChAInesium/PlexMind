@@ -17,6 +17,8 @@ class ControlPlane:
 
     def __init__(self, translating=True):
         self.translating = translating
+        # A translation sent to the cloud API holds the media lock only.
+        self.translation_on_cloud = False
         self.calls = []
 
     async def launch(self, job, *args):
@@ -37,6 +39,9 @@ class ControlPlane:
     def held_lock(self):
         return "plexmind_media_mutation.lock" if self.translating else None
 
+    def gpu_lock_held(self):
+        return self.translating and not self.translation_on_cloud
+
 
 @pytest.fixture
 def plane(tmp_path):
@@ -48,6 +53,7 @@ def plane(tmp_path):
             patch.object(scheduler, "_SCRIPT_STOPPER", control.stop), \
             patch.object(scheduler, "_SCRIPT_STATUS", control.status), \
             patch.object(scheduler, "_held_script_lock", control.held_lock), \
+            patch.object(scheduler, "_gpu_lock_held", control.gpu_lock_held), \
             patch.object(scheduler, "_sustained_gpu_info", AsyncMock(return_value=IDLE)), \
             patch.object(scheduler, "TRANSCRIBE_START_HOUR", 0), \
             patch.object(scheduler, "TRANSCRIBE_END_HOUR", 0), \
@@ -188,6 +194,19 @@ def test_cloud_batch_leaves_translation_running(plane):
     launcher = MagicMock(return_value="job1")
     with patch.object(llm_client, "CLOUD", True), \
             patch.object(scheduler, "_RECOMMENDATION_LAUNCHER", launcher):
+        asyncio.run(scheduler._scheduled_run())
+    launcher.assert_called_once_with("monthly_cron")
+    assert plane.calls == []
+    assert plane.translating is True
+    assert "translation_paused" not in scheduler._load_schedule_state()
+
+
+def test_a_translation_on_the_cloud_api_is_not_paused_for_a_local_batch(plane):
+    # The batch on llama.cpp needs the GPU lock; a translation sent to the
+    # cloud API does not hold it, so both run.
+    plane.translation_on_cloud = True
+    launcher = MagicMock(return_value="job1")
+    with patch.object(scheduler, "_RECOMMENDATION_LAUNCHER", launcher):
         asyncio.run(scheduler._scheduled_run())
     launcher.assert_called_once_with("monthly_cron")
     assert plane.calls == []

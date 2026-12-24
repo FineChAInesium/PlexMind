@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+- Cloud AI is now set on the dashboard, with a Local/Cloud switch per job. Settings has a Cloud AI card: the provider's API address, its key and the model, and one switch each for Recommendations and Subtitle translation. Any provider with an OpenAI-compatible chat API works. Everything stays on this server until a job is switched to Cloud.
+  - Subtitle translation can be sent to the cloud API, which it could not before. A translation run on Cloud takes no GPU lock and does not start llama.cpp, so a recommendation batch on llama.cpp runs beside it and the monthly batch no longer pauses it. It still takes the media lock, so it does not run beside transcription or maintenance.
+  - What a job on Cloud sends: recommendations send what `LLM_API_KEY` already sent (watched titles, likes, dislikes and notes, and the library titles to choose from; no account names); translation sends the subtitle lines and what Plex says about the film or episode (title, plot summary, genres, character names). Transcription (Whisper) and the Model Trial always run on this server.
+  - The key is kept in `data/llm_cloud.json`, readable by PlexMind only, and is never sent back to the browser: the page shows whether one is set and its last four characters. A key is tied to the address it was entered for. Changing the address to another host asks for that host's key, so a saved key cannot be collected by pointing PlexMind somewhere else; the key in `LLM_API_KEY` is likewise only used with the server's own `LLM_API_URL`.
+  - `LLM_API_KEY`, `LLM_API_URL` and `LLM_MODEL` keep working and mean what they did: with only those set, recommendations go to the cloud API and translation stays local. A value saved on the dashboard wins over them.
+  - A change applies without a restart: recommendations at the next request or batch, translation at its next run. A job that is running finishes where it started.
+  - The Test button asks the provider whether the address, key and model work, before anything is saved.
+  - Translation on Cloud leaves out what only llama.cpp understands, waits out a rate limit, asks again without sampling settings for a model that refuses them, and stops the run, without marking files failed, when the provider turns the account away (a rejected key, no credit, a lasting rate limit). The key is passed to `curl` in a file, never on a command line.
+  - Not checked: a complete translation or recommendation through a real provider. The requests were run against a stand-in provider in the tests, and no real key was used.
+
 ## v1.0.13 - 2026-12-24
 
 - A task that finished is no longer shown as "interrupted". The job controller noticed that a script had ended only when something asked for its state, and the dashboard asks only while its tab is in view. A library audit that ended with nobody watching stayed listed as running, and was labelled "interrupted" if the container was stopped or updated before the dashboard was next opened. The controller now records each job's result the moment it ends.

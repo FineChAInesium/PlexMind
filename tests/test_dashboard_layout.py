@@ -97,6 +97,29 @@ class DashboardLayoutTests(unittest.TestCase):
             self.assertIn(f'data-sched-summary="{job}"', maintenance)
             self.assertIn(f'data-last-run="{job}"', maintenance)
 
+    def test_cloud_ai_has_a_switch_for_every_job_the_server_routes(self):
+        settings = section("settings")
+        for wanted in ('id="cloud-form"', 'id="cloud-jobs"', 'id="cloud-api-url"', 'id="cloud-model"', 'id="cloud-test"'):
+            self.assertIn(wanted, settings)
+        # The key is typed into a password field and never put back into it.
+        self.assertIn('id="cloud-api-key" type="password"', settings)
+        self.assertIn("document.getElementById('cloud-api-key').value = '';", SCRIPT)
+        self.assertNotIn("data.api_key", SCRIPT)
+        rows = SCRIPT.split("const CLOUD_JOB_ROWS = [", 1)[1].split("];", 1)[0]
+        route = (ROOT / "scripts" / "llm_route.py").read_text(encoding="utf-8")
+        known = re.findall(r'"([a-z]+)": "(?:cloud|local)"', route.split("DEFAULT_JOBS = {", 1)[1].split("}", 1)[0])
+        self.assertEqual(re.findall(r"\{ id: '([a-z]+)'", rows), known)
+        # Each switch has exactly two sides, and says what leaves the server.
+        self.assertEqual(SCRIPT.count("side(row, 'local', 'Local')"), 1)
+        self.assertEqual(SCRIPT.count("side(row, 'cloud', 'Cloud')"), 1)
+        self.assertEqual(rows.count("sends: 'On Cloud, "), len(known))
+        for path in ("/api/llm/cloud`", "'/api/llm/cloud'", "'/api/llm/cloud/test'"):
+            self.assertIn(path, SCRIPT)
+        # The classes the switch is drawn with are in the built stylesheet.
+        css = (STATIC / "css" / "styles.css").read_text(encoding="utf-8")
+        for rule in (".inline-flex", ".bg-violet-600", r".hover\:bg-slate-800:hover", r".bg-slate-900\/70", r".py-1\.5", ".text-amber-300", ".text-emerald-300"):
+            self.assertIn(rule, css)
+
     def test_stylesheet_was_rebuilt_for_the_markup(self):
         # The image does not build the CSS: a class used in the page and missing
         # from styles.css shows unstyled. These came with the new layout.

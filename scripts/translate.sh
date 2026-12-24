@@ -3,7 +3,8 @@
 # translate.sh — SRT Translation Backfill via llama.cpp LLM
 # Version: 1.0.13 — PlexMind release line
 #
-# Finds .en.srt files, translates to target languages using llama.cpp's OpenAI-compatible chat API.
+# Finds .en.srt files, translates to target languages using llama.cpp's OpenAI-compatible chat API,
+# or a cloud API with the same protocol when Settings sends translation there (llm_route.py).
 # A video with no .en.srt is translated from an English text subtitle inside the
 # file or held by Plex, if it has one (see subtitle_inventory.py).
 # Sends TRANSLATION_BATCH_CUES consecutive cues per request as a JSON array and
@@ -64,7 +65,58 @@ mkdir -p "$(dirname "$LOG_FILE")"
 prepare_log_file
 acquire_lock "/tmp/translation_backfill.lock"
 acquire_lock "${DATA_DIR}/plexmind_media_mutation.lock"
-acquire_lock "${DATA_DIR}/plexmind_gpu.lock"
+
+# --- WHERE TRANSLATION IS SENT ---
+# llama.cpp, or a cloud API when Settings (Cloud AI) or LLM_API_KEY sends
+# translation there; llm_route.py holds the rules. Decided once, for the whole
+# run: a cloud run takes no GPU lock and starts no llama.cpp, so it cannot
+# change sides halfway. A change in Settings applies from the next run.
+LLM_CLOUD=0
+LLM_NAME="llama.cpp"
+CHAT_URL="$LLAMA_CPP_API_URL"
+MODELS_URL="${LLAMA_CPP_API_URL%/v1/chat/completions}/v1/models"
+CHAT_MODEL="$LLAMA_CPP_MODEL"
+# The cloud API's Authorization header, for `curl -H @file`: the key is never
+# on a command line, where any process in the container could read it. mktemp
+# makes the file new and readable by this user only.
+LLM_AUTH_FILE=$(mktemp /tmp/llm_cloud_auth.XXXXXX) || LLM_AUTH_FILE=""
+CURL_AUTH=()
+# Set once the provider has refused a request for its sampling settings and
+# then taken it without them: some hosted models accept only their defaults.
+CLOUD_PLAIN_SAMPLING=0
+# HTTP status of the last request, for telling a refusal of the account (key,
+# credit, rate limit) from a problem with one file. A 403 can be either: some
+# providers answer it for one line their moderation refuses, so it counts
+# against the account only after several in a row with nothing accepted between.
+LAST_HTTP_STATUS=""
+CLOUD_FORBIDDEN_STREAK=0
+
+resolve_llm_route() {
+    local answer mode url model host
+    if [ -z "$LLM_AUTH_FILE" ] || ! answer=$(umask 077; python3 "${SCRIPT_DIR}/llm_route.py" export translation "$LLM_AUTH_FILE" 2>/dev/null); then
+        log "WARNING: The cloud AI settings could not be read; translation uses llama.cpp."
+        return 0
+    fi
+    { IFS= read -r mode; IFS= read -r url; IFS= read -r model; IFS= read -r host; } <<< "$answer"
+    if [ "$mode" != "cloud" ] || [ -z "$url" ] || [ -z "$model" ] || [ ! -s "$LLM_AUTH_FILE" ]; then
+        return 0
+    fi
+    LLM_CLOUD=1
+    LLM_NAME="${host:-the cloud API}"
+    CHAT_URL="${url%/}/chat/completions"
+    MODELS_URL="${url%/}/models"
+    # OpenRouter lists its models to anyone, so that list says nothing about
+    # the key; this address does (llm_client.check_cloud asks it too).
+    case "$host" in openrouter.ai|*.openrouter.ai) MODELS_URL="${url%/}/key" ;; esac
+    CHAT_MODEL="$model"
+    CURL_AUTH=(-H "@${LLM_AUTH_FILE}")
+}
+trap '[ -z "$LLM_AUTH_FILE" ] || rm -f "$LLM_AUTH_FILE"' EXIT
+resolve_llm_route
+# Nothing is kept in /tmp for a local run.
+if [ "$LLM_CLOUD" -eq 0 ] && [ -n "$LLM_AUTH_FILE" ]; then rm -f "$LLM_AUTH_FILE"; LLM_AUTH_FILE=""; fi
+# A cloud run leaves the GPU alone: recommendations on llama.cpp can run beside it.
+[ "$LLM_CLOUD" -eq 1 ] || acquire_lock "${DATA_DIR}/plexmind_gpu.lock"
 
 TEMP_JSON_PAYLOAD="/tmp/llama_cpp_payload.json"
 TEMP_RESPONSE_FILE="/tmp/llama_cpp_response.json"
@@ -104,12 +156,15 @@ get_batch_system_prompt() {
     esac
 }
 
-# The model chosen in the dashboard, picked up at the start of each file.
+# The model chosen in the dashboard, picked up at the start of each file. It
+# names a llama.cpp model, so a cloud run keeps the model it started with.
 refresh_llm_model() {
     local saved
+    [ "$LLM_CLOUD" -eq 0 ] || return 0
     saved=$(jq -r '.model // empty' "${DATA_DIR}/llm_model.json" 2>/dev/null)
     if [ -n "$saved" ] && [ "$saved" != "$LLAMA_CPP_MODEL" ]; then
         LLAMA_CPP_MODEL="$saved"
+        CHAT_MODEL="$saved"
         log "MODEL: now using ${saved}."
     fi
 }
@@ -180,8 +235,10 @@ EOF
     log "Translation Session: Scanned:${TOTAL_FILES_SCANNED} Done:${TRANSLATIONS_PROCESSED} Skip-Exist:${SKIPPED_EXISTING} Skip-Plex:${SKIPPED_PLEX} New-Fail:${FAILED_THIS_RUN} Deferred-Fail:${SKIPPED_FAILED}"
     log "Lifetime Total: ${LIFETIME_PROCESSED}"
     log "========================================================="
-    rm -f "$TEMP_JSON_PAYLOAD" "$TEMP_RESPONSE_FILE" /tmp/translation_backfill.pid 2>/dev/null
-    if [ "${LLAMA_ON_DEMAND:-0}" = "1" ]; then
+    rm -f "$TEMP_JSON_PAYLOAD" "${TEMP_JSON_PAYLOAD}.cloud" "$TEMP_RESPONSE_FILE" "$LLM_AUTH_FILE" /tmp/translation_backfill.pid 2>/dev/null
+    if [ "$LLM_CLOUD" -eq 1 ]; then
+        :  # llama.cpp was not used: nothing to count down or stop
+    elif [ "${LLAMA_ON_DEMAND:-0}" = "1" ]; then
         # Start the shared idle countdown; the recommendation worker stops
         # llama.cpp once nobody has used it for LLAMA_IDLE_STOP_MINUTES.
         touch "${DATA_DIR:-/app/data}/llama_last_used" 2>/dev/null || true
@@ -191,19 +248,120 @@ EOF
 }
 trap cleanup EXIT
 
-# --- LLAMA.CPP HEALTH CHECK ---
-health_check_llama_cpp() {
+# --- LLM HEALTH CHECK ---
+# The cloud API's answer to a signed request for its model list. Not every
+# provider has that list: only no answer at all, or a refusal of the key,
+# counts against it.
+cloud_api_status() {
+    curl -s -o /dev/null -w "%{http_code}" --connect-timeout 10 --max-time 30 \
+        ${CURL_AUTH[@]+"${CURL_AUTH[@]}"} "$MODELS_URL" 2>/dev/null
+}
+
+# 0 if the cloud API is there and takes the key, 1 if it cannot be reached,
+# 2 if it refuses the key.
+cloud_api_check() {
+    case "$(cloud_api_status)" in
+        401|403) return 2 ;;
+        ""|000) return 1 ;;
+        *) return 0 ;;
+    esac
+}
+
+health_check_llm() {
     local STATUS
-    STATUS=$(curl -s -o /dev/null -w "%{http_code}" --connect-timeout 5 "${LLAMA_CPP_API_URL%/v1/chat/completions}/v1/models" 2>/dev/null)
+    if [ "$LLM_CLOUD" -eq 1 ]; then
+        cloud_api_check; STATUS=$?
+        if [ "$STATUS" -eq 1 ]; then
+            log "HEALTH CHECK: ${LLM_NAME} cannot be reached. Waiting ${HEALTH_RETRY_SECONDS:-60}s..."
+            sleep "${HEALTH_RETRY_SECONDS:-60}"
+            cloud_api_check; STATUS=$?
+            [ "$STATUS" -ne 0 ] || log "HEALTH CHECK: ${LLM_NAME} answers again."
+        fi
+        case "$STATUS" in
+            0) return 0 ;;
+            2) log "HEALTH CHECK: ${LLM_NAME} rejected the API key. Check it under Settings > Cloud AI."; return 1 ;;
+            *) log "HEALTH CHECK: ${LLM_NAME} still cannot be reached."; return 1 ;;
+        esac
+    fi
+    STATUS=$(curl -s -o /dev/null -w "%{http_code}" --connect-timeout 5 "$MODELS_URL" 2>/dev/null)
     if [ "$STATUS" -eq 200 ]; then return 0; fi
 
     log "HEALTH CHECK: llama.cpp unresponsive (HTTP ${STATUS}). Waiting ${HEALTH_RETRY_SECONDS:-60}s..."
     sleep "${HEALTH_RETRY_SECONDS:-60}"
-    STATUS=$(curl -s -o /dev/null -w "%{http_code}" --connect-timeout 5 "${LLAMA_CPP_API_URL%/v1/chat/completions}/v1/models" 2>/dev/null)
+    STATUS=$(curl -s -o /dev/null -w "%{http_code}" --connect-timeout 5 "$MODELS_URL" 2>/dev/null)
     if [ "$STATUS" -eq 200 ]; then
         log "HEALTH CHECK: llama.cpp recovered."; return 0
     fi
     log "HEALTH CHECK: llama.cpp still down."; return 1
+}
+
+# --- LLM REQUEST ---
+# What only llama.cpp understands is taken out of a request for a cloud API:
+# chat_template_kwargs (hosted APIs refuse fields they do not know) and the
+# JSON schema (they want an object at its root, not an array; the reply is
+# checked just as strictly without it). OpenAI's newer models take
+# max_completion_tokens in place of max_tokens.
+cloud_payload() {
+    local filter='del(.chat_template_kwargs, .response_format)'
+    case "$CHAT_URL" in
+        *://api.openai.com/*) filter+=' | if has("max_tokens") then .max_completion_tokens = .max_tokens | del(.max_tokens) else . end' ;;
+    esac
+    [ "$CLOUD_PLAIN_SAMPLING" -eq 0 ] || filter+=' | del(.temperature, .seed)'
+    jq -c "$filter" "$TEMP_JSON_PAYLOAD" > "${TEMP_JSON_PAYLOAD}.cloud" \
+        && mv -f "${TEMP_JSON_PAYLOAD}.cloud" "$TEMP_JSON_PAYLOAD"
+}
+
+post_payload() {
+    HTTP_STATUS=$(curl -s -w "%{http_code}" -o "$TEMP_RESPONSE_FILE" \
+        --connect-timeout 30 --max-time 600 -X POST -H "Content-Type: application/json" \
+        ${CURL_AUTH[@]+"${CURL_AUTH[@]}"} -d @"$TEMP_JSON_PAYLOAD" "${CHAT_URL}")
+    CURL_EXIT=$?
+    LAST_HTTP_STATUS="$HTTP_STATUS"
+    case "$HTTP_STATUS" in
+        200) CLOUD_FORBIDDEN_STREAK=0 ;;
+        403) CLOUD_FORBIDDEN_STREAK=$((CLOUD_FORBIDDEN_STREAK + 1)) ;;
+    esac
+}
+
+# Sends TEMP_JSON_PAYLOAD and sets the caller's HTTP_STATUS and CURL_EXIT; the
+# reply is in TEMP_RESPONSE_FILE. With a cloud API it also waits out a rate
+# limit, and drops the sampling settings for a model that refuses them.
+llm_request() {
+    local pause tries=0
+    [ "$LLM_CLOUD" -eq 0 ] || cloud_payload
+    post_payload
+    [ "$LLM_CLOUD" -eq 1 ] || return 0
+    if [ "$CURL_EXIT" -eq 0 ] && [ "$HTTP_STATUS" = "400" ] && [ "$CLOUD_PLAIN_SAMPLING" -eq 0 ]; then
+        # The same request once more without temperature and seed.
+        CLOUD_PLAIN_SAMPLING=1
+        cloud_payload
+        post_payload
+        if [ "$CURL_EXIT" -eq 0 ] && [ "$HTTP_STATUS" = "200" ]; then
+            log "WARNING: ${LLM_NAME} refused the sampling settings for ${CHAT_MODEL}; its defaults are used from now on."
+        else
+            # It was refused for something else: sampling settings go on being sent.
+            CLOUD_PLAIN_SAMPLING=0
+        fi
+    fi
+    while [ "$CURL_EXIT" -eq 0 ] && [ "$HTTP_STATUS" = "429" ] && [ "$tries" -lt "${CLOUD_RATE_LIMIT_RETRIES:-4}" ]; do
+        tries=$((tries + 1))
+        pause=$(( ${CLOUD_RATE_LIMIT_WAIT_SECONDS:-20} * tries ))
+        log "RATE LIMIT: ${LLM_NAME} asked to slow down (HTTP 429); waiting ${pause}s (${tries}/${CLOUD_RATE_LIMIT_RETRIES:-4})."
+        sleep "$pause"
+        post_payload
+    done
+}
+
+# True when the cloud API's last answer refused the account rather than the
+# request: a rejected key, no credit left, or a rate limit that outlasted the
+# waits. Every file would fail the same way, so the run stops instead.
+cloud_refuses_account() {
+    [ "$LLM_CLOUD" -eq 1 ] || return 1
+    case "$LAST_HTTP_STATUS" in
+        401|402|429) return 0 ;;
+        403) [ "$CLOUD_FORBIDDEN_STREAK" -lt "${CLOUD_FORBIDDEN_LIMIT:-6}" ] || return 0 ;;
+    esac
+    return 1
 }
 
 # --- SOURCE NAMES ---
@@ -397,21 +555,21 @@ translate_chunk() {
             contextual_prompt+=$'\nThe previous source cue is context only. Do not translate or repeat it:\n'"${previous_dialogue}"
         fi
         # Each retry gets a larger allowance, so a long cue cut short once can
-        # still succeed; the last attempt gets all of LLAMA_CPP_MAX_TOKENS.
+        # still succeed; the last attempt gets all of LLAMA_CPP_MAX_TOKENS. So
+        # does every request to a cloud API: a hosted model that thinks before
+        # it answers needs the room, and the tight allowance is there to stop
+        # a small local model that loops.
         local max_tokens="$LLAMA_CPP_MAX_TOKENS"
-        [ "$attempt" -ge "$CHUNK_RETRY_ATTEMPTS" ] \
+        [ "$attempt" -ge "$CHUNK_RETRY_ATTEMPTS" ] || [ "$LLM_CLOUD" -eq 1 ] \
             || max_tokens=$(token_budget "${#source_dialogue}" 1 "$attempt" "$LLAMA_CPP_MAX_TOKENS")
-        jq -n --arg model "$LLAMA_CPP_MODEL" --arg sys "$contextual_prompt" --arg user_msg "$user_message" \
+        jq -n --arg model "$CHAT_MODEL" --arg sys "$contextual_prompt" --arg user_msg "$user_message" \
             --argjson max_tokens "$max_tokens" \
             --argjson temperature "$temperature" --argjson attempt "$attempt" \
             '{model: $model, stream: false, temperature: $temperature, max_tokens: $max_tokens, chat_template_kwargs: {enable_thinking: false}, messages: [{role: "system", content: $sys}, {role: "user", content: $user_msg}]}
              + (if $attempt > 1 then {seed: $attempt} else {} end)' \
             > "$TEMP_JSON_PAYLOAD"
 
-        HTTP_STATUS=$(curl -s -w "%{http_code}" -o "$TEMP_RESPONSE_FILE" \
-            --connect-timeout 30 --max-time 600 -X POST -H "Content-Type: application/json" \
-            -d @"$TEMP_JSON_PAYLOAD" "${LLAMA_CPP_API_URL}")
-        CURL_EXIT=$?
+        llm_request
         if [ "$CURL_EXIT" -eq 0 ] && [ "$HTTP_STATUS" = "200" ]; then
             # Blank lines would end the SRT cue early, so they are dropped too.
             jq -r '.choices[0].message.content // empty' < "$TEMP_RESPONSE_FILE" \
@@ -436,7 +594,9 @@ translate_chunk() {
             log "WARNING: llama.cpp could not parse the model output on attempt ${attempt}/${CHUNK_RETRY_ATTEMPTS} (HTTP ${HTTP_STATUS})."
         else
             rejection_reason="request_failed_curl_${CURL_EXIT}_http_${HTTP_STATUS:-none}"
-            log "WARNING: llama.cpp request failed on chunk attempt ${attempt}/${CHUNK_RETRY_ATTEMPTS} (curl=${CURL_EXIT}, HTTP=${HTTP_STATUS:-none})."
+            log "WARNING: ${LLM_NAME} request failed on chunk attempt ${attempt}/${CHUNK_RETRY_ATTEMPTS} (curl=${CURL_EXIT}, HTTP=${HTTP_STATUS:-none})."
+            # Asking again cannot help when the account itself is refused.
+            cloud_refuses_account && break
             # Only a failed request may be an outage worth waiting out; a
             # rejected or unparseable sample is resampled at once.
             [ "$attempt" -lt "$CHUNK_RETRY_ATTEMPTS" ] && sleep "$CHUNK_RETRY_DELAY_SECONDS"
@@ -512,8 +672,11 @@ translate_batch() {
     # A batch that runs out of tokens is redone one cue per request, so the
     # budget follows the batch's text (its JSON array) rather than a flat cap.
     per_cue_tokens=$(( LLAMA_CPP_MAX_TOKENS < 256 ? LLAMA_CPP_MAX_TOKENS : 256 ))
-    jq -n --arg model "$LLAMA_CPP_MODEL" --arg sys "$sys_prompt" --arg user_msg "$user_message" \
-        --argjson max_tokens "$(token_budget "${#sources}" "$count" 1 "$((per_cue_tokens * count))")" --argjson count "$count" \
+    # A cloud API gets the whole allowance, as in translate_chunk.
+    local batch_tokens=$((per_cue_tokens * count))
+    [ "$LLM_CLOUD" -eq 1 ] || batch_tokens=$(token_budget "${#sources}" "$count" 1 "$batch_tokens")
+    jq -n --arg model "$CHAT_MODEL" --arg sys "$sys_prompt" --arg user_msg "$user_message" \
+        --argjson max_tokens "$batch_tokens" --argjson count "$count" \
         '{model: $model, stream: false, temperature: 0.1, max_tokens: $max_tokens, chat_template_kwargs: {enable_thinking: false},
           response_format: {type: "json_schema", json_schema: {name: "subtitle_translations",
               schema: {type: "array", items: {type: "string"}, minItems: $count, maxItems: $count}}},
@@ -522,10 +685,7 @@ translate_batch() {
 
     local HTTP_STATUS CURL_EXIT finish_reason="none" summary="" validate_status=3 cue_range
     rm -f "$TEMP_RESPONSE_FILE"
-    HTTP_STATUS=$(curl -s -w "%{http_code}" -o "$TEMP_RESPONSE_FILE" \
-        --connect-timeout 30 --max-time 600 -X POST -H "Content-Type: application/json" \
-        -d @"$TEMP_JSON_PAYLOAD" "${LLAMA_CPP_API_URL}")
-    CURL_EXIT=$?
+    llm_request
     if [ "$CURL_EXIT" -eq 0 ] && [ "$HTTP_STATUS" = "200" ]; then
         jq -r '.choices[0].message.content // empty' < "$TEMP_RESPONSE_FILE" > "${batch_dir}/content.txt"
         finish_reason=$(jq -r '.choices[0].finish_reason // "unknown"' < "$TEMP_RESPONSE_FILE")
@@ -601,7 +761,7 @@ process_subtitle() {
     # Health check
     FILES_SINCE_HEALTH_CHECK=$((FILES_SINCE_HEALTH_CHECK + 1))
     if [ "$FILES_SINCE_HEALTH_CHECK" -ge "$HEALTH_CHECK_INTERVAL" ]; then
-        health_check_llama_cpp || { log "FATAL: llama.cpp unrecoverable."; exit 1; }
+        health_check_llm || { log "FATAL: ${LLM_NAME} unrecoverable."; exit 1; }
         FILES_SINCE_HEALTH_CHECK=0
     fi
 
@@ -808,9 +968,15 @@ PYEOF
             FAILED_THIS_RUN=$((FAILED_THIS_RUN+1)); touch "$FAILED_MARKER_FILE"
         fi
     else
-        # llama.cpp itself went away: that says nothing about this file.
-        if ! health_check_llama_cpp; then
-            log "FATAL: llama.cpp stopped answering; partial output kept, ${SOURCE_FILE##*/} not marked failed."
+        # The LLM itself went away: that says nothing about this file.
+        if ! health_check_llm; then
+            log "FATAL: ${LLM_NAME} stopped answering; partial output kept, ${SOURCE_FILE##*/} not marked failed."
+            exit 1
+        fi
+        # Nor does a cloud API that turns the account away: every file after
+        # this one would be marked failed for the same reason.
+        if cloud_refuses_account; then
+            log "FATAL: ${LLM_NAME} refuses requests (HTTP ${LAST_HTTP_STATUS}: the key, the account's credit or its rate limit; see Settings > Cloud AI); partial output kept, ${SOURCE_FILE##*/} not marked failed."
             exit 1
         fi
         log "ERROR: Chunk failure; partial output retained for resume."; FAILED_THIS_RUN=$((FAILED_THIS_RUN+1)); touch "$FAILED_MARKER_FILE"
@@ -863,9 +1029,9 @@ log "Schedule: launched by PlexMind; max runtime: ${MAX_RUNTIME_MINUTES:-0}m; re
 log "========================================================="
 check_dependencies curl jq python3
 
-# Wait for PlexMind to finish if it's holding the GPU
+# Wait for PlexMind to finish if it's holding the GPU (a cloud run needs none)
 PLEXMIND_SENTINEL="${DATA_DIR}/plexmind.running"
-if [ -f "$PLEXMIND_SENTINEL" ]; then
+if [ "$LLM_CLOUD" -eq 0 ] && [ -f "$PLEXMIND_SENTINEL" ]; then
     log "PlexMind is running — waiting before using llama.cpp..."
     while [ -f "$PLEXMIND_SENTINEL" ]; do
         sleep 30
@@ -879,7 +1045,11 @@ validate_media_directories || exit 1
 # Rejected-batch diagnostics are for looking into a problem, not an archive:
 # keep two weeks (they piled up to tens of thousands of files).
 find "${DATA_DIR:-/app/data}/translation-failures" -type f -name '*.json' -mtime +14 -delete 2>/dev/null || true
-if [ "${LLAMA_ON_DEMAND:-0}" = "1" ]; then
+if [ "$LLM_CLOUD" -eq 1 ]; then
+    log "LLM: translation is sent to ${LLM_NAME} (model ${CHAT_MODEL}), as set under Settings > Cloud AI. llama.cpp and the GPU are not used."
+    # Asked before the library is walked: a wrong key fails here, at once.
+    health_check_llm || { log "ERROR: ${LLM_NAME} is not ready; nothing was translated."; exit 1; }
+elif [ "${LLAMA_ON_DEMAND:-0}" = "1" ]; then
     # Hold a shared lease for the whole run so the idle reaper never stops
     # llama.cpp mid-translation (it needs the exclusive lock to stop it).
     exec {LLAMA_LEASE_FD}>>"${DATA_DIR:-/app/data}/llama_lifecycle.lock"
@@ -891,19 +1061,20 @@ else
     log "llama.cpp lifecycle is externally managed; waiting for the configured endpoint."
 fi
 
-LLAMA_READY=0
-for LLAMA_ATTEMPT in $(seq 1 "${LLAMA_STARTUP_ATTEMPTS:-60}"); do
-    if curl -sS --fail --connect-timeout 3 --max-time 5 \
-        "${LLAMA_CPP_API_URL%/v1/chat/completions}/v1/models" >/dev/null 2>&1; then
-        LLAMA_READY=1
-        log "llama.cpp API ready after ${LLAMA_ATTEMPT} probe(s)."
-        break
+if [ "$LLM_CLOUD" -eq 0 ]; then
+    LLAMA_READY=0
+    for LLAMA_ATTEMPT in $(seq 1 "${LLAMA_STARTUP_ATTEMPTS:-60}"); do
+        if curl -sS --fail --connect-timeout 3 --max-time 5 "$MODELS_URL" >/dev/null 2>&1; then
+            LLAMA_READY=1
+            log "llama.cpp API ready after ${LLAMA_ATTEMPT} probe(s)."
+            break
+        fi
+        sleep "${LLAMA_STARTUP_INTERVAL_SECONDS:-2}"
+    done
+    if [ "$LLAMA_READY" -ne 1 ]; then
+        log "ERROR: llama.cpp did not become ready after ${LLAMA_STARTUP_ATTEMPTS:-60} probes."
+        exit 1
     fi
-    sleep "${LLAMA_STARTUP_INTERVAL_SECONDS:-2}"
-done
-if [ "$LLAMA_READY" -ne 1 ]; then
-    log "ERROR: llama.cpp did not become ready after ${LLAMA_STARTUP_ATTEMPTS:-60} probes."
-    exit 1
 fi
 calculate_pending_jobs
 

@@ -1,17 +1,20 @@
 """
 LLM client for recommendations: the local llama.cpp server, or a cloud API
-that speaks the same OpenAI-compatible protocol when LLM_API_KEY is set.
+that speaks the same OpenAI-compatible protocol.
 Handles JSON parsing, fence stripping, variable-assignment prefix removal, and retries.
 
-Translation, the transcript review and the Model Trial always use llama.cpp
-with the model chosen on the dashboard (current_model); a cloud API changes
-only where recommendations are sent (recommendation_model).
+The cloud API and which jobs use it are set on the dashboard (Settings, Cloud
+AI) or with LLM_API_KEY, LLM_API_URL and LLM_MODEL; scripts/llm_route.py holds
+the rules, and translate.sh reads the same answer there. This module sends
+recommendations (recommendation_model). The Model Trial and the dashboard's
+model choice (current_model) are always llama.cpp.
 """
 import contextlib
 import json
 import logging
 import os
 import re
+import sys
 import tempfile
 import time
 from urllib.parse import urlsplit
@@ -27,23 +30,110 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
+
+def _route_module():
+    """scripts/llm_route.py: /app in the image, ../scripts in a checkout."""
+    try:
+        import llm_route
+        return llm_route
+    except ImportError:
+        import importlib.util
+        here = Path(__file__).resolve()
+        # Beside the app package (the image, started from another folder), or
+        # in the checkout's scripts folder.
+        candidates = (here.parents[1] / "llm_route.py", here.parents[2] / "scripts" / "llm_route.py")
+        path = next((p for p in candidates if p.is_file()), candidates[-1])
+        spec = importlib.util.spec_from_file_location("llm_route", path)
+        module = importlib.util.module_from_spec(spec)
+        sys.modules["llm_route"] = module
+        try:
+            spec.loader.exec_module(module)
+        except BaseException:
+            sys.modules.pop("llm_route", None)
+            raise
+        return module
+
+
+llm_route = _route_module()
+
 LLAMA_CPP_URL = os.getenv("LLAMA_CPP_URL", "http://localhost:11435")
 LLAMA_CPP_MODEL = (
     os.getenv("LLAMA_CPP_MODEL")
     or os.getenv("LLAMA_CPP_MODEL_ALIAS")
     or "gemma-4-12b-it-Q5_K_M"
 )
-# Cloud AI: set LLM_API_KEY to send recommendations to an OpenAI-compatible
-# hosted API (OpenRouter, OpenAI, Groq, ...) instead of the local llama.cpp
-# server. LLM_API_URL is the base URL including the version path; LLM_MODEL is
-# the model asked for there. The dashboard's model choice stays the llama.cpp
-# model, which translation keeps using.
-LLM_API_KEY = os.getenv("LLM_API_KEY", "").strip()
-CLOUD = bool(LLM_API_KEY)
-LLM_API_URL = os.getenv("LLM_API_URL", "https://openrouter.ai/api/v1").strip().rstrip("/")
-LLM_MODEL = os.getenv("LLM_MODEL", "").strip() or "deepseek/deepseek-v4.1-flash-1017"
+# Cloud AI: an OpenAI-compatible hosted API (OpenRouter, OpenAI, Groq, ...).
+# LLM_API_URL is the base URL including the version path; LLM_MODEL is the
+# model asked for there. These hold the settings in effect, saved ones over
+# the environment's, and are set by _apply(): refresh() brings them up to date
+# after a save on the dashboard, in this process or the other one. The
+# dashboard's model choice stays the llama.cpp model.
+LLM_API_KEY = ""
+LLM_API_URL = llm_route.DEFAULT_API_URL
+LLM_MODEL = llm_route.DEFAULT_MODEL
+CLOUD = False            # recommendations go to the cloud API
+CLOUD_JOBS: dict = {}    # {job: True when it goes to the cloud API}
 REQUEST_TIMEOUT = 180  # seconds
 _log = logging.getLogger("plexmind.llm")
+
+# Set once a cloud API has refused a request with HTTP 400 and then taken the
+# same request without the sampling settings: some hosted models accept only
+# their default temperature. Remembered so later requests skip the refusal.
+_CLOUD_DEFAULT_SAMPLING = False
+_CLOUD_CHECK: dict = {"until": 0.0, "problem": None}
+_APPLIED: tuple | None = None
+
+
+def _apply() -> None:
+    """Take the cloud settings as they are saved now."""
+    global LLM_API_KEY, LLM_API_URL, LLM_MODEL, CLOUD, CLOUD_JOBS, _APPLIED, _CLOUD_DEFAULT_SAMPLING
+    seen = llm_route.stamp()
+    conf = llm_route.configured()
+    if (conf["api_key"], conf["api_url"], conf["model"]) != (LLM_API_KEY, LLM_API_URL, LLM_MODEL):
+        # What was learned about the other provider, key or model is void.
+        _CLOUD_CHECK.update(until=0.0, problem=None)
+        _CLOUD_DEFAULT_SAMPLING = False
+    LLM_API_KEY, LLM_API_URL, LLM_MODEL = conf["api_key"], conf["api_url"], conf["model"]
+    CLOUD_JOBS = {job: bool(conf["api_key"]) and where == "cloud" for job, where in conf["jobs"].items()}
+    CLOUD = CLOUD_JOBS.get("recommendations", False)
+    _APPLIED = seen
+
+
+_apply()
+
+
+def refresh() -> None:
+    """Pick up cloud settings saved since they were last read. Called where a
+    piece of work starts (a batch, a dashboard request, a health check), never
+    in the middle of one: a batch that started on llama.cpp holds the GPU lock
+    for it and keeps its route to the end."""
+    if llm_route.stamp() != _APPLIED:
+        _apply()
+
+
+def cloud() -> bool:
+    """Whether recommendations go to the cloud API, as the settings stand now."""
+    refresh()
+    return CLOUD
+
+
+def cloud_jobs() -> dict:
+    """{job: True when it goes to the cloud API}, as the settings stand now."""
+    refresh()
+    return {**CLOUD_JOBS, "recommendations": CLOUD}
+
+
+def cloud_settings() -> dict:
+    """The cloud settings for the dashboard, without the key."""
+    return llm_route.public()
+
+
+def save_cloud_settings(update: dict) -> dict:
+    """Save a change from the dashboard (ValueError on a value that cannot be
+    used) and use it from now on."""
+    llm_route.save(update)
+    _apply()
+    return cloud_settings()
 
 
 def _api_base() -> str:
@@ -298,12 +388,6 @@ def _is_model_output_error(exc: httpx.HTTPStatusError) -> bool:
     return "peg-native" in message or "does not match the expected" in message
 
 
-# Set once a cloud API has refused a request with HTTP 400 and then taken the
-# same request without the sampling settings: some hosted models accept only
-# their default temperature. Remembered so later requests skip the refusal.
-_CLOUD_DEFAULT_SAMPLING = False
-
-
 async def generate(prompt: str, system: str | None = None, *,
                    temperature: float = 0.2, seed: int | None = None) -> str:
     """Send a recommendation prompt to llama.cpp, or to the cloud API, and return the raw text response."""
@@ -412,17 +496,20 @@ def _lists_model(ids: set, model: str) -> bool:
     return any(i in wanted or any(i.endswith("/" + w) for w in wanted) for i in ids if isinstance(i, str))
 
 
-async def _check_cloud() -> str | None:
-    host = cloud_host()
+async def check_cloud(api_url: str, api_key: str, model: str) -> str | None:
+    """What is wrong with this cloud API, key and model, or None when a
+    request to it should work. Asks the provider; nothing is remembered."""
+    host = llm_route.host(api_url)
+    headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
     try:
         async with httpx.AsyncClient(timeout=10) as client:
             if host == "openrouter.ai" or host.endswith(".openrouter.ai"):
                 # OpenRouter lists its models to anyone, with or without a
                 # key, so the list says nothing about the key. This does.
-                key = await client.get(f"{LLM_API_URL}/key", headers=_headers())
+                key = await client.get(f"{api_url}/key", headers=headers)
                 if key.status_code in (401, 403):
                     return f"{host} rejected the API key (HTTP {key.status_code})"
-            resp = await client.get(f"{LLM_API_URL}/models", headers=_headers())
+            resp = await client.get(f"{api_url}/models", headers=headers)
     except httpx.HTTPError as exc:
         return f"{host} cannot be reached ({type(exc).__name__})"
     if resp.status_code in (401, 403):
@@ -434,18 +521,21 @@ async def _check_cloud() -> str | None:
             ids = {m.get("id") for m in resp.json().get("data", [])}
         except (ValueError, AttributeError, TypeError):
             ids = set()
-        if ids and not _lists_model(ids, LLM_MODEL):
-            return f"{host} does not list the model {LLM_MODEL}"
+        if ids and not _lists_model(ids, model):
+            return f"{host} does not list the model {model}"
     # Not every provider has /models: any other answer still means it is there.
     return None
 
 
-_CLOUD_CHECK: dict = {"until": 0.0, "problem": None}
+async def _check_cloud() -> str | None:
+    return await check_cloud(LLM_API_URL, LLM_API_KEY, LLM_MODEL)
+
+
 _now = time.monotonic
 
 
 async def cloud_problem() -> str | None:
-    """Why the cloud API cannot serve recommendations, or None when it can.
+    """Why the cloud API cannot serve requests, or None when it can.
 
     The provider is asked at most every five minutes, or every half minute
     while something is wrong: the dashboard asks for /health far more often,

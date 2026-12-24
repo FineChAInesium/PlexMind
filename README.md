@@ -11,7 +11,7 @@
 - 🌍 **In your languages.** A local model translates subtitles, slang and all, checked line by line.
 - 🧹 **A tidy library.** Duplicate and replaced subtitles are quarantined, never deleted.
 
-No cloud, no subscription, nothing leaves your server.
+No cloud, no subscription, nothing leaves your server, unless you switch a job to a cloud AI yourself.
 
 ![Dashboard](docs/images/dashboard.png)
 

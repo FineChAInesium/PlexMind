@@ -915,7 +915,8 @@ async def run_all_users(triggered_by: str = "scheduler", on_progress=None) -> di
         return result
 
     async with _run_lock:
-        if llm_client.CLOUD:
+        # Decided once, here: the batch keeps this route to its end.
+        if llm_client.cloud():
             # A cloud API answers the prompts: the batch uses neither the GPU
             # nor llama.cpp, so it takes no GPU lock and holds no media job up.
             return await _do_run_all_users(triggered_by, on_progress)
@@ -1159,9 +1160,10 @@ async def _scheduled_run(triggered_by: str = "monthly_cron") -> None:
     if _RECOMMENDATION_LAUNCHER is None:
         log.error("Monthly recommendation run was not queued: no durable launcher configured")
         return
-    # The batch needs the GPU lock a running translation holds. With a cloud
-    # API it needs no GPU, and translation carries on beside it.
-    if not llm_client.CLOUD and _held_script_lock():
+    # The batch needs the GPU lock, which a translation on llama.cpp holds.
+    # With a cloud API the batch needs no GPU, and a translation that is itself
+    # sent to the cloud API holds no GPU lock: either way they run side by side.
+    if not llm_client.cloud() and _gpu_lock_held():
         await _pause_translation({"for": "recommendations"})
     job_id = _RECOMMENDATION_LAUNCHER(triggered_by)
     # Translation resumes once this job is done, even if the pause timed out.
@@ -1192,7 +1194,7 @@ async def _monthly_retry_tick() -> None:
     # Transcription or maintenance holds the locks: wait for the next hour
     # rather than spend a retry on a batch that would skip again. A batch
     # that uses a cloud API takes none of those locks and need not wait.
-    if not llm_client.CLOUD and (
+    if not llm_client.cloud() and (
             batch_marker_active() or (_held_script_lock() and not await _translation_running())):
         return
     log.info("Monthly recommendation batch was skipped or failed; queueing a retry.")

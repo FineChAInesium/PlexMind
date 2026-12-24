@@ -28,9 +28,9 @@ Values shown are the defaults.
 | `TVDB_API_KEY` | Optional TV metadata fallback. | unset |
 | `OMDB_API_KEY` | Optional IMDb/OMDB enrichment. | unset |
 | `LLAMA_CPP_URL` | llama.cpp base URL for recommendations. | `http://llama-cpp:8080` |
-| `LLM_API_KEY` | Use a cloud AI for recommendations instead of local llama.cpp: the API key of any provider with an OpenAI-compatible chat API (OpenRouter, OpenAI, Groq, ...). Recommendations then need no GPU and do not wait for one. Subtitle translation, subtitle review and the Model Trial keep using llama.cpp. Each recommendation request sends the provider what llama.cpp would get: titles that user watched, their likes, dislikes and notes on earlier picks, and the unwatched library titles to choose from, with genres and ratings. No account names are sent. The dashboard shows a rejected key or an unknown model on its LLM tile. | unset (local) |
-| `LLM_API_URL` | Base URL of the cloud API, including the version path (e.g. `https://api.openai.com/v1`, `https://api.groq.com/openai/v1`). | `https://openrouter.ai/api/v1` |
-| `LLM_MODEL` | The cloud model for recommendations, by the provider's name for it. Changed here only: the model chosen on the dashboard stays the llama.cpp model that translation uses. | `deepseek/deepseek-v4.1-flash-1017` |
+| `LLM_API_KEY` | Use a cloud AI instead of local llama.cpp: the API key of any provider with an OpenAI-compatible chat API (OpenRouter, OpenAI, Groq, ...). The dashboard sets the same thing under Settings > Cloud AI, with a Local/Cloud switch per job (see [Cloud AI](#cloud-ai) below); a key saved there wins over this one. With only this variable set, recommendations go to the cloud API and subtitle translation stays local. The key is only used with the address in `LLM_API_URL`. | unset (local) |
+| `LLM_API_URL` | Base URL of the cloud API, including the version path (e.g. `https://api.openai.com/v1`, `https://api.groq.com/openai/v1`). An address saved on the dashboard wins. | `https://openrouter.ai/api/v1` |
+| `LLM_MODEL` | The cloud model, by the provider's name for it, for every job sent to the cloud API. A model saved under Settings > Cloud AI wins. The model chosen under Settings > Model stays the llama.cpp model. | `deepseek/deepseek-v4.1-flash-1017` |
 | `LLAMA_CPP_API_URL` | Optional explicit script endpoint; otherwise derived from `LLAMA_CPP_URL`. | derived |
 | `MOVIES_HOST_PATH` / `TV_HOST_PATH` | Host directories bind-mounted into the containers. | platform-specific |
 | `LLAMA_CPP_MODEL_ALIAS` | Recommendation and translation model alias. The model used until one is chosen on the dashboard. | `gemma-4-12b-it-Q5_K_M` in Compose |
@@ -91,6 +91,25 @@ Values shown are the defaults.
 | `TZ` | Timezone used by the PlexMind script scheduler and logs. Unraid sets it to the server's timezone. | `UTC` |
 
 The dashboard's **Throttle** page sets the `THROTTLE_*` limits too; once saved there they replace the ones here, and running jobs pick them up.
+
+## Cloud AI
+
+Everything runs on this server unless you switch a job to a cloud AI. **Settings > Cloud AI** on the dashboard takes the provider's API address, its key and the model, and has a Local/Cloud switch for each job:
+
+| Job | On Cloud | What is sent to the provider |
+|---|---|---|
+| Recommendations | Needs no GPU and waits for none. | Titles that user watched, their likes, dislikes and notes on earlier picks, and the unwatched library titles to choose from, with genres and ratings. No account names. |
+| Subtitle translation | Takes no GPU lock and does not start llama.cpp, so a recommendation batch on llama.cpp can run beside it. It still does not run beside transcription or maintenance. | The subtitle lines, and what Plex says about the film or episode: title, plot summary, genres and character names. |
+
+Transcription (Whisper) and the Model Trial always run on this server.
+
+- Any provider with an OpenAI-compatible chat API works: the address is its base URL, usually ending in `/v1`.
+- The key is kept in `data/llm_cloud.json`, readable by PlexMind only, and is never shown again; the page shows its last four characters. Leave the key field empty to keep it.
+- A key belongs to the address it was entered for. Changing the address to another host asks for that host's key.
+- **Test** asks the provider whether the address, key and model work, without saving.
+- A change needs no restart: recommendations follow at the next request or batch, translation at its next run. A job that is running finishes where it started.
+- `LLM_API_KEY`, `LLM_API_URL` and `LLM_MODEL` do the same from `.env`; a value saved on the dashboard wins. With only the variables set, recommendations go to the cloud API and translation stays local.
+- When the provider rejects the key, has no credit left or keeps answering with a rate limit, a translation run stops and says so in its log; the files it had not finished are not marked failed.
 
 ## Every setting, with its default
 

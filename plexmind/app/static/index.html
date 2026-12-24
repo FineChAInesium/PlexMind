@@ -360,7 +360,7 @@
                 </div>
                 <div class="rounded-xl bg-slate-900 border border-slate-700 p-3 text-xs text-slate-400">
                   <i data-lucide="info" class="w-3.5 h-3.5 inline mr-1 text-violet-400"></i>
-                  Uses llama.cpp (<span id="tl-model-label">configured model</span>) to translate several subtitle lines per request. Scheduled runs start between <span id="tl-window-label">the configured hours</span> and continue until the backlog is done; Start runs now, for up to the max runtime under Schedule.
+                  Uses <span id="tl-engine-label">llama.cpp</span> (<span id="tl-model-label">configured model</span>) to translate several subtitle lines per request. Scheduled runs start between <span id="tl-window-label">the configured hours</span> and continue until the backlog is done; Start runs now, for up to the max runtime under Schedule.
                 </div>
                 <div class="grid grid-cols-2 gap-2 mt-2">
                   <button id="btn-translate" class="rounded-xl bg-violet-600 hover:bg-violet-500 py-3 font-medium flex items-center justify-center gap-2 shadow-glow transition">
@@ -604,6 +604,44 @@
           </form>
         </div>
 
+        <!-- Cloud AI: an optional cloud LLM API, and a Local/Cloud switch per job -->
+        <div class="rounded-2xl bg-slate-800/40 border border-slate-700/60 overflow-hidden max-w-3xl">
+          <div class="px-6 py-4 border-b border-slate-700/60 flex items-start justify-between gap-3">
+            <div>
+              <h3 class="font-semibold">Cloud AI</h3>
+              <p class="text-sm text-slate-400 mt-1">Optional. Send a job to a cloud LLM in place of the model on this server. Any provider with an OpenAI-compatible API works.</p>
+            </div>
+            <div class="text-xs text-slate-400 shrink-0 mt-0.5">Key <span id="cloud-key-state" class="font-semibold text-slate-200">—</span></div>
+          </div>
+          <form id="cloud-form" class="p-6 space-y-5" autocomplete="off">
+            <div>
+              <p class="text-xs text-slate-400 mb-1.5">Where each job runs</p>
+              <div id="cloud-jobs" class="space-y-3"></div>
+              <p class="text-[11px] text-slate-500 mt-1.5">A job set to Cloud sends its text to the provider below. Transcription and the Model Trial always run on this server.</p>
+            </div>
+            <div>
+              <label for="cloud-api-url" class="text-xs text-slate-400 mb-1.5 block">API address</label>
+              <input id="cloud-api-url" type="url" maxlength="300" placeholder="https://openrouter.ai/api/v1" class="w-full bg-slate-900 border border-slate-700 rounded-xl px-3.5 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-violet-500/50">
+              <p class="text-[11px] text-slate-500 mt-1.5">The provider's base address, ending in <code>/v1</code> for most.</p>
+            </div>
+            <div>
+              <label for="cloud-api-key" class="text-xs text-slate-400 mb-1.5 block">API key</label>
+              <input id="cloud-api-key" type="password" maxlength="500" autocomplete="new-password" placeholder="Leave empty to keep the current key" class="w-full bg-slate-900 border border-slate-700 rounded-xl px-3.5 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-violet-500/50">
+              <p class="text-[11px] text-slate-500 mt-1.5"><span id="cloud-key-note">Kept on this server and never shown again.</span> <button type="button" id="cloud-key-remove" class="hidden underline hover:text-slate-200">Remove the saved key</button></p>
+            </div>
+            <div>
+              <label for="cloud-model" class="text-xs text-slate-400 mb-1.5 block">Model</label>
+              <input id="cloud-model" type="text" maxlength="200" spellcheck="false" placeholder="provider/model-name" class="w-full bg-slate-900 border border-slate-700 rounded-xl px-3.5 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-violet-500/50">
+              <p class="text-[11px] text-slate-500 mt-1.5">As the provider names it. Every job set to Cloud uses this model.</p>
+            </div>
+            <p id="cloud-status" class="text-xs text-slate-400"></p>
+            <div class="pt-2 flex flex-wrap items-center gap-3">
+              <button type="submit" id="cloud-save" class="rounded-xl bg-violet-600 hover:bg-violet-500 px-5 py-2.5 text-sm font-medium flex items-center gap-2 shadow-glow"><i data-lucide="save" class="w-4 h-4"></i>Save Cloud AI</button>
+              <button type="button" id="cloud-test" class="rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 px-4 py-2.5 text-sm font-medium">Test</button>
+            </div>
+          </form>
+        </div>
+
         <!-- Model: rarely changed, so it lives here and its extras stay folded -->
         <div class="rounded-2xl bg-slate-800/40 border border-slate-700/60 overflow-hidden max-w-3xl">
           <div class="px-6 py-4 border-b border-slate-700/60 flex flex-col sm:flex-row sm:items-start sm:justify-between gap-3">
@@ -691,6 +729,8 @@ const DEMO = !!window.__PLEXMIND_DEMO__;
 
 const MOCK = {
   health: { status: 'ok', llm: 'gemma-4-12b-it-Q5_K_M', llm_ready: true, plex: { ready: true }, whisper: { state: 'standby' } },
+  cloud: { api_url: 'https://openrouter.ai/api/v1', host: 'openrouter.ai', model: 'deepseek/deepseek-v4.1-flash-1017', key_set: false, key_source: '', key_hint: '',
+    jobs: { recommendations: 'cloud', translation: 'local' }, cloud_jobs: { recommendations: false, translation: false }, problem: null },
   advisor: { gpu: { name: 'Demo GPU', memory_total_gb: 12 }, active_model: 'gemma-4-12b-it-Q5_K_M', recommendations: [
     { model: 'Gemma 4 12B', quantization: 'Q5_K_M', provenance: 'community-conversion', tier: 'production', active: true, fits: true, estimated_vram_gb: 8.68,
       url: 'https://huggingface.co/unsloth/gemma-4-12b-it-GGUF', summary: 'Default. Fewer translation errors than Qwen 3.5 9B in blind Chinese and Spanish tests, but about 25% slower.' },
@@ -889,22 +929,33 @@ function updateHealthUI(h) {
   document.getElementById('llm-dot').className = `w-2.5 h-2.5 rounded-full ${llmOk ? 'bg-emerald-500 shadow-[0_0_10px_rgba(16,185,129,.5)]' : llmStandby ? 'bg-slate-500' : h ? 'bg-amber-500' : 'bg-red-500'}`;
   document.getElementById('llm-status').textContent = llmOk ? 'Ready' : llmStandby ? 'Standby (starts on demand)' : llmStarting ? 'Starting' : h ? 'Not ready' : 'Offline';
   document.getElementById('llm-label').textContent = h ? (h.llm || 'Configured model') : 'API Offline';
-  // A cloud API answers recommendations only: translation and the model chosen
-  // in Settings stay with llama.cpp, so the tile and Settings say which is which.
+  // Each job goes to llama.cpp or to the cloud API (Settings, Cloud AI), so the
+  // tile and Settings say which is which. The tile's status is recommendations'.
   const cloud = !!h?.llm_cloud;
+  const tlCloud = !!h?.llm_cloud_jobs?.translation;
+  const anyCloud = cloud || tlCloud;
   const cloudHost = h?.llm_cloud_host || 'a cloud API';
-  document.getElementById('llm-kind').textContent = cloud ? 'LLM (cloud)' : 'LLM (llama.cpp)';
-  document.getElementById('llm-sub-text').textContent = !cloud ? 'Recommendations and translation'
-    : (h.llm_error || `Recommendations, through ${cloudHost}`);
+  const cloudModel = h?.llm_cloud_model || h?.llm || 'the cloud model';
+  document.getElementById('llm-kind').textContent = cloud && tlCloud ? 'LLM (cloud)' : anyCloud ? 'LLM (cloud + llama.cpp)' : 'LLM (llama.cpp)';
+  document.getElementById('llm-sub-text').textContent = !anyCloud ? 'Recommendations and translation'
+    // The status above is recommendations'; say so when only translation is affected.
+    : h.llm_error ? (cloud ? h.llm_error : `Translation: ${h.llm_error}`)
+    : cloud && tlCloud ? `Recommendations and translation, through ${cloudHost}`
+    : cloud ? `Recommendations, through ${cloudHost}`
+    : `Recommendations here · translation through ${cloudHost}`;
   // The tile shows two lines; a long reason is still readable on hover.
-  document.getElementById('llm-sub').title = cloud && h.llm_error ? h.llm_error : '';
+  document.getElementById('llm-sub').title = anyCloud && h.llm_error ? h.llm_error : '';
   const cloudNote = document.getElementById('llm-cloud-note');
-  cloudNote.classList.toggle('hidden', !cloud);
-  cloudNote.textContent = cloud ? `Recommendations use ${h.llm} through ${cloudHost}, set with LLM_MODEL. The model below is the llama.cpp model that subtitle translation uses.` : '';
-  document.getElementById('llm-model-label').textContent = cloud ? 'llama.cpp model, for translation' : 'Model in use';
+  cloudNote.classList.toggle('hidden', !anyCloud);
+  cloudNote.textContent = cloud && tlCloud ? `Recommendations and subtitle translation use ${cloudModel} through ${cloudHost} (Cloud AI, above). The model below is the llama.cpp model, used by the Model Trial and by any job switched back to Local.`
+    : cloud ? `Recommendations use ${cloudModel} through ${cloudHost} (Cloud AI, above). The model below is the llama.cpp model that subtitle translation uses.`
+    : tlCloud ? `Subtitle translation uses ${cloudModel} through ${cloudHost} (Cloud AI, above). The model below is the llama.cpp model that recommendations use.` : '';
+  document.getElementById('llm-model-label').textContent = cloud && tlCloud ? 'llama.cpp model, not in use while both jobs are on Cloud'
+    : cloud ? 'llama.cpp model, for translation' : tlCloud ? 'llama.cpp model, for recommendations' : 'Model in use';
   const tmdbNote = document.getElementById('tmdb-missing');
   if (tmdbNote) tmdbNote.classList.toggle('hidden', !h || h.tmdb_configured !== false);
-  document.getElementById('tl-model-label').textContent = h ? (h.llm_local || h.llm || 'configured model') : 'configured model';
+  document.getElementById('tl-engine-label').textContent = tlCloud ? `${cloudHost}, a cloud API` : 'llama.cpp';
+  document.getElementById('tl-model-label').textContent = h ? (h.llm_translation || h.llm_local || h.llm || 'configured model') : 'configured model';
 
   // Whisper ASR
   const whisper = h?.whisper;
@@ -1388,6 +1439,150 @@ async function selectModel(event) {
   }
 }
 
+// ─── Cloud AI (Settings) ────────────────────────────────────────────────────
+// One Local/Cloud switch per job an LLM does; `sends` says what leaves the server.
+const CLOUD_JOB_ROWS = [
+  { id: 'recommendations', name: 'Recommendations', sends: 'On Cloud, watched titles, likes and notes, and the titles to pick from go to the provider. No account names.' },
+  { id: 'translation', name: 'Subtitle translation', sends: 'On Cloud, subtitle lines and what Plex says about the title go to the provider. The GPU is left free.' },
+];
+let cloudSaved = null;   // the server's last answer
+let cloudChoice = {};    // what the switches show; saved with the form
+
+function cloudShown(data, job) { return data?.cloud_jobs?.[job] ? 'cloud' : 'local'; }
+
+function cloudDirty() {
+  if (!cloudSaved) return false;
+  return document.getElementById('cloud-api-url').value.trim() !== (cloudSaved.api_url || '')
+    || document.getElementById('cloud-model').value.trim() !== (cloudSaved.model || '')
+    || document.getElementById('cloud-api-key').value !== ''
+    || CLOUD_JOB_ROWS.some(row => cloudChoice[row.id] !== cloudShown(cloudSaved, row.id));
+}
+
+function paintCloudJobs() {
+  const side = (row, where, label) => {
+    const on = cloudChoice[row.id] === where;
+    return `<button type="button" data-job="${row.id}" data-where="${where}" aria-pressed="${on}" class="px-4 py-1.5 text-xs font-medium ${on ? 'bg-violet-600 text-white' : 'bg-slate-900 text-slate-400 hover:bg-slate-800'}">${label}</button>`;
+  };
+  document.getElementById('cloud-jobs').innerHTML = CLOUD_JOB_ROWS.map(row => `
+    <div class="rounded-xl bg-slate-900/70 border border-slate-800 px-4 py-3 flex items-center justify-between gap-3">
+      <div class="min-w-0">
+        <p class="text-sm font-medium">${row.name}</p>
+        <p class="text-[11px] text-slate-500 mt-0.5">${row.sends}</p>
+      </div>
+      <div role="group" aria-label="${row.name}" class="inline-flex shrink-0 rounded-lg border border-slate-700 overflow-hidden">${side(row, 'local', 'Local')}${side(row, 'cloud', 'Cloud')}</div>
+    </div>`).join('');
+}
+
+function paintCloudStatus() {
+  const el = document.getElementById('cloud-status');
+  const data = cloudSaved;
+  let text = '', tone = 'text-slate-400';
+  if (!data) {
+    text = 'Could not load the Cloud AI settings. Check the API key under Connection Settings.';
+  } else if (cloudDirty()) {
+    text = 'Not saved yet.'; tone = 'text-amber-300';
+  } else {
+    const names = CLOUD_JOB_ROWS.filter(row => data.cloud_jobs?.[row.id]).map(row => row.name.toLowerCase());
+    const sent = names.join(' and ').replace(/^./, first => first.toUpperCase());
+    if (!names.length) text = data.key_set ? 'Everything runs on this server. Switch a job to Cloud to use the key.' : 'Everything runs on this server.';
+    else if (data.problem) { text = `Problem: ${data.problem}. ${sent} will fail until it is fixed.`; tone = 'text-amber-300'; }
+    else { text = `${sent} ${names.length > 1 ? 'are' : 'is'} sent to ${data.host}, model ${data.model}.`; tone = 'text-emerald-300'; }
+  }
+  el.textContent = text;
+  el.className = `text-xs ${tone}`;
+}
+
+function renderCloud(data) {
+  cloudSaved = data;
+  document.getElementById('cloud-api-url').value = data.api_url || '';
+  document.getElementById('cloud-model').value = data.model || '';
+  document.getElementById('cloud-api-key').value = '';
+  cloudChoice = Object.fromEntries(CLOUD_JOB_ROWS.map(row => [row.id, cloudShown(data, row.id)]));
+  const ending = data.key_hint ? ` ending in ${data.key_hint}` : '';
+  const fromEnv = data.key_source === 'environment';
+  document.getElementById('cloud-key-state').textContent = !data.key_set ? 'not set' : fromEnv ? 'from LLM_API_KEY' : 'saved';
+  document.getElementById('cloud-key-note').textContent = !data.key_set ? 'No key yet. It is kept on this server and never shown again.'
+    : fromEnv ? `Using the key${ending} from LLM_API_KEY in the server's .env file. A key saved here takes its place.`
+    : `A key${ending} is saved on this server and is never shown again. Type a new one to replace it.`;
+  document.getElementById('cloud-key-remove').classList.toggle('hidden', data.key_source !== 'settings');
+  paintCloudJobs();
+  paintCloudStatus();
+}
+
+async function loadCloud() {
+  if (DEMO) { renderCloud(MOCK.cloud); return; }
+  try {
+    const res = await apiFetch(`${API_BASE}/api/llm/cloud`, { signal: AbortSignal.timeout(20000) });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    renderCloud(await res.json());
+  } catch (error) {
+    if (!cloudSaved) { paintCloudJobs(); paintCloudStatus(); }
+  }
+}
+
+// What the form changes: an address or model only when edited (an untouched
+// one keeps following the server's own setting), a key only when typed.
+function cloudFormChanges() {
+  const body = {};
+  const url = document.getElementById('cloud-api-url').value.trim();
+  const model = document.getElementById('cloud-model').value.trim();
+  const key = document.getElementById('cloud-api-key').value.trim();
+  if (url !== (cloudSaved?.api_url || '')) body.api_url = url;
+  if (model !== (cloudSaved?.model || '')) body.model = model;
+  if (key) body.api_key = key;
+  return body;
+}
+
+async function postCloud(path, body) {
+  const res = await apiFetch(`${API_BASE}${path}`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body), signal: AbortSignal.timeout(30000),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(typeof data.detail === 'string' ? data.detail : res.status === 422 ? 'A value is too long or not valid' : `HTTP ${res.status}`);
+  return data;
+}
+
+async function saveCloud(event) {
+  event.preventDefault();
+  const body = { ...cloudFormChanges(), jobs: { ...cloudChoice } };
+  if (Object.values(body.jobs).includes('cloud') && !body.api_key && !cloudSaved?.key_set) {
+    toast('Add an API key before switching a job to Cloud', 'error');
+    document.getElementById('cloud-api-key').focus();
+    return;
+  }
+  if (DEMO) { toast('Demo mode: Cloud AI settings are not saved', 'info'); return; }
+  const button = document.getElementById('cloud-save');
+  button.disabled = true;
+  try {
+    renderCloud(await postCloud('/api/llm/cloud', body));
+    toast('Cloud AI settings saved');
+    updateHealthUI(await fetchHealth());
+  } catch (error) {
+    toast(`Could not save: ${error.message}`, 'error');
+  } finally {
+    button.disabled = false;
+  }
+}
+
+async function removeCloudKey() {
+  if (DEMO) { toast('Demo mode: nothing is changed', 'info'); return; }
+  try {
+    renderCloud(await postCloud('/api/llm/cloud', { api_key: '' }));
+    toast(cloudSaved.key_set ? 'Saved key removed. The key from LLM_API_KEY is used now.' : 'Saved key removed. Every job runs on this server.');
+    updateHealthUI(await fetchHealth());
+  } catch (error) {
+    toast(`Could not remove the key: ${error.message}`, 'error');
+  }
+}
+
+async function testCloud() {
+  if (DEMO) { toast('Demo mode: nothing is sent', 'info'); return; }
+  const data = await postCloud('/api/llm/cloud/test', cloudFormChanges());
+  if (data.ok) toast(`${data.host} answers and accepts the key (model ${data.model})`);
+  else toast(`Test failed: ${data.problem}`, 'error');
+}
+
 function renderModelAdvisor(data) {
     const gpu = data.gpu || {};
     document.getElementById('model-advisor-summary').textContent = gpu.name
@@ -1693,6 +1888,8 @@ function showPage(page, opts = {}) {
     const auto = document.getElementById('logs-autorefresh');
     if (auto) auto.checked = false;
   }
+  // Fresh on every visit, but never over something being typed.
+  if (target === 'settings' && !cloudDirty()) loadCloud();
   if (target === 'throttle') {
     loadThrottle();
     if (!throttlePoller) throttlePoller = setInterval(loadThrottle, 15000);
@@ -2047,6 +2244,18 @@ document.addEventListener('DOMContentLoaded', async () => {
   document.getElementById('trial-model-select').addEventListener('change', e => renderTrialResults(e.target.value, trial.current));
   fetchTrials();
   fetchModelSelector();
+  document.getElementById('cloud-form').addEventListener('submit', saveCloud);
+  document.getElementById('cloud-form').addEventListener('input', paintCloudStatus);
+  document.getElementById('cloud-jobs').addEventListener('click', event => {
+    const side = event.target.closest('button[data-job]');
+    if (!side) return;
+    cloudChoice[side.dataset.job] = side.dataset.where;
+    paintCloudJobs();
+    paintCloudStatus();
+  });
+  document.getElementById('cloud-key-remove').onclick = removeCloudKey;
+  document.getElementById('cloud-test').onclick = withLoading(document.getElementById('cloud-test'), testCloud);
+  loadCloud();
   document.getElementById('refresh-model-advisor').onclick = withLoading(
     document.getElementById('refresh-model-advisor'), () => Promise.all([fetchModelSelector(), fetchModelAdvisor()])
   );

@@ -41,7 +41,7 @@ JOBS = {
 }
 JOB_DETAILS = {
     "transcribe": ("Transcription", "subtitles", "transcribe", "Create missing SRT subtitles with Whisper ASR."),
-    "translate": ("Translation", "subtitles", "translate", "Translate existing SRT subtitles with llama.cpp."),
+    "translate": ("Translation", "subtitles", "translate", "Translate existing SRT subtitles with llama.cpp, or the cloud API when Settings sends translation there."),
     "maintenance-audit": ("Library Audit", "maintenance", "maintenance", "Scan media folders and write an audit report."),
     "maintenance-dupes": ("Duplicate Cleanup", "maintenance", "maintenance", "Quarantine duplicate subtitle files."),
     "maintenance-pgs": ("PGS Cleanup", "maintenance", "maintenance", "Quarantine image subtitles that a matching SRT (same language and forced/SDH kind) replaces."),

@@ -124,11 +124,15 @@ async def lifespan(app: FastAPI):
     _load_sessions()
 
     ok = await llm_client.recommendations_ready()
-    if llm_client.CLOUD:
+    cloud_jobs = llm_client.cloud_jobs()
+    sent = [job for job, on in cloud_jobs.items() if on]
+    if sent:
         problem = await llm_client.cloud_problem()
-        print(f"Recommendations use the cloud API: {llm_client.recommendation_model()} @ {llm_client.LLM_API_URL}"
-              + (f". WARNING: {problem}. Recommendations will fail until resolved." if problem else " (ready)."))
-        print(f"Translation keeps using llama.cpp ({llm_client.current_model()}).")
+        print(f"The cloud API does {' and '.join(sent)}: {llm_client.LLM_MODEL} @ {llm_client.LLM_API_URL}"
+              + (f". WARNING: {problem}. Those jobs will fail until resolved." if problem else " (ready)."))
+    if llm_client.CLOUD:
+        if not cloud_jobs.get("translation"):
+            print(f"Translation keeps using llama.cpp ({llm_client.current_model()}).")
     elif not ok and llama_lifecycle.ON_DEMAND:
         print(f"llama.cpp is on standby; it starts on demand ({llm_client.current_model()}).")
     elif not ok:
@@ -665,13 +669,16 @@ def _plex_health() -> dict:
 
 @app.get("/health")
 async def health():
+    # Which jobs the cloud API does, as saved on the dashboard since last asked.
+    cloud_jobs = llm_client.cloud_jobs()
+    uses_cloud = any(cloud_jobs.values())
     llm_ok, whisper, plex = await asyncio.gather(
         llm_client.recommendations_ready(),
         _whisper_health(),
         asyncio.to_thread(_plex_health),
     )
     # Answered from the check just made (it is remembered for a while).
-    llm_error = await llm_client.cloud_problem() if llm_client.CLOUD else None
+    llm_error = await llm_client.cloud_problem() if uses_cloud else None
     if llm_ok:
         llm_state = "ready"
     elif llama_lifecycle.ON_DEMAND and not llm_client.CLOUD:
@@ -694,15 +701,19 @@ async def health():
         "status": "ok" if llm_available and scripts["status"] == "ok" and recommendation_worker_ready else "degraded",
         "version": app.version,
         "plex": plex,
-        # The model recommendations use, and the llama.cpp model translation
-        # uses: the same unless a cloud API is set.
+        # The model recommendations use, the llama.cpp model, and the model
+        # translation uses: all the same unless a job is sent to a cloud API.
         "llm": llm_client.recommendation_model(),
         "llm_local": llm_client.current_model(),
+        "llm_translation": llm_client.LLM_MODEL if cloud_jobs.get("translation") else llm_client.current_model(),
         "llm_ready": llm_ok,
         "llm_state": llm_state,
         "llm_on_demand": llama_lifecycle.ON_DEMAND and not llm_client.CLOUD,
+        # llm_cloud: recommendations go to the cloud API. llm_cloud_jobs: every job.
         "llm_cloud": llm_client.CLOUD,
-        "llm_cloud_host": llm_client.cloud_host() if llm_client.CLOUD else None,
+        "llm_cloud_jobs": cloud_jobs,
+        "llm_cloud_host": llm_client.cloud_host() if uses_cloud else None,
+        "llm_cloud_model": llm_client.LLM_MODEL if uses_cloud else None,
         "llm_error": llm_error,
         "whisper": whisper,
         "scripts": scripts,
@@ -773,7 +784,7 @@ async def _llm_gate(user_id: str, force: bool) -> None:
     batch holds the GPU lock: it used to load a model next to Whisper or a
     translation and run the GPU out of memory. Cached picks are still served.
     With a cloud API the request loads nothing on the GPU, so it is let through."""
-    if llm_client.CLOUD:
+    if llm_client.cloud():
         return
     if not force and await asyncio.to_thread(cache.cache_get, user_id) is not None:
         return
@@ -987,6 +998,62 @@ async def select_model(choice: ModelChoice):
         raise HTTPException(status_code=409, detail=f"{choice.model} failed its trial: {'; '.join(failures)}")
     llm_client.save_model(choice.model)
     return await llm_client.list_models()
+
+
+class CloudSettings(BaseModel):
+    """A change to the cloud API settings. A field left out stays as it is.
+    An empty api_url, model or api_key removes the saved value, which puts the
+    server's own (LLM_API_URL, LLM_MODEL, LLM_API_KEY) or the default back."""
+    api_url: str | None = Field(None, max_length=400)
+    model: str | None = Field(None, max_length=300)
+    api_key: str | None = Field(None, max_length=600)
+    jobs: dict[Literal["recommendations", "translation"], Literal["local", "cloud"]] | None = None
+
+
+async def _cloud_status() -> dict:
+    settings = llm_client.cloud_settings()
+    in_use = any(settings["cloud_jobs"].values())
+    # Asked of the provider at most every few minutes; see cloud_problem().
+    return {**settings, "problem": await llm_client.cloud_problem() if in_use else None}
+
+
+@app.get("/api/llm/cloud", dependencies=[Depends(_require_key)])
+async def cloud_llm_settings():
+    """The cloud API and which jobs are sent to it. The key is never returned:
+    only whether one is set, where it came from and its last four characters."""
+    llm_client.refresh()
+    return await _cloud_status()
+
+
+@app.post("/api/llm/cloud", dependencies=[Depends(_require_key)])
+@limiter.limit("30/minute")
+async def save_cloud_llm_settings(request: Request, body: CloudSettings):
+    """Save the cloud API and where each job goes. Recommendations follow at
+    the next request or batch, translation at its next run."""
+    try:
+        llm_client.save_cloud_settings(body.model_dump(exclude_none=True))
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except OSError as exc:
+        raise HTTPException(status_code=500, detail="Could not save the cloud settings") from exc
+    return await _cloud_status()
+
+
+@app.post("/api/llm/cloud/test", dependencies=[Depends(_require_key)])
+@limiter.limit("12/minute")
+async def check_cloud_llm_settings(request: Request, body: CloudSettings):
+    """Ask the provider whether an address, key and model work: the values
+    given, and the saved ones for the rest. Nothing is saved."""
+    try:
+        candidate = llm_client.llm_route.preview(body.model_dump(exclude_none=True, exclude={"jobs"}))
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    host = llm_client.llm_route.host(candidate["api_url"])
+    if not candidate["api_key"]:
+        problem = "No API key is set"
+    else:
+        problem = await llm_client.check_cloud(candidate["api_url"], candidate["api_key"], candidate["model"])
+    return {"ok": problem is None, "problem": problem, "host": host, "model": candidate["model"]}
 
 
 _TRIAL_TASK: dict = {}
