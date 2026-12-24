@@ -162,10 +162,17 @@ A translation run only adds what is missing, so the translations the local model
 How it behaves:
 
 - It runs at the end of each translation run, after everything new, and only while translation is set to Agent.
-- Only translations PlexMind made are replaced. It tells them by their timing: a PlexMind translation has its source's cues with the same start times (the source may have lost cues to a later clean-up). A subtitle people made or timed never matches, and is left alone. So is a translation whose source file was replaced afterwards (transcribed again, or swapped for a downloaded subtitle): nothing shows who made it. To have one of those made anew, move it out of the library; the next run translates the video as new.
+- Only translations PlexMind made are replaced. It tells them by their timing: a PlexMind translation has its source's cues with the same start times (the source may have lost cues to a later clean-up). A subtitle people made or timed never matches, and is left alone.
+- A translation whose source file was replaced afterwards (transcribed again, or swapped for a downloaded subtitle) no longer matches either. One the local model made from this version on is still known: `data/translation_made.jsonl` notes it with the file's size and time, and it is made again as long as nothing else has written the file. An older one is left alone, because nothing shows who made it. To have it made again, say that it is PlexMind's own:
+
+  ```bash
+  docker exec plexmind python3 /app/translation_redo.py again "/media/tv/Show/Season 01/Episode.zh.srt"
+  ```
+
+  The next redo that covers the episode replaces it like any other, keeping a copy. Several files can be named at once.
 - Only the file PlexMind writes is looked at, `Title.<language>.srt`. Flagged files such as `Title.zh.hi.srt` and other spellings of a language are not touched.
 - The translation that was there is copied to `data/quarantine/translation-redo/<date>/` before it is replaced, and `kept.log` in that folder lists where each one came from. Nothing is deleted; clear the folder yourself when you are sure.
-- `data/translation_made.jsonl` notes what made each translation from this version on (local, cloud or agent). A translation the agent or a cloud model made is not made again.
+- `data/translation_made.jsonl` notes what made each translation since 1.0.17 (local, cloud or agent). A translation the agent or a cloud model made is not made again.
 - New episodes come first. The redo pauses while less than the share kept free plus `AGENT_REDO_MARGIN_PCT` (20 points) of the 5-hour or weekly allowance is left: with 25% kept free, it works down to 45% and leaves the rest for new episodes and for you. Set the margin in PlexMind's environment.
 - A redo that fails leaves the translation that is there. It is tried again after `FAILED_RETRY_HOURS`, and its marker is kept under `data/translation_redo/`, not in the library.
 - Without Plex, "what people watch next" is not known and nothing is redone; the whole-library choice then works in name order.

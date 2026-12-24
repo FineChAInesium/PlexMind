@@ -14,11 +14,18 @@ translations that way, and a subtitle people made or timed does not come out
 so. The watermark cue says nothing about who made a file: the watermark job
 can stamp it on every subtitle. A translation whose source was replaced
 since (transcribed again, or swapped for a downloaded one) no longer follows
-it and is left alone: nothing shows who made it.
+it. It is still made again when the record says the local model made exactly
+that file (the same size and time): PlexMind notes that for each translation
+it publishes, and "again" notes it on the word of whoever runs it. Otherwise
+it is left alone: nothing shows who made it.
 
   translation_redo.py record FILE BY [MODEL]
       Note that FILE, a translation just published, was made by BY: "local",
       "cloud" or "agent".
+  translation_redo.py again TRANSLATION...
+      Note that each TRANSLATION is PlexMind's own, made by the local model,
+      though its source no longer shows it. The next redo that covers it makes
+      it again. For translations made before PlexMind kept a record.
   translation_redo.py wanted SOURCE TRANSLATION
       Exit 0 when TRANSLATION should be made again from SOURCE; else print
       why not and exit 1.
@@ -83,15 +90,24 @@ def stamp(file: str) -> str:
     return f"{status.st_size}:{int(status.st_mtime)}"
 
 
-def record(file: str, by: str, model: str = "") -> None:
-    """One line per translation published; the last line for a file counts."""
+def record(file: str, by: str, model: str = "", note: str = "") -> None:
+    """One line per translation published; the last line for a file counts.
+    The file's size and time go with it, so the line stops speaking for the
+    file once something else writes it."""
     if by not in MAKERS + (LEFT_ALONE,):
         raise ValueError(f"BY must be one of: {', '.join(MAKERS)}")
     entry = {"file": file, "by": by, "at": int(time.time())}
     if by == LEFT_ALONE:
         entry["stamp"] = stamp(file)
-    elif model:
-        entry["model"] = model[:200]
+    else:
+        if model:
+            entry["model"] = model[:200]
+        if note:
+            entry["note"] = note[:200]
+        try:
+            entry["stamp"] = stamp(file)
+        except OSError:
+            pass  # still says who made it
     line = json.dumps(entry, ensure_ascii=False)
     path = record_path()
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -143,6 +159,27 @@ def follows(source: str, translation: str) -> bool:
     return len(theirs & ours) >= SAME_TIMINGS * len(theirs)
 
 
+def known_local(translation: str) -> bool:
+    """True when the record says the local model made exactly this file."""
+    entry = made_by(translation)
+    try:
+        return bool(entry) and entry["by"] == "local" and entry.get("stamp") == stamp(translation)
+    except OSError:
+        return False
+
+
+def make_again(translation: str) -> str:
+    """Note, on the word of whoever asks, that TRANSLATION is the local
+    model's, so the redo replaces it. "" or why it was not noted."""
+    try:
+        if len(cue_starts(translation)) < MIN_CUES:
+            return "not a subtitle with enough cues to be a translation"
+        record(translation, "local", note="said to be PlexMind's own")
+    except OSError as exc:
+        return f"cannot be read or noted ({type(exc).__name__})"
+    return ""
+
+
 def settled(translation: str) -> str:
     """Why TRANSLATION is left as it is whatever its source says; "" when the
     source has to be looked at."""
@@ -166,6 +203,8 @@ def why_not(source: str, translation: str) -> str:
     reason = settled(translation)
     if reason:
         return reason
+    if known_local(translation):
+        return ""
     try:
         if follows(source, translation):
             return ""
@@ -231,6 +270,13 @@ def main(argv: list[str]) -> int:
             print(exc, file=sys.stderr)
             return 1
         return 0
+    if len(argv) >= 3 and argv[1] == "again":
+        refused = 0
+        for file in argv[2:]:
+            problem = make_again(file)
+            print(f"{file}: {problem or 'noted; the next redo that covers it makes it again'}")
+            refused += bool(problem)
+        return 1 if refused else 0
     if len(argv) == 4 and argv[1] == "wanted":
         reason = why_not(argv[2], argv[3])
         if reason:

@@ -269,6 +269,18 @@ grep -qF 'REDO: 0 translation(s) made again; the rest wait for the next run.' "$
 run_translate "$FIXTURE/movies/Redo" AGENT_REDO_MARGIN_PCT=10
 [ "$(tasks_run)" -eq 1 ] || fail "with a 10-point margin and 40% left the redo did not run"
 grep -qxF '¿A dónde vas, 5?' "$FIXTURE/movies/Redo/Later/Later.es-MX.srt" || fail "the redo did not run with the smaller margin"
+# A translation that does not follow its source (here "People", as when the source was replaced since) is
+# passed over until someone says it is PlexMind's own; then it is made again like any other, and a copy kept.
+cp "$FIXTURE/movies/Redo/People/People.es-MX.srt" "$FIXTURE/mock/people-before.srt"
+DATA_DIR="$FIXTURE/data" python3 "$FIXTURE/scripts/translation_redo.py" again "$FIXTURE/movies/Redo/People/People.es-MX.srt" >/dev/null \
+  || fail "a translation could not be noted as PlexMind's own"
+run_translate "$FIXTURE/movies/Redo" AGENT_REDO_MARGIN_PCT=10
+[ "$RC" -eq 0 ] || fail "a redo of a translation said to be PlexMind's own exited $RC: $(tail -n 8 "$LOG")"
+[ "$(tasks_run)" -eq 1 ] || fail "for the translation said to be PlexMind's own the agent was asked $(tasks_run) times instead of once"
+grep -qxF '¿A dónde vas, 3?' "$FIXTURE/movies/Redo/People/People.es-MX.srt" || fail "the translation said to be PlexMind's own was not made again"
+cmp -s "$(find "$KEPT" -name '*-People.es-MX.srt')" "$FIXTURE/mock/people-before.srt" || fail "the copy kept of it is not the old translation"
+run_translate "$FIXTURE/movies/Redo" AGENT_REDO_MARGIN_PCT=10
+[ "$(tasks_run)" -eq 0 ] || fail "the translation said to be PlexMind's own was made again a second time"
 # A video whose source is inside the file: its translation is made again too (real ffmpeg).
 if command -v ffmpeg >/dev/null; then
   mkdir -p "$FIXTURE/movies/Redo/Inside"

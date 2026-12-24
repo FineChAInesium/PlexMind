@@ -116,6 +116,62 @@ def test_what_the_agent_or_a_cloud_model_made_is_not_made_again(tmp_path, data_d
     assert len(lines) == 4 and json.loads(lines[1])["by"] == "agent"
 
 
+def test_a_local_translation_is_still_known_after_its_source_is_replaced(tmp_path, data_dir):
+    translation = srt(tmp_path / "a.zh.srt", STARTS, "行")
+    redo.record(translation, "local", "gemma")
+    assert redo.made_by(translation)["stamp"] == redo.stamp(translation)
+    # A better source arrives, with other timings: the translation no longer follows it.
+    source = srt(tmp_path / "a.en.srt", [start + 2 for start in STARTS[:97]])
+    assert not redo.follows(source, translation)
+    assert redo.why_not(source, translation) == ""
+    # Once the agent has made it again it is settled.
+    redo.record(translation, "agent", "gemini-4-neon-medium")
+    assert redo.why_not(source, translation) == "already made by the agent"
+
+
+def test_the_record_speaks_only_for_the_file_it_was_written_for(tmp_path, data_dir):
+    translation = srt(tmp_path / "a.zh.srt", STARTS, "行")
+    redo.record(translation, "local", "gemma")
+    source = srt(tmp_path / "a.en.srt", [start + 2 for start in STARTS[:97]])
+    # People put their own subtitle in its place: the line is about another file.
+    srt(Path(translation), [start + 3 for start in STARTS[:90]], "人")
+    os.utime(translation, (time.time() + 5, time.time() + 5))
+    assert not redo.known_local(translation)
+    assert redo.why_not(source, translation) == redo.NOT_FOLLOWING
+
+
+def test_a_line_without_size_and_time_proves_nothing_by_itself(tmp_path, data_dir):
+    # What 1.0.17 wrote for a local translation.
+    translation = srt(tmp_path / "a.zh.srt", STARTS, "行")
+    (data_dir / "translation_made.jsonl").write_text(
+        json.dumps({"file": translation, "by": "local", "at": 1}) + "\n", encoding="utf-8")
+    assert not redo.known_local(translation)
+    assert redo.why_not(srt(tmp_path / "a.en.srt", [start + 2 for start in STARTS[:97]]), translation) == redo.NOT_FOLLOWING
+    # Such a line changes nothing for a translation whose source is still there.
+    other = srt(tmp_path / "b.zh.srt", STARTS, "行")
+    with open(data_dir / "translation_made.jsonl", "a", encoding="utf-8") as handle:
+        handle.write(json.dumps({"file": other, "by": "local", "at": 1}) + "\n")
+    assert redo.why_not(srt(tmp_path / "b.en.srt", STARTS), other) == ""
+
+
+def test_a_translation_said_to_be_plexminds_own_is_made_again(tmp_path, data_dir, capsys):
+    source = srt(tmp_path / "a.en.srt", [start + 2 for start in STARTS[:97]])
+    translation = srt(tmp_path / "a.zh.srt", STARTS, "行")
+    assert redo.why_not(source, translation) == redo.NOT_FOLLOWING
+    assert redo.settled(translation) == redo.NOT_FOLLOWING
+    assert redo.main(["translation_redo.py", "again", translation]) == 0
+    assert "noted" in capsys.readouterr().out
+    entry = redo.made_by(translation)
+    assert entry["by"] == "local" and "own" in entry["note"] and "model" not in entry
+    assert redo.settled(translation) == "" and redo.why_not(source, translation) == ""
+    # Not a file that is not there, nor one too short to be a translation.
+    short = srt(tmp_path / "b.zh.srt", STARTS[:3], "行")
+    assert redo.main(["translation_redo.py", "again", str(tmp_path / "gone.zh.srt"), short]) == 1
+    out = capsys.readouterr().out
+    assert "cannot be read" in out and "not a subtitle with enough cues" in out
+    assert redo.made_by(short) is None
+
+
 def test_the_record_is_read_past_damage_and_other_files(tmp_path, data_dir):
     translation = str(tmp_path / "a.zh.srt")
     redo.record(str(tmp_path / "b.zh.srt"), "agent")
