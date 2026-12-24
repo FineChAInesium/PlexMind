@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v1.0.11 - 2026-12-23
 
 - Recommendations can use a cloud AI instead of the local llama.cpp server: set `LLM_API_KEY`, and optionally `LLM_API_URL` and `LLM_MODEL`, to any provider with an OpenAI-compatible chat API (OpenRouter by default). Contributed by @d4z3x (#5). Subtitle translation, subtitle review and the Model Trial keep using llama.cpp.
   - The cloud model is set with `LLM_MODEL` only. The model chosen on the dashboard stays the llama.cpp model, which translation reads from the same saved choice, and the dashboard's model list stays the local one.
