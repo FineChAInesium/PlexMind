@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v1.0.16 - 2026-12-24
 
 - Settings > Cloud AI is laid out so the three places a job can run are told apart:
   - The job list comes first and now names every job. Transcription is there as **Local only**, with the reason: it needs the audio and Whisper's timing of every line, which neither a cloud LLM nor the agent has.
