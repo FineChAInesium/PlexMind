@@ -16,7 +16,8 @@ and fits
 
 Every line of a stretch moves by the same amount, so the subtitle keeps its
 own line-to-line timing and Whisper's wobble on single lines never reaches
-it. No other subtitle is used as a reference.
+it. No other subtitle is used as a reference for a subtitle in a language
+that is spoken in the video.
 
   in_step   every stretch within MAX_OK_OFFSET: nothing is written
   retimed   written; the original is copied to DATA_DIR/quarantine/retime-backups first
@@ -24,9 +25,17 @@ it. No other subtitle is used as a reference.
             has no place in this video: nothing is written
 
 A subtitle in another language whose lines are timed like a measured one (a
-translation of it) is moved the same way. A subtitle in a language the video
-has no audio for, timed on its own, cannot be matched to the speech: it is
-reported and left alone.
+translation of it) is moved the same way.
+
+A subtitle in a language the video has no audio for, timed on its own, cannot
+be matched to the speech. It is lined up with a subtitle of the video that is
+in step (or has just been put in step) by timing alone: translators break
+their lines at the same pauses, so most lines of any two subtitles of one
+video start and end together, whatever the languages. The offsets that make
+the most lines do so are found for the whole file, then each stretch of lines
+is given the one it follows, at the speed (frame rate) that explains the file
+best. Where too few lines start together to be sure (another episode, or line
+breaks all of its own) the subtitle is reported and left alone.
 
   subtitle_retime.py queue PATH [PATH ...]   queue videos (or their subtitles)
   subtitle_retime.py queue --reported        queue what the sync check found out of step
@@ -78,6 +87,27 @@ MIN_MOVE = 0.3             # a stretch nearer than this stays exactly where it i
 
 MAX_LEFT_OUT = 0.2         # more lines than this with no place in the video: refuse
 SHARED_TIMING = 0.9        # share of line starts in common that makes a translation
+
+# Lining a subtitle up with another subtitle of the same video (line_up).
+SPEEDS = (1.0, 25 / 23.976, 23.976 / 25, 24 / 23.976, 23.976 / 24, 25 / 24, 24 / 25)
+LINE_UP_RANGE = 150.0      # seconds either way the subtitle may be out
+LINE_UP_SPREAD = 60.0      # ...and either way of that another stretch of it may sit
+LINE_UP_AROUND = 3.0       # a stretch may sit this near an offset the whole file votes for
+LINE_UP_STEP = 0.1
+CLOSE_SECONDS = 0.1        # a line this near a line of the other subtitle starts with it,
+NEAR_SECONDS = 0.3         # ...and this near, nearly
+MIN_VOTE = 6.5             # deviations the main offset must stand above the rest; another episode reaches 5.5
+SIDE_VOTE = 5.0            # ...and any other offset
+MIN_LINED_UP = 0.4         # share of lines that must start with a line of the other; chance is a quarter
+MIN_STRETCH_LINES = 12
+SWITCH_COST = 14.0         # what a change of offset must earn back, in the scores below
+NO_PLACE_COST = 8.0        # ...and a run of lines the video has no place for,
+NO_PLACE_LINE = -0.4       # ...which then cost this much each
+# How much likelier than by chance a line starts (ends) this near a line of the
+# other subtitle when the offset is right: logarithms, for close, near and
+# neither, measured on subtitle tracks that share a video.
+START_SCORES = (1.5, 0.7, -1.1)
+END_SCORES = (1.2, 0.45, -0.55)
 CHUNK_SECONDS = 600        # audio sent to Whisper at a time
 REPORTED = ("shifted", "stretched", "different_cut", "partly_off")
 
@@ -264,17 +294,23 @@ def fit(kept: list[tuple], cues: list[dict]) -> dict | None:
             drift = 0.0
     if not stretches:
         return None
-    # A break sits at the longest pause between two lines in the gap between stretches.
+    return {"drift": drift, "bounds": _bounds(stretches, cues),
+            "stretches": [{"offset": s["offset"], "start": s["start"], "end": s["end"], "phrases": len(s["indexes"])}
+                          for s in stretches]}
+
+
+def _bounds(stretches: list[dict], cues: list[dict]) -> list[float]:
+    """Where one stretch gives way to the next: at the longest pause between
+    two lines in the gap between them. The line a stretch ends on is its own:
+    the pause before it is not in the gap."""
     bounds = []
     for a, b in zip(stretches, stretches[1:]):
         longest, at = -1.0, (a["end"] + b["start"]) / 2
         for previous, cue in zip(cues, cues[1:]):
-            if a["end"] <= cue["start"] <= b["start"] and cue["start"] - previous["end"] > longest:
+            if a["end"] < cue["start"] <= b["start"] and cue["start"] - previous["end"] > longest:
                 longest, at = cue["start"] - previous["end"], cue["start"]
         bounds.append(at)
-    return {"drift": drift, "bounds": bounds,
-            "stretches": [{"offset": s["offset"], "start": s["start"], "end": s["end"], "phrases": len(s["indexes"])}
-                          for s in stretches]}
+    return bounds
 
 
 def _move(model: dict, index: int, at: float) -> float:
@@ -298,33 +334,48 @@ def apply(cues: list[dict], model: dict) -> tuple[list[dict], int]:
         move = _move(model, index, cue["start"])
         inside = stretches[index]["start"] - 0.01 <= cue["start"] <= stretches[index]["end"] + 0.01
         placed.append({**cue, "start": cue["start"] + move, "end": cue["end"] + move, "stretch": index,
-                       "inside": inside, "before": cue["start"] < stretches[index]["start"]})
+                       "inside": inside, "before": cue["start"] < stretches[index]["start"], "was": cue["start"]})
     first_start, last_end = {}, {}
     for cue in placed:
         if cue["stretch"] is not None and cue["inside"]:
             first_start.setdefault(cue["stretch"], cue["start"])
             last_end[cue["stretch"]] = cue["end"]
+
+    def no_room(cue, index, before):
+        """The line would lie over the stretch on its other side."""
+        if before:
+            return index - 1 in last_end and cue["start"] < last_end[index - 1] - 1.0
+        return index + 1 in first_start and cue["end"] > first_start[index + 1] + 1.0
+
     out, left_out = [], 0
     for cue in placed:
         index = cue.pop("stretch")
         if index is None:
             out.append(cue)
             continue
-        inside, before = cue.pop("inside"), cue.pop("before")
+        inside, before, was = cue.pop("inside"), cue.pop("before"), cue.pop("was")
         if cue["end"] <= 0:
             left_out += 1
             continue
-        if not inside:
-            # Between two stretches: kept only where the video has room for it.
-            if before and index - 1 in last_end and cue["start"] < last_end[index - 1] - 1.0:
-                left_out += 1
-                continue
-            if not before and index + 1 in first_start and cue["end"] > first_start[index + 1] + 1.0:
+        if not inside and no_room(cue, index, before):
+            # Between two stretches, and no room for it with its own: it may
+            # belong to the other one. Kept only where the video has room for it.
+            other = index - 1 if before else index + 1
+            change = _move(model, other, was) - _move(model, index, was)
+            cue = {**cue, "start": cue["start"] + change, "end": cue["end"] + change, "other": True}
+            if cue["end"] <= 0 or no_room(cue, other, not before):
                 left_out += 1
                 continue
         cue["start"] = max(0.0, cue["start"])
         out.append(cue)
     moving = [c for c in out if not c.get("fixed")]
+    # ...and where that does not put it ahead of the line before it or behind the one after.
+    crossed = {id(c) for k, c in enumerate(moving) if c.pop("other", False) and (
+        (k and moving[k - 1]["start"] > c["start"]) or (k + 1 < len(moving) and moving[k + 1]["start"] < c["start"]))}
+    if crossed:
+        out = [c for c in out if id(c) not in crossed]
+        moving = [c for c in moving if id(c) not in crossed]
+        left_out += len(crossed)
     for cue, following in zip(moving, moving[1:]):
         if cue["end"] > following["start"] > cue["start"]:
             cue["end"] = max(cue["start"] + 0.3, following["start"] - 0.04)
@@ -413,6 +464,192 @@ def shares_timing(cues: list[dict], other: list[dict]) -> float:
     if len(mine) < 10 or not theirs:
         return 0.0
     return sum(1 for start in mine if _near(theirs, start, 0.05)) / len(mine)
+
+
+# --- lining up with another subtitle -----------------------------------------
+
+def _votes(lines: list[tuple], ref_starts: list[float], ref_ends: list[float], speed: float) -> list[float]:
+    """For every offset from -LINE_UP_RANGE up in steps of LINE_UP_STEP: how
+    far the number of line starts and ends it puts on a line of the other
+    subtitle stands above the rest, in standard deviations."""
+    size = int(round(2 * LINE_UP_RANGE / LINE_UP_STEP)) + 1
+    counts = [0] * size
+    for pair in lines:
+        for value, ref in zip(pair, (ref_starts, ref_ends)):
+            value *= speed
+            for at in ref[bisect.bisect_left(ref, value - LINE_UP_RANGE):bisect.bisect_right(ref, value + LINE_UP_RANGE)]:
+                counts[min(size - 1, max(0, int(round((at - value + LINE_UP_RANGE) / LINE_UP_STEP))))] += 1
+    smooth = [counts[max(0, k - 1)] + counts[k] + counts[min(size - 1, k + 1)] for k in range(size)]
+    mean, spread = statistics.fmean(smooth), statistics.pstdev(smooth) or 1.0
+    return [(count - mean) / spread for count in smooth]
+
+
+def _voted(votes: list[float], limit: int = 8) -> list[int]:
+    """The offsets the whole file votes for: the strongest, then any other
+    that stands out within LINE_UP_SPREAD of it."""
+    main = max(range(len(votes)), key=votes.__getitem__)
+    found, span = [main], int(round(LINE_UP_SPREAD / LINE_UP_STEP))
+    for k in sorted(range(max(0, main - span), min(len(votes), main + span + 1)), key=lambda k: -votes[k]):
+        if votes[k] < SIDE_VOTE or len(found) >= limit:
+            break
+        if all(abs(k - other) > 2 * NEAR_SECONDS / LINE_UP_STEP for other in found):
+            found.append(k)
+    return found
+
+
+def _nearness(value: float, ref: list[float], scores: tuple) -> float:
+    i = bisect.bisect_left(ref, value)
+    distance = min(abs(ref[j] - value) for j in (i - 1, i) if 0 <= j < len(ref))
+    return scores[0] if distance <= CLOSE_SECONDS else scores[1] if distance <= NEAR_SECONDS else scores[2]
+
+
+def _follow(lines: list[tuple], ref_starts: list[float], ref_ends: list[float], offsets: list[float]) -> tuple[list, float]:
+    """Which of OFFSETS each line follows (None: the video has no place for
+    it), decided for all lines at once, and what that reading of the file
+    scores. Staying on an offset is free; a change must earn its cost back."""
+    scores, nowhere, trail = [0.0] * len(offsets), 0.0, []
+    for start, end in lines:
+        top = max(scores)
+        leader = scores.index(top)
+        # The cheapest way onto an offset: from the best one, or from no place.
+        if top - SWITCH_COST >= nowhere - NO_PLACE_COST:
+            floor, origin = top - SWITCH_COST, leader
+        else:
+            floor, origin = nowhere - NO_PLACE_COST, None
+        trail.append(([score < floor for score in scores], origin, leader if top - NO_PLACE_COST > nowhere else None))
+        nowhere = max(nowhere, top - NO_PLACE_COST) + NO_PLACE_LINE
+        scores = [max(score, floor) + _nearness(start + offset, ref_starts, START_SCORES)
+                  + _nearness(end + offset, ref_ends, END_SCORES) for score, offset in zip(scores, offsets)]
+    top = max(scores)
+    state = scores.index(top) if top >= nowhere else None
+    states = []
+    for arrived, origin, left in reversed(trail):
+        states.append(state)
+        if state is None:
+            state = left
+        elif arrived[state]:
+            state = origin
+    states.reverse()
+    return states, max(top, nowhere)
+
+
+def _at_speed(mine: list[dict], ref_starts: list[float], ref_ends: list[float], speed: float, votes: list[float]) -> dict:
+    """The stretches of MINE and the offset each follows, were it made at SPEED."""
+    around = int(round(LINE_UP_AROUND / LINE_UP_STEP))
+    bins = sorted({k for peak in _voted(votes) for k in range(max(0, peak - around), min(len(votes), peak + around + 1))})
+    offsets = [k * LINE_UP_STEP - LINE_UP_RANGE for k in bins]
+    lines = [(cue["start"] * speed, cue["end"] * speed) for cue in mine]
+    states, score = _follow(lines, ref_starts, ref_ends, offsets)
+    runs: list[dict] = []
+    for i, state in enumerate(states):
+        if state is None:
+            continue
+        if runs and runs[-1]["state"] == state:
+            runs[-1]["lines"].append(i)
+        else:
+            runs.append({"state": state, "lines": [i]})
+    stretches: list[dict] = []
+    for run in runs:
+        # The offset is measured on the lines that do start with a line of the
+        # other subtitle; the stretch reaches as far as lines that start or end with one.
+        offset, apart, first, last = offsets[run["state"]], [], None, None
+        for i in run["lines"]:
+            at = lines[i][0] + offset
+            j = bisect.bisect_left(ref_starts, at)
+            nearest = min((ref_starts[k] for k in (j - 1, j) if 0 <= k < len(ref_starts)), key=lambda t: abs(t - at))
+            if abs(nearest - at) <= NEAR_SECONDS:
+                apart.append(nearest - lines[i][0])
+            if abs(nearest - at) <= NEAR_SECONDS or _near(ref_ends, lines[i][1] + offset, NEAR_SECONDS):
+                first, last = i if first is None else first, i
+        if len(apart) >= MIN_STRETCH_LINES:
+            stretches.append({"offset": statistics.median(apart), "apart": apart, "lines": len(run["lines"]),
+                              "start": mine[first]["start"], "end": mine[last]["start"]})
+    merged = True
+    while merged:
+        merged = False
+        for k in range(len(stretches) - 1):
+            a, b = stretches[k], stretches[k + 1]
+            if abs(a["offset"] - b["offset"]) <= MERGE_SECONDS:
+                apart = a["apart"] + b["apart"]
+                stretches[k:k + 2] = [{"offset": statistics.median(apart), "apart": apart, "lines": a["lines"] + b["lines"],
+                                       "start": a["start"], "end": b["end"]}]
+                merged = True
+                break
+    return {"speed": speed, "vote": max(votes), "score": score, "stretches": stretches,
+            "matched": sum(len(s["apart"]) for s in stretches), "placed": sum(s["lines"] for s in stretches)}
+
+
+def fit_lines(cues: list[dict], reference: list[dict]) -> dict | None:
+    """Where each stretch of CUES belongs for its lines to start and end with
+    REFERENCE's, as fit() gives it from the speech, with "matched" (lines that
+    start with a line of REFERENCE), "placed" (lines in a stretch that follows
+    REFERENCE) and "vote". None when no offset stands out."""
+    mine = [c for c in cues if not c.get("fixed")]
+    theirs = [c for c in reference if not c.get("fixed")]
+    ref_starts, ref_ends = sorted(c["start"] for c in theirs), sorted(c["end"] for c in theirs)
+    if not mine or not theirs:
+        return None
+    lines = [(c["start"], c["end"]) for c in mine]
+    best = same = None
+    for speed in SPEEDS:
+        votes = _votes(lines, ref_starts, ref_ends, speed)
+        if max(votes) < MIN_VOTE:
+            continue
+        solved = _at_speed(mine, ref_starts, ref_ends, speed, votes)
+        if speed == 1.0:
+            same = solved
+        if solved["stretches"] and (best is None or solved["score"] > best["score"]):
+            best = solved
+    # Another speed is believed only when it explains the file clearly better.
+    if same and same["stretches"] and best["score"] <= same["score"] + 2 * SWITCH_COST:
+        best = same
+    if best is None:
+        return None
+    stretches = best["stretches"]
+    return {"drift": best["speed"] - 1.0, "bounds": _bounds(stretches, mine), "matched": best["matched"],
+            "placed": best["placed"], "vote": round(best["vote"], 1),
+            "stretches": [{"offset": s["offset"], "start": s["start"], "end": s["end"], "lines": len(s["apart"])}
+                          for s in stretches]}
+
+
+def line_up(cues: list[dict], reference: list[dict], name: str) -> dict:
+    """What to do with a subtitle given another subtitle of the same video
+    that is in step (NAME): "unmatched" when too few lines start together to
+    place it, otherwise as measure()."""
+    lines = [c for c in cues if not c.get("fixed")]
+    if min(len(lines), sum(1 for c in reference if not c.get("fixed"))) < MIN_PHRASES:
+        return {"result": "unmatched", "why": "there are too few lines to place it by timing"}
+    model = fit_lines(cues, reference)
+    unmatched = {"result": "unmatched", "follows": name,
+                 "why": f"too few of its lines start when a line of {name} does to place it by timing"}
+    if model is None:
+        return unmatched
+    matched, placed = model.pop("matched"), model.pop("placed")
+    result = {"follows": name, "lined_up": round(matched / len(lines), 3), "covered": round(placed / len(lines), 3),
+              "vote": model.pop("vote"), "drift": round(model["drift"], 6),
+              "offsets": [round(s["offset"], 2) for s in model["stretches"]][:40]}
+    if matched < max(MIN_PHRASES, MIN_LINED_UP * len(lines)):
+        return {**result, **unmatched}
+    if result["covered"] < MIN_COVERAGE:
+        return {**result, "result": "refused",
+                "why": f"only {result['covered']:.0%} of its lines follow the lines of {name}; the rest have no place in this video"}
+    together = f"{matched} of {len(lines)} lines start with one of its lines"
+    moves = [abs(_move(model, bisect.bisect_right(model["bounds"], c["start"]), c["start"])) for c in lines]
+    largest, out = max(moves), sum(1 for m in moves if m > MAX_OK_OFFSET)
+    result.update({"largest": round(largest, 2), "out_of_step": out})
+    if largest <= MAX_OK_OFFSET:
+        return {**result, "result": "in_step", "why": f"within {largest:.1f} s of {name} ({together})"}
+    if largest <= SLIGHT_OFFSET and out < MIN_OUT_SHARE * len(lines):
+        return {**result, "result": "in_step",
+                "why": f"within {MAX_OK_OFFSET:.0f} s of {name} except {out} of {len(lines)} lines, none over {largest:.1f} s"}
+    found_text = f"lined up with {name} by timing: {describe(model)}"
+    moved, left_out = apply(cues, model)
+    result["left_out"] = left_out
+    if left_out > MAX_LEFT_OUT * len(lines):
+        return {**result, "result": "refused",
+                "why": f"{found_text}; {left_out} of its {len(lines)} lines have no place in this video"}
+    why = f"{found_text} ({together})" + (f"; {left_out} line(s) for a part this video lacks left out" if left_out else "")
+    return {**result, "result": "retimed", "why": why, "cues": moved, "model": model}
 
 
 # --- Whisper -----------------------------------------------------------------
@@ -542,6 +779,25 @@ def video_for(path: Path) -> Path | None:
 
 # --- one video ---------------------------------------------------------------
 
+def _by_timing(item: dict, primaries: list[dict]) -> dict:
+    """A subtitle the speech cannot place, lined up with a measured subtitle
+    that is in step, or has just been put in step: the one it fits best."""
+    lang, tried = item["record"]["lang"], []
+    for primary in primaries:
+        measured = primary["measured"]
+        if measured["result"] in ("in_step", "retimed"):
+            reference = measured["cues"] if measured["result"] == "retimed" else primary["cues"]
+            tried.append(line_up(item["cues"], reference, primary["sub"].name))
+    placed = [t for t in tried if t["result"] != "unmatched"]
+    if placed:
+        return max(placed, key=lambda t: (t["result"] != "refused", t["lined_up"]))
+    if not tried:
+        return {"result": "no_audio", "why": f"the video has no {lang} audio, and no subtitle beside it is in step with the speech to place it by"}
+    nearest = max(tried, key=lambda t: t.get("lined_up", 0.0))
+    nearest.pop("follows", None)   # it follows nothing: it stays where it is
+    return {**nearest, "result": "no_audio", "why": f"the video has no {lang} audio, and {nearest['why']}"}
+
+
 def process_video(video: Path, write: bool, deadline: float | None = None) -> list[dict]:
     """Measure every subtitle beside VIDEO and (with WRITE) re-time those out
     of step. Returns one record per subtitle."""
@@ -578,8 +834,7 @@ def process_video(video: Path, write: bool, deadline: float | None = None) -> li
             if common > share:
                 best, share = primary, common
         if best is None or share < SHARED_TIMING:
-            item["measured"] = {"result": "no_audio", "why": (
-                f"the video has no {item['record']['lang']} audio, and its lines are not timed like a subtitle that was measured")}
+            item["measured"] = _by_timing(item, primaries)
             continue
         like, name = best["measured"], best["sub"].name
         if like["result"] == "retimed":
