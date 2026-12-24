@@ -136,11 +136,17 @@ class DashboardLayoutTests(unittest.TestCase):
         route = (ROOT / "scripts" / "llm_route.py").read_text(encoding="utf-8")
         self.assertIn('WHERE = {"recommendations": ("local", "cloud"), "translation": ("local", "cloud", "agent")}', route)
         # The page never asks for, shows or sends a Google sign-in.
-        for field in ("agent_model", "agent_reserve_pct"):
+        for field in ("agent_model", "agent_reserve_pct", "agent_redo"):
             self.assertIn(f"body.{field} = ", SCRIPT)
         box = settings.split('id="agent-box"', 1)[1].split('id="cloud-status"', 1)[0]
         self.assertNotIn('type="password"', box)
-        self.assertEqual(re.findall(r'<(?:input|select) id="([a-z-]+)"', box), ["agent-model", "agent-reserve"])
+        self.assertEqual(re.findall(r'<(?:input|select) id="([a-z-]+)"', box), ["agent-model", "agent-reserve", "agent-redo"])
+        # Redoing older translations is off until chosen, and says what happens to the old file.
+        redo = box.split('<select id="agent-redo"', 1)[1].split("</select>", 1)[0]
+        self.assertEqual(re.findall(r'<option value="([a-z_]+)"', redo), ["off", "next_up", "all"])
+        self.assertIn("is kept in the data folder under quarantine/translation-redo", box)
+        self.assertIn("Subtitles people made are left alone", box)
+        self.assertIn('AGENT_REDO = ("off", "next_up", "all")', route)
 
     def test_cloud_and_agent_are_two_labelled_boxes_and_every_job_is_listed(self):
         settings = section("settings")

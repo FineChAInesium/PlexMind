@@ -1,5 +1,16 @@
 # Changelog
 
+## v1.0.17 - 2026-12-24
+
+- The agent can make the local model's earlier translations again. **Settings > Cloud AI > Agent > Redo translations the local model made**: off (as before), for what people watch next, or for the whole library, most wanted first.
+  - It runs at the end of a translation run, after everything new, and only while translation is set to Agent.
+  - Only translations PlexMind made are replaced: ones that have their source's cues with the same start times. Subtitles people made, flagged files and translations whose source was replaced since are left alone.
+  - The translation that was there is copied to `data/quarantine/translation-redo/` first. Nothing is deleted.
+  - New episodes come first: the redo pauses while less than the share kept free plus 20 points (`AGENT_REDO_MARGIN_PCT`) of the allowance is left.
+  - A redo that fails leaves the old translation in place and puts no marker in the library.
+- `data/translation_made.jsonl` notes what made each new translation (local, cloud or agent, and the model), so a translation the agent or a cloud model made is never made again.
+- API: `agent_redo` (`off`, `next_up` or `all`) in `POST /api/llm/cloud`, and `agent.redo` in what `GET /api/llm/cloud` returns.
+
 ## v1.0.16 - 2026-12-24
 
 - Settings > Cloud AI is laid out so the three places a job can run are told apart:

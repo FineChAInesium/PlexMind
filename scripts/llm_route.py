@@ -27,8 +27,9 @@ given a file to work on, not one request per line.
       URL, the model, and the provider's host name. For "cloud" the
       Authorization header is written to HEADER_FILE (mode 600) for
       `curl -H @HEADER_FILE`, so the key is never on a command line. For
-      "agent" the address is empty and the model is the agent's (empty for
-      the CLI's own default).
+      "agent" the address is empty, the model is the agent's (empty for
+      the CLI's own default), and a fifth line says which older translations
+      it makes again: "off", "next_up" or "all".
   llm_route.py show
       Print the settings as JSON, without the key.
 """
@@ -58,6 +59,10 @@ AGENT_MODEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 # The agent stops before its allowance falls under this share, so translation
 # cannot use up what its owner needs for their own work.
 DEFAULT_AGENT_RESERVE = 25
+# Which translations the local model made earlier the agent makes again
+# (scripts/translation_redo.py): none, those of the episodes people are about
+# to watch, or all of them, most wanted first.
+AGENT_REDO = ("off", "next_up", "all")
 # The companion rewrites status.json several times a minute; older than this, it is gone.
 AGENT_FRESH_SECONDS = 150
 
@@ -226,6 +231,9 @@ def saved() -> dict:
         out["agent_model"] = agent_model.strip()
     if _reserve(raw.get("agent_reserve_pct")) is not None:
         out["agent_reserve_pct"] = raw["agent_reserve_pct"]
+    redo = raw.get("agent_redo")
+    if isinstance(redo, str) and redo in AGENT_REDO and redo != "off":
+        out["agent_redo"] = redo
     return out
 
 
@@ -264,6 +272,7 @@ def _in_effect(kept: dict, environ) -> dict:
         "jobs": {**DEFAULT_JOBS, **kept.get("jobs", {})},
         "agent_model": kept.get("agent_model", ""),
         "agent_reserve_pct": kept.get("agent_reserve_pct", DEFAULT_AGENT_RESERVE),
+        "agent_redo": kept.get("agent_redo", "off"),
     }
 
 
@@ -289,10 +298,11 @@ def where(environ=None) -> dict:
 
 
 def agent_route(environ=None) -> dict:
-    """The agent's own settings: its model ("" for the CLI's default) and the
-    share of its allowance it leaves alone."""
+    """The agent's own settings: its model ("" for the CLI's default), the
+    share of its allowance it leaves alone, and which older translations it
+    makes again."""
     conf = configured(environ)
-    return {"model": conf["agent_model"], "reserve_pct": conf["agent_reserve_pct"]}
+    return {"model": conf["agent_model"], "reserve_pct": conf["agent_reserve_pct"], "redo": conf["agent_redo"]}
 
 
 def routes(environ=None) -> dict:
@@ -317,7 +327,8 @@ def public(environ=None) -> dict:
         "jobs": conf["jobs"],
         "cloud_jobs": {job: bool(key) and conf["jobs"].get(job) == "cloud" for job in JOBS},
         "where": _where(conf),
-        "agent": {**agent_status(), "model": conf["agent_model"], "reserve_pct": conf["agent_reserve_pct"]},
+        "agent": {**agent_status(), "model": conf["agent_model"], "reserve_pct": conf["agent_reserve_pct"],
+                  "redo": conf["agent_redo"]},
     }
 
 
@@ -360,6 +371,14 @@ def _merged(update: dict, environ) -> dict:
         if _reserve(reserve) is None:
             raise ValueError("The share of the allowance to leave alone must be a whole number from 0 to 95")
         kept["agent_reserve_pct"] = reserve
+    redo = update.get("agent_redo")
+    if redo is not None:
+        if not isinstance(redo, str) or redo not in AGENT_REDO:
+            raise ValueError("agent_redo must be one of: " + ", ".join(AGENT_REDO))
+        if redo == "off":
+            kept.pop("agent_redo", None)
+        else:
+            kept["agent_redo"] = redo
     jobs = update.get("jobs")
     if jobs is not None:
         if _jobs_problem(jobs):
@@ -418,7 +437,8 @@ def _export(job: str, header_file: str) -> int:
         print(f"Unknown job {job}; one of: {', '.join(JOBS)}", file=sys.stderr)
         return 2
     if where().get(job) == "agent":
-        print(f"agent\n\n{agent_route()['model']}\nthe agent")
+        agent = agent_route()
+        print(f"agent\n\n{agent['model']}\nthe agent\n{agent['redo']}")
         return 0
     where_to = route(job)
     if not where_to["cloud"]:

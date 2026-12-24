@@ -178,7 +178,7 @@ limiter = Limiter(key_func=get_remote_address)
 app = FastAPI(
     title="PlexMind",
     description="llama.cpp powered movie/TV recommendation engine for Plex",
-    version="1.0.16",
+    version="1.0.17",
     lifespan=lifespan,
 )
 app.state.limiter = limiter
@@ -1020,9 +1020,11 @@ class CloudSettings(BaseModel):
     api_key: str | None = Field(None, max_length=600)
     jobs: dict[Literal["recommendations", "translation"], Literal["local", "cloud", "agent"]] | None = None
     # The agent (Antigravity CLI in its companion container): its model, ""
-    # for the CLI's own default, and the share of its allowance left alone.
+    # for the CLI's own default, the share of its allowance left alone, and
+    # which translations the local model made it makes again.
     agent_model: str | None = Field(None, max_length=100)
     agent_reserve_pct: int | None = Field(None, ge=0, le=95)
+    agent_redo: Literal["off", "next_up", "all"] | None = None
 
 
 async def _cloud_status() -> dict:
@@ -1061,7 +1063,7 @@ async def check_cloud_llm_settings(request: Request, body: CloudSettings):
     given, and the saved ones for the rest. Nothing is saved."""
     try:
         candidate = llm_client.llm_route.preview(
-            body.model_dump(exclude_none=True, exclude={"jobs", "agent_model", "agent_reserve_pct"}))
+            body.model_dump(exclude_none=True, exclude={"jobs", "agent_model", "agent_reserve_pct", "agent_redo"}))
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     host = llm_client.llm_route.host(candidate["api_url"])

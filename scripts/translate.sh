@@ -1,7 +1,7 @@
 #!/bin/bash
 # ==============================================================================
 # translate.sh — SRT Translation Backfill via llama.cpp LLM
-# Version: 1.0.16 — PlexMind release line
+# Version: 1.0.17 — PlexMind release line
 #
 # Finds .en.srt files, translates to target languages using llama.cpp's OpenAI-compatible chat API,
 # or a cloud API with the same protocol when Settings sends translation there (llm_route.py),
@@ -89,6 +89,17 @@ AGENT_OPEN_TASK=""
 # up, container gone): the run ends there, and no file is marked failed.
 AGENT_STOPPED=0
 AGENT_STOP_REASON=""
+# Which translations the local model made earlier the agent makes again once
+# a run has nothing new left: "off", "next_up" (the episodes people are about
+# to watch) or "all". Set under Settings > Cloud AI. translation_redo.py says
+# which files those are, and copies each one aside before it is replaced.
+AGENT_REDO="off"
+# 1 while process_subtitle replaces a translation instead of adding one.
+REDO=0
+REDO_DONE=0
+# Set when the redo ends early: the allowance has no room for it, or what the
+# agent made could not be noted (the next run would make the same file again).
+REDO_PAUSED=0
 LLM_NAME="llama.cpp"
 CHAT_URL="$LLAMA_CPP_API_URL"
 MODELS_URL="${LLAMA_CPP_API_URL%/v1/chat/completions}/v1/models"
@@ -109,16 +120,17 @@ LAST_HTTP_STATUS=""
 CLOUD_FORBIDDEN_STREAK=0
 
 resolve_llm_route() {
-    local answer mode url model host
+    local answer mode url model host redo=""
     if [ -z "$LLM_AUTH_FILE" ] || ! answer=$(umask 077; python3 "${SCRIPT_DIR}/llm_route.py" export translation "$LLM_AUTH_FILE" 2>/dev/null); then
         log "WARNING: The cloud AI settings could not be read; translation uses llama.cpp."
         return 0
     fi
-    { IFS= read -r mode; IFS= read -r url; IFS= read -r model; IFS= read -r host; } <<< "$answer"
+    { IFS= read -r mode; IFS= read -r url; IFS= read -r model; IFS= read -r host; IFS= read -r redo; } <<< "$answer"
     if [ "$mode" = "agent" ]; then
         LLM_AGENT=1
         LLM_NAME="the agent"
         AGENT_MODEL="$model"
+        case "$redo" in next_up|all) AGENT_REDO="$redo" ;; esac
         return 0
     fi
     if [ "$mode" != "cloud" ] || [ -z "$url" ] || [ -z "$model" ] || [ ! -s "$LLM_AUTH_FILE" ]; then
@@ -148,6 +160,10 @@ export TOTAL_FILES_SCANNED=0 TRANSLATIONS_PROCESSED=0 SKIPPED_EXISTING=0 SKIPPED
 export SESSION_PROCESSING_SECONDS=0
 FILES_SINCE_HEALTH_CHECK=0
 TRANSLATED_FILES=()
+# Videos with a translation and no source file beside them: a redo looks at these too.
+REDO_SOURCE_VIDEOS=()
+# Set when the count finds nothing new to translate and a redo is still to run.
+NOTHING_PENDING=0
 # Translations left alone because they failed on an earlier run; empty until
 # the library has been counted, so a run that dies first keeps the last count.
 HELD_BACK=""
@@ -514,6 +530,12 @@ find_existing_source_videos() {
         shopt -u nullglob nocaseglob
         [ ${#sidecars[@]} -eq 0 ] || continue   # the .srt walk translates this one
 
+        if [ "$AGENT_REDO" != "off" ]; then
+            for tl in "${TARGET_LANGUAGES[@]}"; do
+                if [ -f "${dir}/${base}.${tl}.srt" ]; then REDO_SOURCE_VIDEOS+=("$video"); break; fi
+            done
+        fi
+
         due=()
         for tl in "${TARGET_LANGUAGES[@]}"; do
             if translation_held_back "$dir" "$base" "$tl"; then
@@ -576,6 +598,8 @@ calculate_pending_jobs() {
         else
             log "Library fully translated!"
         fi
+        # The agent may still have older translations to make again.
+        if [ "$AGENT_REDO" != "off" ]; then NOTHING_PENDING=1; return 0; fi
         exit 0
     fi
 }
@@ -819,6 +843,12 @@ process_subtitle() {
 
     local FINAL_OUTPUT_FILE="${DIR_PATH}/${BASENAME_NO_EXT}.${TARGET_LANG}.srt"
     local FAILED_MARKER_FILE="${DIR_PATH}/${BASENAME_NO_EXT}.${TARGET_LANG}.failed"
+    # A redo that fails leaves the translation that is there, and says so in
+    # DATA_DIR: a .failed file in the library would mean "nothing here yet".
+    if [ "$REDO" -eq 1 ]; then
+        mkdir -p "${DATA_DIR}/translation_redo"
+        FAILED_MARKER_FILE="${DATA_DIR}/translation_redo/$(printf '%s' "$FINAL_OUTPUT_FILE" | sha256sum | cut -c1-16).failed"
+    fi
 
     if [ -f "$FAILED_MARKER_FILE" ]; then
         local marker_age=$(( $(date +%s) - $(stat -c %Y "$FAILED_MARKER_FILE" 2>/dev/null || echo 0) ))
@@ -829,12 +859,13 @@ process_subtitle() {
         rm -f "$FAILED_MARKER_FILE"
     fi
 
-    if translation_exists "$DIR_PATH" "$BASENAME_NO_EXT" "$TARGET_LANG"; then SKIPPED_EXISTING=$((SKIPPED_EXISTING+1)); return; fi
+    # A redo is here because the translation exists: neither check applies.
+    if [ "$REDO" -eq 0 ] && translation_exists "$DIR_PATH" "$BASENAME_NO_EXT" "$TARGET_LANG"; then SKIPPED_EXISTING=$((SKIPPED_EXISTING+1)); return; fi
     # So does a subtitle in this language Plex can already show: a track
     # inside the video, or one Plex lists (including ones Plex downloaded).
-    local VIDEO_FILE
-    if VIDEO_FILE=$(video_for_subtitle "$DIR_PATH" "$BASENAME_NO_EXT") \
-        && existing_subtitle_source "$VIDEO_FILE" "$TARGET_LANG" >/dev/null; then
+    local VIDEO_FILE=""
+    VIDEO_FILE=$(video_for_subtitle "$DIR_PATH" "$BASENAME_NO_EXT") || VIDEO_FILE=""
+    if [ "$REDO" -eq 0 ] && [ -n "$VIDEO_FILE" ] && existing_subtitle_source "$VIDEO_FILE" "$TARGET_LANG" >/dev/null; then
         SKIPPED_PLEX=$((SKIPPED_PLEX+1)); return
     fi
 
@@ -856,7 +887,11 @@ process_subtitle() {
 
     log "--------------------------------------------------------"
     refresh_llm_model
-    log "Translating to [${TARGET_LANG}]: ${SOURCE_FILE##*/}"
+    if [ "$REDO" -eq 1 ]; then
+        log "Translating again to [${TARGET_LANG}]: ${SOURCE_FILE##*/} (the translation there stays until the new one is ready)"
+    else
+        log "Translating to [${TARGET_LANG}]: ${SOURCE_FILE##*/}"
+    fi
 
     local TEMP_FINAL_FILE="${DIR_PATH}/${BASENAME_NO_EXT}.${TARGET_LANG}.temp"
     local CHECKPOINT_FILE="${TEMP_FINAL_FILE}.checkpoint"
@@ -1070,9 +1105,18 @@ PYEOF
             # Two short lines instead of one long one; timing is untouched.
             python3 "${SCRIPT_DIR}/subtitle_tidy.py" wrap "$TEMP_FINAL_FILE" "$TARGET_LANG" >/dev/null 2>&1 || true
 
+            # The translation a redo replaces is copied aside first, never deleted.
+            local kept=""
+            if [ "$REDO" -eq 1 ] && ! kept=$(python3 "${SCRIPT_DIR}/translation_redo.py" keep "$FINAL_OUTPUT_FILE" 2>&1); then
+                log "ERROR: Could not keep a copy of ${FINAL_OUTPUT_FILE##*/} (${kept:0:200}); it stays as it is."
+                rm -f "$TEMP_FINAL_FILE" "$CHECKPOINT_FILE"
+                FAILED_THIS_RUN=$((FAILED_THIS_RUN+1)); touch "$FAILED_MARKER_FILE"
+                return
+            fi
+
             # Either repair may have replaced the file, so its final permissions
             # are applied again before it is published.
-            if ! { finalize_subtitle_permissions "$TEMP_FINAL_FILE" && mv "$TEMP_FINAL_FILE" "$FINAL_OUTPUT_FILE"; }; then
+            if ! { finalize_subtitle_permissions "$TEMP_FINAL_FILE" && mv -f "$TEMP_FINAL_FILE" "$FINAL_OUTPUT_FILE"; }; then
                 # A repaired .temp no longer matches its checkpoint.
                 log "ERROR: Could not publish ${FINAL_OUTPUT_FILE##*/}; discarding output."
                 rm -f "$TEMP_FINAL_FILE" "$CHECKPOINT_FILE"
@@ -1081,7 +1125,20 @@ PYEOF
             fi
             rm -f "$CHECKPOINT_FILE" "$FAILED_MARKER_FILE"
             TRANSLATED_FILES+=("$FINAL_OUTPUT_FILE")
-            log "SUCCESS: ${TARGET_LANG} translation complete (${CUE_FALLBACKS} cue(s) kept in the source language)."
+            # What made it: a later redo leaves the agent's and a cloud model's alone.
+            local made_by="local" made_with="$CHAT_MODEL" noted=1
+            if [ "$LLM_AGENT" -eq 1 ]; then made_by="agent"; made_with="$AGENT_MODEL"; elif [ "$LLM_CLOUD" -eq 1 ]; then made_by="cloud"; fi
+            python3 "${SCRIPT_DIR}/translation_redo.py" record "$FINAL_OUTPUT_FILE" "$made_by" "$made_with" >/dev/null 2>&1 || noted=0
+            if [ "$REDO" -eq 1 ]; then
+                REDO_DONE=$((REDO_DONE+1))
+                log "SUCCESS: ${TARGET_LANG} translation made again by the agent (${CUE_FALLBACKS} cue(s) kept in the source language); the one it replaces is kept as ${kept}."
+                if [ "$noted" -eq 0 ]; then
+                    log "ERROR: Could not note that the agent made ${FINAL_OUTPUT_FILE##*/} (${DATA_DIR}/translation_made.jsonl); no more translations are made again this run."
+                    REDO_PAUSED=1
+                fi
+            else
+                log "SUCCESS: ${TARGET_LANG} translation complete (${CUE_FALLBACKS} cue(s) kept in the source language)."
+            fi
             TRANSLATIONS_PROCESSED=$((TRANSLATIONS_PROCESSED+1))
             SESSION_PROCESSING_SECONDS=$(( SESSION_PROCESSING_SECONDS + $(date +%s) - START_JOB_TIME ))
         else
@@ -1144,11 +1201,94 @@ translate_from_existing_source() {
     rmdir "$cache_dir" 2>/dev/null || true
 }
 
+# --- MAKE OLDER TRANSLATIONS AGAIN ---
+# With translation on the agent and "redo" switched on (Settings > Cloud AI), a
+# run that has nothing new left goes on to replace translations the local
+# model made, most wanted first. New translations always come first: the redo
+# starts after them, and stops while the allowance is within
+# AGENT_REDO_MARGIN_PCT of the share the agent leaves alone.
+
+# redo_one SOURCE LANG DIR BASE [OUTPUT_DIR]: DIR/BASE.LANG.srt again from
+# SOURCE, if translation_redo.py says it is a machine's translation of it.
+redo_one() {
+    local source="$1" tl="$2" translation="$3/$4.$2.srt" reason
+    [ -f "$translation" ] || return 0
+    python3 "${SCRIPT_DIR}/translation_redo.py" wanted "$source" "$translation" >/dev/null 2>&1 || return 0
+    if ! reason=$(python3 "${SCRIPT_DIR}/translation_redo.py" budget 2>/dev/null); then
+        log "REDO: stopping for now: ${reason:-the allowance of the agent could not be read}."
+        REDO_PAUSED=1
+        return 0
+    fi
+    process_subtitle "$source" "$tl" "${5:-}"
+}
+
+# The same for a video whose source is inside the file or held by Plex. The
+# source is pulled out only for a translation not looked at before.
+redo_from_existing_source() {
+    local video="$1" name="${1##*/}" dir="${1%/*}" base tl made_here=0
+    base="${name%.*}"
+    local cache_dir
+    cache_dir="${DATA_DIR}/translation_sources/$(printf '%s' "$video" | sha256sum | cut -c1-16)"
+    local source_file="${cache_dir}/${base}.${SOURCE_LANG}.srt"
+    for tl in "${TARGET_LANGUAGES[@]}"; do
+        [ -f "${dir}/${base}.${tl}.srt" ] || continue
+        python3 "${SCRIPT_DIR}/translation_redo.py" settled "${dir}/${base}.${tl}.srt" >/dev/null 2>&1 && continue
+        if [ ! -s "$source_file" ] || [ "$video" -nt "$source_file" ]; then
+            extract_text_source "$video" "$SOURCE_LANG" "$source_file" >/dev/null || break
+            made_here=1
+        fi
+        redo_one "$source_file" "$tl" "$dir" "$base" "$dir"
+        [ "$AGENT_STOPPED" -eq 0 ] && [ "$REDO_PAUSED" -eq 0 ] || break
+    done
+    # A copy pulled out for this look is not left behind. One that was there
+    # already belongs to a new translation still under way.
+    if [ "$made_here" -eq 1 ]; then
+        rm -f "$source_file"
+        rmdir "$cache_dir" 2>/dev/null || true
+    fi
+}
+
+redo_older_translations() {
+    local summary="/tmp/translation_redo_$$" item tl
+    local -a queue=()
+    mapfile -d '' queue < <({
+        find "${ALL_MEDIA_DIRS[@]}" -type f \( -iname "*.${SOURCE_LANG}.srt" -o -iname "*.${SOURCE_LANG}.sdh.srt" -o -iname "*.${SOURCE_LANG}.hi.srt" -o -iname "*.hi.${SOURCE_LANG}.srt" -o -iname "*.sdh.${SOURCE_LANG}.srt" \) -print0 2>/dev/null
+        [ ${#REDO_SOURCE_VIDEOS[@]} -eq 0 ] || printf '%s\0' "${REDO_SOURCE_VIDEOS[@]}"
+    } | python3 "${SCRIPT_DIR}/translation_plan.py" order --upto "$AGENT_REDO" 2>"$summary")
+    log "REDO: looking for translations the local model made, to make them again with the agent ($(cat "$summary" 2>/dev/null))."
+    rm -f "$summary"
+    REDO=1
+    for item in "${queue[@]}"; do
+        check_runtime
+        [ -e "$item" ] || continue
+        refresh_target_languages
+        case "$item" in
+            *.[sS][rR][tT])
+                local DIR_PATH BASENAME_NO_EXT
+                split_source_path "$item"
+                for tl in "${TARGET_LANGUAGES[@]}"; do
+                    check_runtime
+                    redo_one "$item" "$tl" "$DIR_PATH" "$BASENAME_NO_EXT"
+                    [ "$AGENT_STOPPED" -eq 0 ] && [ "$REDO_PAUSED" -eq 0 ] || break
+                done
+                ;;
+            *) redo_from_existing_source "$item" ;;
+        esac
+        [ "$AGENT_STOPPED" -eq 0 ] && [ "$REDO_PAUSED" -eq 0 ] || break
+    done
+    REDO=0
+    if [ "$AGENT_STOPPED" -eq 0 ] && [ "$REDO_PAUSED" -eq 0 ]; then
+        log "REDO: ${REDO_DONE} translation(s) made again; none is left to make again."
+    else
+        log "REDO: ${REDO_DONE} translation(s) made again; the rest wait for the next run."
+    fi
+}
+
 # ==============================================================================
 # MAIN
 # ==============================================================================
 log "========================================================="
-log "Translation Backfill v1.0.16 (containerized)"
+log "Translation Backfill v1.0.17 (containerized)"
 log "Schedule: launched by PlexMind; max runtime: ${MAX_RUNTIME_MINUTES:-0}m; retention: ${LOG_RETENTION_DAYS}d; RUN_NOW=${RUN_NOW}"
 log "========================================================="
 check_dependencies curl jq python3
@@ -1210,13 +1350,16 @@ fi
 calculate_pending_jobs
 
 # Most wanted first: subtitle files and videos with an embedded or Plex source together.
-QUEUE_SUMMARY="/tmp/translation_queue_$$"
-mapfile -d '' WORK_QUEUE < <({
-    find "${ALL_MEDIA_DIRS[@]}" -type f \( -iname "*.${SOURCE_LANG}.srt" -o -iname "*.${SOURCE_LANG}.sdh.srt" -o -iname "*.${SOURCE_LANG}.hi.srt" -o -iname "*.hi.${SOURCE_LANG}.srt" -o -iname "*.sdh.${SOURCE_LANG}.srt" \) -print0 2>/dev/null
-    [ ${#EXISTING_SOURCE_VIDEOS[@]} -eq 0 ] || printf '%s\0' "${EXISTING_SOURCE_VIDEOS[@]}"
-} | python3 "${SCRIPT_DIR}/translation_plan.py" order 2>"$QUEUE_SUMMARY")
-log "QUEUE: $(cat "$QUEUE_SUMMARY" 2>/dev/null)"
-rm -f "$QUEUE_SUMMARY"
+WORK_QUEUE=()
+if [ "$NOTHING_PENDING" -eq 0 ]; then
+    QUEUE_SUMMARY="/tmp/translation_queue_$$"
+    mapfile -d '' WORK_QUEUE < <({
+        find "${ALL_MEDIA_DIRS[@]}" -type f \( -iname "*.${SOURCE_LANG}.srt" -o -iname "*.${SOURCE_LANG}.sdh.srt" -o -iname "*.${SOURCE_LANG}.hi.srt" -o -iname "*.hi.${SOURCE_LANG}.srt" -o -iname "*.sdh.${SOURCE_LANG}.srt" \) -print0 2>/dev/null
+        [ ${#EXISTING_SOURCE_VIDEOS[@]} -eq 0 ] || printf '%s\0' "${EXISTING_SOURCE_VIDEOS[@]}"
+    } | python3 "${SCRIPT_DIR}/translation_plan.py" order 2>"$QUEUE_SUMMARY")
+    log "QUEUE: $(cat "$QUEUE_SUMMARY" 2>/dev/null)"
+    rm -f "$QUEUE_SUMMARY"
+fi
 
 for WORK_ITEM in "${WORK_QUEUE[@]}"; do
     check_runtime
@@ -1239,7 +1382,10 @@ for WORK_ITEM in "${WORK_QUEUE[@]}"; do
     [ "$AGENT_STOPPED" -eq 0 ] || break
 done
 
-
+# Everything new is done (or waits for the agent): older translations next.
+if [ "$LLM_AGENT" -eq 1 ] && [ "$AGENT_REDO" != "off" ] && [ "$AGENT_STOPPED" -eq 0 ]; then
+    redo_older_translations
+fi
 
 # Fix timestamp ordering in the SRT files this run wrote;
 # `maintenance.sh ordering` sweeps the whole library.

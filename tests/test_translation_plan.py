@@ -87,6 +87,41 @@ class OrderTests(unittest.TestCase):
         with patch.object(plan.inv, "PLEX_URL", ""), patch.object(plan.inv, "PLEX_TOKEN", ""):
             self.assertEqual(plan.order(["/x/e10", "/x/e2"])[0], ["/x/e2", "/x/e10"])
 
+    def test_a_cut_off_order_keeps_only_what_is_watched_next(self):
+        catalog = {**episodes("a", 8), "/tv/z/e1": item("z1", "z", 1, 1)}
+        history = [("a3", "a", "1", NOW - DAY)]
+        paths = sorted(self.paths(catalog))
+        with patch.object(plan, "library_catalog", return_value=catalog), \
+                patch.object(plan, "view_history", return_value=history), \
+                patch.object(plan.time, "time", return_value=NOW):
+            ordered, summary = plan.order(paths, get=lambda _path: None, upto=plan.UPTO["next_up"])
+            self.assertEqual([p[4:-7] for p in ordered], ["a/e4", "a/e5", "a/e6", "a/e7", "a/e8"])
+            self.assertEqual(summary, "5 of 9 items: next up")
+            everything, full = plan.order(paths, get=lambda _path: None, upto=plan.UPTO["all"])
+            self.assertEqual(len(everything), 9)
+            self.assertEqual((everything, full), plan.order(paths, get=lambda _path: None))
+
+    def test_a_cut_off_order_is_empty_when_plex_cannot_say_what_is_next(self):
+        def broken(_path):
+            raise OSError("down")
+        ordered, summary = plan.order(["/x/b", "/x/a"], get=broken, upto=plan.UPTO["next_up"])
+        self.assertEqual(ordered, [])
+        self.assertIn("what is watched next is not known (Plex unavailable: OSError)", summary)
+        with patch.object(plan.inv, "PLEX_URL", ""), patch.object(plan.inv, "PLEX_TOKEN", ""):
+            self.assertEqual(plan.order(["/x/b"], upto=0)[0], [])
+            # Without a cut-off, or with "all", the name order still serves.
+            self.assertEqual(plan.order(["/x/b", "/x/a"], upto=plan.UPTO["all"])[0], ["/x/a", "/x/b"])
+
+    def test_the_command_takes_a_cut_off(self):
+        with patch.object(plan, "order", return_value=(["/x/a"], "1 of 2 items: next up")) as order, \
+                patch.object(plan.sys, "stdin") as stdin, patch.object(plan.sys, "stdout") as stdout:
+            stdin.buffer.read.return_value = b"/x/a\0/x/b\0"
+            self.assertEqual(plan.main(["translation_plan.py", "order", "--upto", "next_up"]), 0)
+            self.assertEqual(order.call_args.kwargs, {"upto": 0})
+            self.assertEqual(order.call_args.args, (["/x/a", "/x/b"],))
+            stdout.buffer.write.assert_called()
+        self.assertEqual(plan.main(["translation_plan.py", "order", "--upto", "soon"]), 2)
+
     def test_history_reads_the_show_from_its_key(self):
         xml = ('<MediaContainer><Video ratingKey="5" grandparentKey="/library/metadata/9" accountID="3" viewedAt="77"/>'
                '<Video ratingKey="6" accountID="1" viewedAt="50"/></MediaContainer>')

@@ -4,7 +4,10 @@
 # for Google's CLI: each file is one task with a fixed command, llama.cpp and
 # the GPU lock are left alone, a file the agent gets wrong is marked failed
 # alone, and an agent that cannot work (allowance under the reserve, signed
-# out, not running) ends the run without marking anything failed.
+# out, not running) ends the run without marking anything failed. With "redo"
+# switched on, a run goes on to replace translations the local model made:
+# the old file is copied aside, subtitles people made are left alone, and the
+# redo waits while the allowance is close to the share kept free.
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
@@ -82,8 +85,8 @@ start_runner() {
     sleep 0.2
   done
 }
-agent_settings() {
-  printf '%s' '{"jobs":{"translation":"agent"},"agent_model":"fake-model-low","agent_reserve_pct":25}' > "$FIXTURE/data/llm_cloud.json"
+agent_settings() {  # agent_settings [REDO]
+  printf '%s' '{"jobs":{"translation":"agent"},"agent_model":"fake-model-low","agent_reserve_pct":25'"${1:+,\"agent_redo\":\"$1\"}"'}' > "$FIXTURE/data/llm_cloud.json"
 }
 run_translate() {  # run_translate DIR [VAR=value...]
   local dir="$1"; shift
@@ -173,6 +176,121 @@ grep -qF "STOPPED: the agent cannot work now (the agent's allowance is used up f
 nothing_failed Four "used-up allowance"
 [ -z "$(find "$FIXTURE/movies/Four" -name '*.es-MX.*')" ] || fail "a run that met the end of the allowance left files behind"
 printf 'ok' > "$FIXTURE/mock/mode"
+
+# --- Redo: translations the local model made are made again -----------------
+# Old: what the local model left; a subtitle people made (other timings) and a
+# translation the agent itself made are beside it.
+old_translation() {  # old_translation FOLDER NAME CUES [SHIFT] -> FOLDER/NAME/NAME.es-MX.srt
+  local i
+  for i in $(seq 1 "$3"); do
+    printf '%d\n00:00:%02d,%s --> 00:00:%02d,500\nVieja %d\n\n' "$i" "$i" "${4:-000}" "$i" "$i"
+  done > "$FIXTURE/movies/$1/$2/$2.es-MX.srt"
+}
+MADE="$FIXTURE/data/translation_made.jsonl"
+KEPT="$FIXTURE/data/quarantine/translation-redo"
+movie Redo Machine 6; old_translation Redo Machine 6
+movie Redo People 6;  old_translation Redo People 6 250
+movie Redo Short 3;   old_translation Redo Short 3
+movie Redo New 5
+# Off: a run adds what is missing and replaces nothing.
+: > "$MADE"
+run_translate "$FIXTURE/movies/Redo"
+[ "$RC" -eq 0 ] || fail "a run with redo off exited $RC: $(tail -n 8 "$LOG")"
+[ "$(tasks_run)" -eq 1 ] || fail "with redo off the agent was asked $(tasks_run) times instead of once"
+grep -qxF 'Vieja 3' "$FIXTURE/movies/Redo/Machine/Machine.es-MX.srt" || fail "an older translation was replaced with redo off"
+! grep -q 'REDO:' "$LOG" || fail "a run with redo off spoke of redoing"
+[ "$(jq -rs 'map(select(.by == "agent")) | length' "$MADE")" -eq 1 ] || fail "the agent's new translation was not noted: $(cat "$MADE")"
+[ ! -e "$KEPT" ] || fail "a run with redo off kept a copy of something"
+
+# On: the new file's translation is the agent's and stays; the local model's is made again.
+agent_settings all
+cp "$FIXTURE/movies/Redo/Machine/Machine.es-MX.srt" "$FIXTURE/mock/machine-before.srt"
+run_translate "$FIXTURE/movies/Redo"
+[ "$RC" -eq 0 ] || fail "a redo run exited $RC: $(tail -n 12 "$LOG")"
+grep -qF 'Library fully translated!' "$LOG" || fail "the redo run did not find the library translated first"
+grep -qF 'REDO: looking for translations the local model made' "$LOG" || fail "the redo was not announced: $(grep REDO "$LOG")"
+[ "$(tasks_run)" -eq 1 ] || fail "the redo asked the agent $(tasks_run) times instead of once: $(grep -E 'REDO|Translating' "$LOG")"
+OUT="$FIXTURE/movies/Redo/Machine/Machine.es-MX.srt"
+grep -qxF '¿A dónde vas, 3?' "$OUT" || fail "the older translation was not made again: $(cat "$OUT")"
+! grep -q 'Vieja' "$OUT" || fail "the old lines are still in the redone file"
+[ "$(grep -c -- '-->' "$OUT")" -eq 6 ] || fail "the redone translation does not have every cue"
+grep -qF 'Translating again to [es-MX]: Machine.en.srt' "$LOG" || fail "the log does not say the file is translated again"
+grep -qF 'SUCCESS: es-MX translation made again by the agent' "$LOG" || fail "the log does not report the redone file"
+grep -qF 'REDO: 1 translation(s) made again; none is left to make again.' "$LOG" || fail "the redo's count is wrong: $(grep REDO "$LOG")"
+# The translation that was there is kept, whole.
+[ "$(find "$KEPT" -name '*-Machine.es-MX.srt' | wc -l)" -eq 1 ] || fail "the replaced translation was not kept: $(find "$KEPT" 2>/dev/null)"
+cmp -s "$(find "$KEPT" -name '*-Machine.es-MX.srt')" "$FIXTURE/mock/machine-before.srt" || fail "the kept copy is not the old translation"
+grep -qF "$OUT" "$KEPT/kept.log" || fail "the kept copy is not listed in kept.log"
+# People's subtitle, the too-short file and the agent's own translation are untouched.
+grep -qxF 'Vieja 3' "$FIXTURE/movies/Redo/People/People.es-MX.srt" || fail "a subtitle with its own timings was replaced"
+grep -qxF 'Vieja 2' "$FIXTURE/movies/Redo/Short/Short.es-MX.srt" || fail "a file too short to judge was replaced"
+[ "$(find "$KEPT" -name '*.srt' | wc -l)" -eq 1 ] || fail "more than one translation was replaced: $(find "$KEPT" -name '*.srt')"
+[ -z "$(find "$FIXTURE/movies/Redo" -name '*.failed' -o -name '*.temp*')" ] || fail "the redo left markers or unfinished files in the library"
+[ "$(jq -rs --arg f "$OUT" 'map(select(.file == $f)) | last | .by + " " + .model' "$MADE")" = "agent fake-model-low" ] || fail "the redone file was not noted as the agent's: $(cat "$MADE")"
+
+# Again: nothing is left, so the agent is not asked.
+run_translate "$FIXTURE/movies/Redo"
+[ "$RC" -eq 0 ] || fail "a second redo run exited $RC"
+[ "$(tasks_run)" -eq 0 ] || fail "a translation the agent made was made again"
+grep -qF 'REDO: 0 translation(s) made again; none is left to make again.' "$LOG" || fail "the second redo run's count is wrong: $(grep REDO "$LOG")"
+
+# A redo the agent gets wrong leaves the translation that is there, and its marker stays out of the library.
+movie Redo Wrong 6; old_translation Redo Wrong 6
+printf 'short' > "$FIXTURE/mock/mode"
+run_translate "$FIXTURE/movies/Redo"
+[ "$RC" -eq 2 ] || fail "a redo the agent got wrong exited $RC: $(tail -n 8 "$LOG")"
+grep -qxF 'Vieja 4' "$FIXTURE/movies/Redo/Wrong/Wrong.es-MX.srt" || fail "a failed redo touched the translation that was there"
+[ -z "$(find "$FIXTURE/movies/Redo" -name '*.failed' -o -name '*.temp*')" ] || fail "a failed redo left a marker or an unfinished file in the library"
+[ "$(find "$FIXTURE/data/translation_redo" -name '*.failed' | wc -l)" -eq 1 ] || fail "a failed redo was not noted in the data folder"
+[ "$(find "$KEPT" -name '*.srt' | wc -l)" -eq 1 ] || fail "a failed redo kept a copy of a file it did not replace"
+# It is held back like any failure, then tried again.
+printf 'ok' > "$FIXTURE/mock/mode"
+run_translate "$FIXTURE/movies/Redo"
+[ "$(tasks_run)" -eq 0 ] || fail "a redo that failed was tried again at once"
+run_translate "$FIXTURE/movies/Redo" FAILED_RETRY_HOURS=0
+[ "$RC" -eq 0 ] || fail "the retried redo exited $RC: $(tail -n 8 "$LOG")"
+grep -qxF '¿A dónde vas, 4?' "$FIXTURE/movies/Redo/Wrong/Wrong.es-MX.srt" || fail "the retried redo did not replace the translation"
+[ -z "$(find "$FIXTURE/data/translation_redo" -name '*.failed')" ] || fail "the redo's failure marker outlived its success"
+
+# Allowance close to the reserve: a new file is still translated, the redo waits.
+movie Redo Later 6; old_translation Redo Later 6
+movie Redo Fresh 5
+printf '0.40' > "$FIXTURE/mock/allowance"
+start_runner '.signed_in and ((.allowance // []) | map(select(.window == "5h"))[0].remaining_pct == 40)'
+run_translate "$FIXTURE/movies/Redo"
+[ "$RC" -eq 0 ] || fail "a run with little allowance exited $RC: $(tail -n 8 "$LOG")"
+[ "$(tasks_run)" -eq 1 ] || fail "with 40% left the agent was asked $(tasks_run) times; only the new file should go"
+grep -qxF '¿A dónde vas, 5?' "$FIXTURE/movies/Redo/Fresh/Fresh.es-MX.srt" || fail "the new file was not translated with 40% left"
+grep -qxF 'Vieja 5' "$FIXTURE/movies/Redo/Later/Later.es-MX.srt" || fail "an older translation was redone with 40% left"
+grep -qF 'REDO: stopping for now: 40% of the 5h allowance is left; redoing waits until 45% is, so new episodes come first.' "$LOG" \
+  || fail "the wait for the allowance is not explained: $(grep REDO "$LOG")"
+grep -qF 'REDO: 0 translation(s) made again; the rest wait for the next run.' "$LOG" || fail "the paused redo's count is wrong"
+# A smaller margin lets it through.
+run_translate "$FIXTURE/movies/Redo" AGENT_REDO_MARGIN_PCT=10
+[ "$(tasks_run)" -eq 1 ] || fail "with a 10-point margin and 40% left the redo did not run"
+grep -qxF '¿A dónde vas, 5?' "$FIXTURE/movies/Redo/Later/Later.es-MX.srt" || fail "the redo did not run with the smaller margin"
+# A video whose source is inside the file: its translation is made again too (real ffmpeg).
+if command -v ffmpeg >/dev/null; then
+  mkdir -p "$FIXTURE/movies/Redo/Inside"
+  srt_cues 25 > "$FIXTURE/mock/inside.srt"  # a source inside a video needs enough cues to count as a full subtitle
+  ffmpeg -nostdin -v error -y -f lavfi -i color=c=black:s=64x64:d=30 -i "$FIXTURE/mock/inside.srt" \
+    -map 0 -map 1 -c:v mpeg4 -c:s srt -metadata:s:s:0 language=eng "$FIXTURE/movies/Redo/Inside/Inside.mkv"
+  old_translation Redo Inside 25
+  run_translate "$FIXTURE/movies/Redo" AGENT_REDO_MARGIN_PCT=10
+  [ "$RC" -eq 0 ] || fail "a redo from a source inside the video exited $RC: $(tail -n 8 "$LOG")"
+  [ "$(tasks_run)" -eq 1 ] || fail "the redo from a source inside the video asked the agent $(tasks_run) times"
+  grep -qxF '¿A dónde vas, 25?' "$FIXTURE/movies/Redo/Inside/Inside.es-MX.srt" || fail "the translation of a video with its source inside was not made again"
+  [ -z "$(find "$FIXTURE/movies/Redo/Inside" -iname '*.en.srt')" ] || fail "the redo put an English .srt in the library"
+  [ -z "$(find "$FIXTURE/data/translation_sources" -type f -print -quit 2>/dev/null)" ] || fail "the redo left its copy of the source behind"
+  [ "$(find "$KEPT" -name '*-Inside.es-MX.srt' | wc -l)" -eq 1 ] || fail "the replaced translation of the video was not kept"
+  # Next time the record says the agent made it: the source is not pulled out again.
+  run_translate "$FIXTURE/movies/Redo" AGENT_REDO_MARGIN_PCT=10
+  [ "$(tasks_run)" -eq 0 ] || fail "the video's translation was made again a second time"
+  [ ! -d "$FIXTURE/data/translation_sources" ] || [ -z "$(ls -A "$FIXTURE/data/translation_sources")" ] || fail "the source was pulled out for a translation that needed no look"
+fi
+rm -f "$FIXTURE/mock/allowance"
+agent_settings
+start_runner '.signed_in and ((.allowance // []) | map(select(.window == "5h"))[0].remaining_pct == 100)'
 
 # --- Allowance under the reserve: the agent holds the task, the run stops ---
 printf '0.10' > "$FIXTURE/mock/allowance"

@@ -6,6 +6,10 @@ What to translate first, and what the model should know about each title.
       Reads NUL-separated subtitle or video paths on stdin and writes them back
       most wanted first. A one-line summary goes to stderr. Anything that goes
       wrong with Plex still returns every path, in natural name order.
+  translation_plan.py order --upto next_up|all
+      The same, cut off after that part of the order: "next_up" is item 1 of
+      the list below. For redoing translations (translation_redo.py). When
+      Plex cannot say what is watched next, "next_up" returns nothing.
   translation_plan.py context VIDEO
       Prints a short description of VIDEO from Plex: show, genres, synopsis
       and character names. Prints nothing if Plex has nothing to offer.
@@ -34,6 +38,8 @@ _DAY = 86400
 _SOURCE_SUFFIX = re.compile(r"(\.(hi|sdh))?\.[a-z]{2,3}(\.(hi|sdh))?\.srt$", re.I)
 _VIDEO_SUFFIX = re.compile(r"\.(mkv|mp4|avi|mov|wmv|m4v)$", re.I)
 TIER_NAMES = ("next up", "being watched", "recently added", "watched before", "the rest")
+# How far down the order a redo goes: the last tier it takes.
+UPTO = {"next_up": 0, "all": len(TIER_NAMES) - 1}
 
 
 def natural_key(text):
@@ -134,14 +140,25 @@ def rank(paths, catalog, history, now=None):
     return [path for _, path in keyed], counts
 
 
-def order(paths, get=None):
-    """(ordered paths, summary). Plex trouble only costs the priority."""
+def order(paths, get=None, upto=None):
+    """(ordered paths, summary). Plex trouble only costs the priority; with
+    UPTO (the last tier wanted) it costs every tier Plex would have named."""
+    everything = upto is None or upto >= len(TIER_NAMES) - 1
+    problem = ""
     if get is None and not (inv.PLEX_URL and inv.PLEX_TOKEN):
-        return sorted(paths, key=natural_key), f"{len(paths)} items in name order (Plex not configured)"
-    try:
-        ordered, counts = rank(paths, library_catalog(get), view_history(get))
-    except Exception as exc:
-        return sorted(paths, key=natural_key), f"{len(paths)} items in name order (Plex unavailable: {type(exc).__name__})"
+        problem = "Plex not configured"
+    else:
+        try:
+            ordered, counts = rank(paths, library_catalog(get), view_history(get))
+        except Exception as exc:
+            problem = f"Plex unavailable: {type(exc).__name__}"
+    if problem:
+        if not everything:
+            return [], f"0 of {len(paths)} items: what is watched next is not known ({problem})"
+        return sorted(paths, key=natural_key), f"{len(paths)} items in name order ({problem})"
+    if not everything:
+        wanted = sum(counts[:upto + 1])
+        return ordered[:wanted], f"{wanted} of {len(paths)} items: {', '.join(TIER_NAMES[:upto + 1])}"
     return ordered, ", ".join(f"{count} {name}" for count, name in zip(counts, TIER_NAMES))
 
 
@@ -199,9 +216,9 @@ def context_text(video, get=None, index=None):
 
 
 def main(argv):
-    if argv[1:] == ["order"]:
+    if argv[1:] == ["order"] or (len(argv) == 4 and argv[1:3] == ["order", "--upto"] and argv[3] in UPTO):
         paths = [p.decode("utf-8", "surrogateescape") for p in sys.stdin.buffer.read().split(b"\0") if p]
-        ordered, summary = order(paths)
+        ordered, summary = order(paths, upto=UPTO[argv[3]] if len(argv) == 4 else None)
         sys.stdout.buffer.write(b"".join(p.encode("utf-8", "surrogateescape") + b"\0" for p in ordered))
         sys.stdout.buffer.flush()
         print(summary, file=sys.stderr)

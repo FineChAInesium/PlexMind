@@ -668,6 +668,15 @@
                 </div>
               </div>
               <p class="text-[11px] text-slate-500">It uses your plan's allowance, shared with your own Antigravity work, and stops while less than the share above is left. Subtitle lines and what Plex says about the title go to Google.</p>
+              <div>
+                <label for="agent-redo" class="text-xs text-slate-400 mb-1.5 block">Redo translations the local model made</label>
+                <select id="agent-redo" class="w-full bg-slate-900 border border-slate-700 rounded-xl px-3.5 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-violet-500/50">
+                  <option value="off">Off</option>
+                  <option value="next_up">For what people watch next</option>
+                  <option value="all">For the whole library, most wanted first</option>
+                </select>
+                <p class="text-[11px] text-slate-500 mt-1.5">While translation is on Agent, each run first translates what is new, then makes older translations again, a file at a time. The translation it replaces is kept in the data folder under quarantine/translation-redo. Subtitles people made are left alone. Redoing pauses while less than 20 points above the share kept free is left, so new episodes come first.</p>
+              </div>
               </div>
               <button type="button" id="agent-fold" data-fold="agent" class="text-[11px] text-slate-400 underline hover:text-slate-200"></button>
             </div>
@@ -768,7 +777,7 @@ const MOCK = {
   cloud: { api_url: 'https://openrouter.ai/api/v1', host: 'openrouter.ai', model: 'deepseek/deepseek-v4.1-flash-1017', key_set: false, key_source: '', key_hint: '',
     jobs: { recommendations: 'cloud', translation: 'local' }, cloud_jobs: { recommendations: false, translation: false }, problem: null,
     where: { recommendations: 'local', translation: 'local' },
-    agent: { present: false, ready: false, signed_in: false, cli: '', state: '', note: '', models: [], allowance: [], model: '', reserve_pct: 25 } },
+    agent: { present: false, ready: false, signed_in: false, cli: '', state: '', note: '', models: [], allowance: [], model: '', reserve_pct: 25, redo: 'off' } },
   advisor: { gpu: { name: 'Demo GPU', memory_total_gb: 12 }, active_model: 'gemma-4-12b-it-Q5_K_M', recommendations: [
     { model: 'Gemma 4 12B', quantization: 'Q5_K_M', provenance: 'community-conversion', tier: 'production', active: true, fits: true, estimated_vram_gb: 8.68,
       url: 'https://huggingface.co/unsloth/gemma-4-12b-it-GGUF', summary: 'Default. Fewer translation errors than Qwen 3.5 9B in blind Chinese and Spanish tests, but about 25% slower.' },
@@ -1527,7 +1536,8 @@ function cloudDirty() {
     || document.getElementById('cloud-api-key').value !== ''
     || CLOUD_JOB_ROWS.some(row => cloudChoice[row.id] !== cloudShown(cloudSaved, row.id))
     || (agentShown() && (document.getElementById('agent-model').value !== (cloudSaved.agent?.model || '')
-      || agentReserve() !== (cloudSaved.agent?.reserve_pct ?? 25)));
+      || agentReserve() !== (cloudSaved.agent?.reserve_pct ?? 25)
+      || document.getElementById('agent-redo').value !== (cloudSaved.agent?.redo || 'off')));
 }
 
 // What the agent container last said about itself, in a sentence or two.
@@ -1639,6 +1649,7 @@ function renderCloud(data) {
   cloudChoice = Object.fromEntries(CLOUD_JOB_ROWS.map(row => [row.id, cloudShown(data, row.id)]));
   fillAgentModels(data.agent);
   document.getElementById('agent-reserve').value = data.agent?.reserve_pct ?? 25;
+  document.getElementById('agent-redo').value = data.agent?.redo || 'off';
   const ending = data.key_hint ? ` ending in ${data.key_hint}` : '';
   const fromEnv = data.key_source === 'environment';
   document.getElementById('cloud-key-state').textContent = !data.key_set ? 'not set' : fromEnv ? 'from LLM_API_KEY' : 'saved';
@@ -1681,6 +1692,8 @@ function agentFormChanges() {
   const model = document.getElementById('agent-model').value;
   if (model !== (cloudSaved?.agent?.model || '')) body.agent_model = model;
   if (agentReserve() !== (cloudSaved?.agent?.reserve_pct ?? 25)) body.agent_reserve_pct = agentReserve();
+  const redo = document.getElementById('agent-redo').value;
+  if (redo !== (cloudSaved?.agent?.redo || 'off')) body.agent_redo = redo;
   return body;
 }
 

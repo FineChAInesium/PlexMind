@@ -86,6 +86,7 @@ PlexMind works with any GGUF llama.cpp can run. The default is **Gemma 4 12B**, 
 - It runs in a small companion container that you sign in to yourself, once. PlexMind never sees the sign-in, and the companion gets no Docker socket, none of your media and none of PlexMind's other data.
 - It keeps to your allowance: one file at a time, no paid credits, and no work while less than the share you set (25% unless you change it) is left. A half-hour episode in one language took 2 to 3% of the plan's 5-hour allowance in our tests, so it suits new episodes, not a backlog.
 - When the allowance is short, the CLI is signed out or the companion is off, the translation run stops and says why. Nothing is marked failed, and nothing moves to another model on its own.
+- **Redo older translations** (off unless you choose it): once a run has translated what is new, the agent makes the local model's earlier translations again, for what people watch next or for the whole library. Each translation it replaces is kept in the data folder, subtitles people made are left alone, and the redo pauses well before the allowance would run short for new episodes.
 - Set up: start the companion (`docker compose --profile agent up -d agent`, or the `docker run` line in the docs), run `docker exec -it plexmind-agent agy login --no-browser`, then pick Agent under **Settings > Cloud AI**. Google's terms for Antigravity apply to your use of it. [More on the agent →](docs/CONFIGURATION.md#agent)
 
 ## Needs

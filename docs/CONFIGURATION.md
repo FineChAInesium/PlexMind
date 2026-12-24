@@ -143,6 +143,7 @@ How it behaves:
 - What is sent to Google: the subtitle lines, and what Plex says about the film or episode (title, plot summary, genres, character names).
 - Like Cloud, an Agent run takes no GPU lock and does not start llama.cpp.
 - **Allowance to keep free** (25% unless changed): while less than that share of the 5-hour or weekly allowance is left, the companion takes no task and the translation run stops, without marking files failed. The same happens when the CLI is signed out or the companion is not running. Nothing falls back to llama.cpp on its own; switch translation back to Local for that.
+- **Redo translations the local model made** (off unless chosen): see [below](#redoing-older-translations).
 - One task at a time, with a pause after each (`AGENT_TASK_PAUSE_SECONDS`, 30). Paid credits beyond the plan stay off (`useG1Credits` is written as `false` in the CLI's settings at first start; after that the settings file is yours).
 - The CLI runs with a fixed command and prompt. Its settings deny shell commands and anything in its own home folder, and allow file reads and writes under `/work` only. The companion gets no Docker socket, no media folders and none of PlexMind's other data.
 - Recommendations cannot go to the agent: they are many small requests, which is not what the CLI is for.
@@ -150,6 +151,24 @@ How it behaves:
 Google's terms for Antigravity apply to your use of it. They allow running the unmodified CLI in headless mode from your own scripts on your own plan, which is what the companion does; they forbid using the plan's sign-in in other software, sharing a plan, and using the CLI as a general model proxy. PlexMind keeps to that: it never reads or forwards the sign-in, and only hands the CLI whole-file tasks. Check the current terms yourself before relying on this: [terms](https://antigravity.google/terms), [FAQ](https://antigravity.google/docs/faq).
 
 Companion settings (environment of the `plexmind-agent` container): `PUID`/`PGID` (the user it runs as; 1000/1000), `AGENT_TASK_PAUSE_SECONDS` (30), `AGENT_RESERVE_PCT` (25, used when PlexMind names none), `AGENT_TASK_MAX_AGE_HOURS` (6), `AGENT_INSTALL_CLI` (1; 0 never fetches the CLI). On PlexMind's side, `AGENT_TASK_TIMEOUT_MINUTES` (30) is how long one file may take.
+
+#### Redoing older translations
+
+A translation run only adds what is missing, so the translations the local model made before you switched to the agent stay as they are. **Redo translations the local model made**, in the Agent box, has the agent make them again:
+
+- **For what people watch next**: the next five episodes after the last one each viewer watched, in shows watched in the last 45 days. This is the first group of the translation queue, and it moves as people watch.
+- **For the whole library, most wanted first**: the same, then everything else in queue order. At a few percent of the 5-hour allowance per episode this takes a long time on a large library.
+
+How it behaves:
+
+- It runs at the end of each translation run, after everything new, and only while translation is set to Agent.
+- Only translations PlexMind made are replaced. It tells them by their timing: a PlexMind translation has its source's cues with the same start times (the source may have lost cues to a later clean-up). A subtitle people made or timed never matches, and is left alone. So is a translation whose source file was replaced afterwards (transcribed again, or swapped for a downloaded subtitle): nothing shows who made it. To have one of those made anew, move it out of the library; the next run translates the video as new.
+- Only the file PlexMind writes is looked at, `Title.<language>.srt`. Flagged files such as `Title.zh.hi.srt` and other spellings of a language are not touched.
+- The translation that was there is copied to `data/quarantine/translation-redo/<date>/` before it is replaced, and `kept.log` in that folder lists where each one came from. Nothing is deleted; clear the folder yourself when you are sure.
+- `data/translation_made.jsonl` notes what made each translation from this version on (local, cloud or agent). A translation the agent or a cloud model made is not made again.
+- New episodes come first. The redo pauses while less than the share kept free plus `AGENT_REDO_MARGIN_PCT` (20 points) of the 5-hour or weekly allowance is left: with 25% kept free, it works down to 45% and leaves the rest for new episodes and for you. Set the margin in PlexMind's environment.
+- A redo that fails leaves the translation that is there. It is tried again after `FAILED_RETRY_HOURS`, and its marker is kept under `data/translation_redo/`, not in the library.
+- Without Plex, "what people watch next" is not known and nothing is redone; the whole-library choice then works in name order.
 
 ## Every setting, with its default
 

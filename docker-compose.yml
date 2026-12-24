@@ -1,4 +1,4 @@
-# PlexMind release line: v1.0.16
+# PlexMind release line: v1.0.17
 services:
   # ---------------------------------------------------------------------------
   # llama.cpp — Local LLM server (recommendations + translation)
@@ -76,7 +76,7 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
-    image: plexmind:1.0.16
+    image: plexmind:1.0.17
     container_name: plexmind
     restart: unless-stopped
     # Must exceed supervisor.py's 25 s drain plus 5 s for the broker, so the
@@ -248,7 +248,7 @@ services:
     build:
       context: .
       dockerfile: Dockerfile.agent
-    image: plexmind-agent:1.0.16
+    image: plexmind-agent:1.0.17
     container_name: plexmind-agent
     restart: unless-stopped
     # Root only long enough to hand /work and the home to PUID:PGID. KILL lets

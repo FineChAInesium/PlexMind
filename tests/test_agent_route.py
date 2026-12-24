@@ -136,7 +136,7 @@ def test_the_agents_model_and_reserve_are_checked(data_dir):
             llm_route.save({"agent_reserve_pct": bad}, NO_ENV)
     shown = llm_route.save({"agent_model": " gemini-4-hydrogen-medium ", "agent_reserve_pct": 0}, NO_ENV)
     assert shown["agent"]["model"] == "gemini-4-hydrogen-medium" and shown["agent"]["reserve_pct"] == 0
-    assert llm_route.agent_route(NO_ENV) == {"model": "gemini-4-hydrogen-medium", "reserve_pct": 0}
+    assert llm_route.agent_route(NO_ENV) == {"model": "gemini-4-hydrogen-medium", "reserve_pct": 0, "redo": "off"}
     assert llm_route.save({"agent_model": ""}, NO_ENV)["agent"]["model"] == ""
 
 
@@ -145,7 +145,27 @@ def test_a_saved_value_that_is_wrong_is_not_used(data_dir):
         {"jobs": {"translation": "agent", "recommendations": "agent"}, "agent_model": "bad model", "agent_reserve_pct": 400}),
         encoding="utf-8")
     assert llm_route.where(NO_ENV) == {"recommendations": "local", "translation": "agent"}
-    assert llm_route.agent_route(NO_ENV) == {"model": "", "reserve_pct": llm_route.DEFAULT_AGENT_RESERVE}
+    assert llm_route.agent_route(NO_ENV) == {"model": "", "reserve_pct": llm_route.DEFAULT_AGENT_RESERVE, "redo": "off"}
+
+
+def test_redoing_older_translations_is_off_until_chosen(data_dir):
+    agent_says(data_dir)
+    assert llm_route.agent_route(NO_ENV)["redo"] == "off" and llm_route.public(NO_ENV)["agent"]["redo"] == "off"
+    for bad in ("yes", "", "NEXT_UP", True, 1, ["all"]):
+        with pytest.raises(ValueError):
+            llm_route.save({"agent_redo": bad}, NO_ENV)
+    assert not llm_route.settings_path().exists()
+    shown = llm_route.save({"jobs": {"translation": "agent"}, "agent_redo": "next_up"}, NO_ENV)
+    assert shown["agent"]["redo"] == "next_up" and llm_route.agent_route(NO_ENV)["redo"] == "next_up"
+    # Another change leaves it; "off" takes it out of the file again.
+    assert llm_route.save({"agent_reserve_pct": 30}, NO_ENV)["agent"]["redo"] == "next_up"
+    assert llm_route.save({"agent_redo": "all"}, NO_ENV)["agent"]["redo"] == "all"
+    assert llm_route.save({"agent_redo": "off"}, NO_ENV)["agent"]["redo"] == "off"
+    assert "agent_redo" not in json.loads(llm_route.settings_path().read_text(encoding="utf-8"))
+    # A hand-edited value that is not one of the three is not used.
+    saved = json.loads(llm_route.settings_path().read_text(encoding="utf-8"))
+    llm_route.settings_path().write_text(json.dumps({**saved, "agent_redo": "everything"}), encoding="utf-8")
+    assert llm_route.agent_route(NO_ENV)["redo"] == "off"
 
 
 def test_translate_sh_is_told_about_the_agent(data_dir, capsys):
@@ -153,8 +173,11 @@ def test_translate_sh_is_told_about_the_agent(data_dir, capsys):
     llm_route.save({"jobs": {"translation": "agent"}, "agent_model": "gemini-4-neon-low"}, NO_ENV)
     header = data_dir / "auth-header"
     assert llm_route.main(["llm_route.py", "export", "translation", str(header)]) == 0
-    assert capsys.readouterr().out == "agent\n\ngemini-4-neon-low\nthe agent\n"
+    assert capsys.readouterr().out == "agent\n\ngemini-4-neon-low\nthe agent\noff\n"
     assert not header.exists()  # no key is involved
+    llm_route.save({"agent_redo": "next_up"}, NO_ENV)
+    assert llm_route.main(["llm_route.py", "export", "translation", str(header)]) == 0
+    assert capsys.readouterr().out.splitlines()[4] == "next_up"
     assert llm_route.main(["llm_route.py", "export", "recommendations", str(header)]) == 0
     assert capsys.readouterr().out.startswith("local\n")
 
@@ -435,6 +458,14 @@ def test_the_api_switches_translation_to_the_agent(client, data_dir):
     assert body["agent"]["model"] == "gemini-4-hydrogen-medium" and body["agent"]["reserve_pct"] == 35
     assert body["agent"]["ready"] is True and body["agent"]["allowance"][0]["remaining_pct"] == 80
     assert client.get("/api/llm/cloud", headers=HEADERS).json()["where"]["translation"] == "agent"
+    # Redoing older translations: off until asked for, one of three values.
+    assert body["agent"]["redo"] == "off"
+    assert client.post("/api/llm/cloud", json={"agent_redo": "everything"}, headers=HEADERS).status_code == 422
+    assert client.post("/api/llm/cloud", json={"agent_redo": "next_up"}, headers=HEADERS).json()["agent"]["redo"] == "next_up"
+    assert client.get("/api/llm/cloud", headers=HEADERS).json()["agent"]["redo"] == "next_up"
+    # Testing the cloud address takes the field and ignores it.
+    assert client.post("/api/llm/cloud/test", json={"agent_redo": "all"}, headers=HEADERS).status_code == 200
+    assert client.get("/api/llm/cloud", headers=HEADERS).json()["agent"]["redo"] == "next_up"
 
 
 def test_health_says_translation_is_with_the_agent(client, data_dir):
