@@ -106,6 +106,31 @@ for ext in srt temp temp.checkpoint; do
 done
 grep -qF '2/10 cues stayed untranslated (limit 10%); discarding output.' "$LOG" || fail "early stop not logged"
 no_ordering_run fallback-limit
+[ "$(cat "$FIXTURE/data/translate_held_back" 2>/dev/null)" = 0 ] || fail "a failure of this run was counted as held back"
+
+# The next run leaves that file alone until FAILED_RETRY_HOURS have passed.
+# Nothing failed in it, so it does not end with errors; the file is named in
+# the log and counted for the dashboard.
+run_translate "$FIXTURE/movies/Budget"
+[ "$RC" -eq 0 ] || fail "a run with nothing but a held-back translation exited $RC"
+[ "$(requests)" -eq 0 ] || fail "a held-back translation was tried again ($(requests) requests)"
+grep -qF 'HELD BACK: Budget.en.srt [es-MX] failed on an earlier run; tried again in about 24h.' "$LOG" || fail "the held-back translation was not named in the log"
+grep -qF 'Library fully translated, except 1 translation(s) held back by an earlier failure.' "$LOG" || fail "the held-back translation was not mentioned when nothing else was pending"
+[ "$(cat "$FIXTURE/data/translate_held_back" 2>/dev/null)" = 1 ] || fail "the held-back count was not recorded for the dashboard"
+[ -f "$FIXTURE/movies/Budget/Budget.es-MX.failed" ] || fail "the failure marker of a held-back translation was removed"
+
+# With other work in the library the run goes through it; the held-back file
+# still does not make it one with errors, and is still not tried.
+mkdir -p "$FIXTURE/movies/Budget/Other"
+srt_cues 2 > "$FIXTURE/movies/Budget/Other/Other.en.srt"
+run_translate "$FIXTURE/movies/Budget"
+[ "$RC" -eq 0 ] || fail "a run with new work and a held-back translation exited $RC"
+[ -f "$FIXTURE/movies/Budget/Other/Other.es-MX.srt" ] || fail "the new file was not translated beside a held-back one"
+[ ! -e "$FIXTURE/movies/Budget/Budget.es-MX.srt" ] || fail "a held-back translation was tried again beside new work"
+[ -f "$FIXTURE/movies/Budget/Budget.es-MX.failed" ] || fail "the failure marker of a held-back translation was removed beside new work"
+grep -qF 'COMPLETED: no new failures; 1 translation(s) held back from earlier runs.' "$LOG" || fail "the run's end did not mention the held-back translation"
+[ "$(cat "$FIXTURE/data/translate_held_back" 2>/dev/null)" = 1 ] || fail "the held-back count changed on a run with new work"
+rm -rf "$FIXTURE/movies/Budget/Other"
 
 # Rejected and unparseable samples are resampled at once; only a failed
 # request (llama.cpp loading or down) waits CHUNK_RETRY_DELAY_SECONDS.

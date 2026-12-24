@@ -73,6 +73,9 @@ export TOTAL_FILES_SCANNED=0 TRANSLATIONS_PROCESSED=0 SKIPPED_EXISTING=0 SKIPPED
 export SESSION_PROCESSING_SECONDS=0
 FILES_SINCE_HEALTH_CHECK=0
 TRANSLATED_FILES=()
+# Translations left alone because they failed on an earlier run; empty until
+# the library has been counted, so a run that dies first keeps the last count.
+HELD_BACK=""
 
 # --- LIFETIME STATS ---
 if [ -f "$LIFETIME_STATS_FILE" ]; then load_numeric_stats "$LIFETIME_STATS_FILE"; fi
@@ -170,6 +173,7 @@ LIFETIME_SKIPPED_EXISTING=$LIFETIME_SKIPPED_EXISTING
 LIFETIME_SKIPPED_FAILED=$LIFETIME_SKIPPED_FAILED
 LIFETIME_PROCESSING_SECONDS=$LIFETIME_PROCESSING_SECONDS
 EOF
+    write_held_back translate "$HELD_BACK"
 
     echo ""
     log "========================================================="
@@ -229,23 +233,31 @@ translation_exists() {
     return 1
 }
 
+# True if LANG's translation failed less than FAILED_RETRY_HOURS ago: it is
+# held back until they have passed. Sets HELD_WAIT_HOURS, the hours left.
+translation_held_back() {
+    local marker="$1/$2.$3.failed" age
+    [ -f "$marker" ] || return 1
+    age=$(( $(date +%s) - $(stat -c %Y "$marker" 2>/dev/null || echo 0) ))
+    [ "$age" -lt $((FAILED_RETRY_HOURS * 3600)) ] || return 1
+    HELD_WAIT_HOURS=$(( (FAILED_RETRY_HOURS * 3600 - age + 3599) / 3600 ))
+}
+
 # True if LANG is still to do: no .srt yet, and no failure still waiting out
 # FAILED_RETRY_HOURS.
 translation_due() {
-    local dir="$1" base="$2" lang="$3" marker="$1/$2.$3.failed"
-    if [ -f "$marker" ]; then
-        local age=$(( $(date +%s) - $(stat -c %Y "$marker" 2>/dev/null || echo 0) ))
-        [ "$age" -lt $((FAILED_RETRY_HOURS * 3600)) ] && return 1
-    fi
-    ! translation_exists "$dir" "$base" "$lang"
+    translation_held_back "$1" "$2" "$3" && return 1
+    ! translation_exists "$1" "$2" "$3"
 }
 
 # Videos whose only source is inside the file or held by Plex. Sets
-# EXISTING_SOURCE_VIDEOS and EXISTING_SOURCE_PENDING. Nothing is extracted
-# until a video's turn comes, so this stays cheap on a large library.
+# EXISTING_SOURCE_VIDEOS, EXISTING_SOURCE_PENDING and EXISTING_SOURCE_HELD
+# (translations of theirs held back by an earlier failure). Nothing is
+# extracted until a video's turn comes, so this stays cheap on a large library.
 find_existing_source_videos() {
     EXISTING_SOURCE_VIDEOS=()
     EXISTING_SOURCE_PENDING=0
+    EXISTING_SOURCE_HELD=0
     local video name dir base tl due sidecars
     while IFS= read -r -d '' video; do
         name="${video##*/}"; dir="${video%/*}"; base="${name%.*}"
@@ -257,7 +269,12 @@ find_existing_source_videos() {
 
         due=()
         for tl in "${TARGET_LANGUAGES[@]}"; do
-            translation_due "$dir" "$base" "$tl" && due+=("$tl")
+            if translation_held_back "$dir" "$base" "$tl"; then
+                EXISTING_SOURCE_HELD=$((EXISTING_SOURCE_HELD+1))
+                log "HELD BACK: ${name} [${tl}] failed on an earlier run; tried again in about ${HELD_WAIT_HOURS}h."
+            elif ! translation_exists "$dir" "$base" "$tl"; then
+                due+=("$tl")
+            fi
         done
         [ ${#due[@]} -gt 0 ] || continue
         existing_text_source "$video" "$SOURCE_LANG" >/dev/null || continue
@@ -275,7 +292,7 @@ find_existing_source_videos() {
 # --- CALCULATE PENDING ---
 calculate_pending_jobs() {
     log "Pre-scanning for pending translations..."
-    local TEMP_TOTAL=0 TEMP_PENDING=0
+    local TEMP_TOTAL=0 TEMP_PENDING=0 TEMP_HELD=0
 
     while IFS= read -r -d '' SUB_FILE; do
         TEMP_TOTAL=$((TEMP_TOTAL+1))
@@ -283,13 +300,20 @@ calculate_pending_jobs() {
         split_source_path "$SUB_FILE"
 
         for TL in "${TARGET_LANGUAGES[@]}"; do
-            translation_due "$DIR_PATH" "$BASENAME_NO_EXT" "$TL" && TEMP_PENDING=$((TEMP_PENDING+1))
+            if translation_held_back "$DIR_PATH" "$BASENAME_NO_EXT" "$TL"; then
+                TEMP_HELD=$((TEMP_HELD+1))
+                log "HELD BACK: ${SUB_FILE##*/} [${TL}] failed on an earlier run; tried again in about ${HELD_WAIT_HOURS}h."
+            elif ! translation_exists "$DIR_PATH" "$BASENAME_NO_EXT" "$TL"; then
+                TEMP_PENDING=$((TEMP_PENDING+1))
+            fi
         done
     done < <(find "${ALL_MEDIA_DIRS[@]}" -type f \( -iname "*.${SOURCE_LANG}.srt" -o -iname "*.${SOURCE_LANG}.sdh.srt" -o -iname "*.${SOURCE_LANG}.hi.srt" -o -iname "*.hi.${SOURCE_LANG}.srt" -o -iname "*.sdh.${SOURCE_LANG}.srt" \) -print0 2>/dev/null)
 
     find_existing_source_videos
     TEMP_PENDING=$((TEMP_PENDING + EXISTING_SOURCE_PENDING))
     log "LIBRARY: ${TEMP_TOTAL} source subs, ${#EXISTING_SOURCE_VIDEOS[@]} videos with a source inside the file or in Plex, ${TEMP_PENDING} pending translations"
+    HELD_BACK=$((TEMP_HELD + EXISTING_SOURCE_HELD))
+    [ "$HELD_BACK" -gt 0 ] && log "HELD BACK: ${HELD_BACK} translation(s) failed on an earlier run; each is tried again ${FAILED_RETRY_HOURS}h after it failed, or once its .failed file is removed."
 
     if [ "$LIFETIME_PROCESSED" -gt 0 ] && [ "$LIFETIME_PROCESSING_SECONDS" -gt 0 ]; then
         local AVG=$(( LIFETIME_PROCESSING_SECONDS / LIFETIME_PROCESSED ))
@@ -299,7 +323,14 @@ calculate_pending_jobs() {
         log "ETA: ${S} (Avg ${AVG}s/file)"
     fi
 
-    [ "$TEMP_PENDING" -eq 0 ] && { log "Library fully translated!"; exit 0; }
+    if [ "$TEMP_PENDING" -eq 0 ]; then
+        if [ "$HELD_BACK" -gt 0 ]; then
+            log "Library fully translated, except ${HELD_BACK} translation(s) held back by an earlier failure."
+        else
+            log "Library fully translated!"
+        fi
+        exit 0
+    fi
 }
 
 # --- MODEL OUTPUT ERRORS ---
@@ -915,8 +946,11 @@ if [ "${#TRANSLATED_FILES[@]}" -gt 0 ] && [ -f "${SCRIPT_DIR}/fix_srt_ordering.p
     log "SRT ordering fix complete."
 fi
 
-if [ "$SKIPPED_FAILED" -gt 0 ] || [ "$FAILED_THIS_RUN" -gt 0 ]; then
-    log "COMPLETED_WITH_ERRORS: ${FAILED_THIS_RUN} new failure(s), ${SKIPPED_FAILED} deferred failure(s)."
+# Only a failure of this run makes it end "with errors". A translation held
+# back by an earlier failure was reported then and is counted for the dashboard.
+if [ "$FAILED_THIS_RUN" -gt 0 ]; then
+    log "COMPLETED_WITH_ERRORS: ${FAILED_THIS_RUN} new failure(s), ${SKIPPED_FAILED} held back from earlier runs."
     exit 2
 fi
+[ "$SKIPPED_FAILED" -gt 0 ] && log "COMPLETED: no new failures; ${SKIPPED_FAILED} translation(s) held back from earlier runs."
 exit 0

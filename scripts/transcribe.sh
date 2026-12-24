@@ -50,6 +50,9 @@ export TOTAL_SCANNED=0 ENGLISH_PROCESSED=0 VIP_PROCESSED=0 FOREIGN_PROCESSED=0
 export SKIPPED_EXISTING=0 SKIPPED_FAILED=0 SKIPPED_SIZE=0 HALLUCINATIONS_CLEANED=0 FAILED_THIS_RUN=0
 export SESSION_PROCESSING_SECONDS=0
 FILES_SINCE_HEALTH_CHECK=0
+# Videos left alone because they failed on an earlier run; empty until the
+# library has been counted, so a run that dies first keeps the last count.
+HELD_BACK=""
 
 # --- LIFETIME STATS ---
 if [ -f "$LIFETIME_STATS_FILE" ]; then
@@ -90,6 +93,7 @@ LIFETIME_SKIPPED_SIZE=$LIFETIME_SKIPPED_SIZE
 LIFETIME_HALLUCINATIONS_CLEANED=$LIFETIME_HALLUCINATIONS_CLEANED
 LIFETIME_PROCESSING_SECONDS=$LIFETIME_PROCESSING_SECONDS
 EOF
+    write_held_back transcribe "$HELD_BACK"
 
     log "========================================================="
     log "Session Finished! Scanned:${TOTAL_SCANNED} EN:${ENGLISH_PROCESSED} FGN:${FOREIGN_PROCESSED} VIP:${VIP_PROCESSED}"
@@ -123,7 +127,14 @@ calculate_pending_jobs() {
         # A transient failure with retries left is still pending work.
         if [ -f "${DIR_PATH}/${BASENAME_NO_EXT}.ai.failed" ] \
                 && ! failed_marker_retryable "${DIR_PATH}/${BASENAME_NO_EXT}.ai.failed"; then
+            # A subtitle that has turned up since settles the video; its
+            # marker is stale (process_video removes it) and holds nothing back.
+            if transcript_settled "$VIDEO_FILE" "${DIR_PATH}/${BASENAME_NO_EXT}" \
+                    || existing_subtitle_source "$VIDEO_FILE" "${TRANSCRIPTION_LANGUAGE:-en}" >/dev/null; then
+                continue
+            fi
             TEMP_BLOCKED=$((TEMP_BLOCKED+1))
+            log "HELD BACK: ${VBASE} (${MARKER_REASON:-UNKNOWN}, failed ${MARKER_COUNT:-0} time(s))"
             continue
         fi
 
@@ -133,6 +144,15 @@ calculate_pending_jobs() {
     done < <(find "${ALL_MEDIA_DIRS[@]}" -type f \( -iname "*.mkv" -o -iname "*.mp4" -o -iname "*.avi" -o -iname "*.mov" -o -iname "*.wmv" -o -iname "*.m4v" \) -print0 2>/dev/null)
 
     log "LIBRARY: ${TEMP_TOTAL} videos, ${TEMP_PENDING} pending, ${TEMP_BLOCKED} held back by failure markers"
+    HELD_BACK="$TEMP_BLOCKED"
+    if [ "$TEMP_BLOCKED" -gt 0 ]; then
+        local RETRY_DAYS="${TRANSCRIBE_FAILED_RETRY_DAYS:-30}"
+        if [[ "$RETRY_DAYS" =~ ^[0-9]+$ ]] && [ "$RETRY_DAYS" -gt 0 ]; then
+            log "Held-back videos failed on an earlier run; each is tried again ${RETRY_DAYS} days after its last failure, or once its .ai.failed file is removed."
+        else
+            log "Held-back videos failed on an earlier run; each is tried again once its .ai.failed file is removed."
+        fi
+    fi
 
     local TOTAL_LP=$(( LIFETIME_ENGLISH_PROCESSED + LIFETIME_BILINGUAL_PROCESSED + LIFETIME_FOREIGN_PROCESSED ))
     if [ "$TOTAL_LP" -gt 0 ] && [ "$LIFETIME_PROCESSING_SECONDS" -gt 0 ]; then
@@ -144,10 +164,14 @@ calculate_pending_jobs() {
     fi
 
     if [ "$TEMP_PENDING" -eq 0 ]; then
-        log "Library fully transcribed, except ${TEMP_BLOCKED} video(s) held back by failure markers."
+        if [ "$TEMP_BLOCKED" -gt 0 ]; then
+            log "Library fully transcribed, except ${TEMP_BLOCKED} video(s) held back by failure markers."
+        else
+            log "Library fully transcribed."
+        fi
         run_subtitle_sync
-        # Videos that keep failing must show as an error, not "completed".
-        [ "$TEMP_BLOCKED" -gt 0 ] && exit 2
+        # A held-back video was reported as an error by the run it failed in.
+        # The dashboard shows the count beside this run's result instead.
         exit 0
     fi
 }
@@ -828,8 +852,11 @@ done < <(find "${ALL_MEDIA_DIRS[@]}" -type f \( -iname "*.mkv" -o -iname "*.mp4"
 
 run_subtitle_sync
 
-if [ "$SKIPPED_FAILED" -gt 0 ] || [ "$FAILED_THIS_RUN" -gt 0 ]; then
-    log "COMPLETED_WITH_ERRORS: ${FAILED_THIS_RUN} new failure(s), ${SKIPPED_FAILED} deferred failure(s)."
+# Only a failure of this run makes it end "with errors". A video held back
+# by an earlier failure was reported then and is counted for the dashboard.
+if [ "$FAILED_THIS_RUN" -gt 0 ]; then
+    log "COMPLETED_WITH_ERRORS: ${FAILED_THIS_RUN} new failure(s), ${SKIPPED_FAILED} held back from earlier runs."
     exit 2
 fi
+[ "$SKIPPED_FAILED" -gt 0 ] && log "COMPLETED: no new failures; ${SKIPPED_FAILED} video(s) held back from earlier runs."
 exit 0

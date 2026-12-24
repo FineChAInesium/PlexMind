@@ -137,8 +137,13 @@ printf 'VALIDATION_FAILED\n1\n' > "$RUN/movies/Done/Done.ai.failed"
 printf '1\n00:00:01,000 --> 00:00:02,000\nAlready here.\n' > "$RUN/movies/Done/Done.en.srt"
 printf 'API_ERROR\n3\n' > "$RUN/movies/Spent/Spent.ai.failed"
 run_transcribe "$RUN" MOCK_DURATION=100
-# Spent's exhausted marker is a deferred failure.
-[ "$rc" -eq 2 ] || fail "marker run exited $rc"
+# Spent's exhausted marker holds it back. It failed on an earlier run, which
+# reported it; this run had no failure of its own, so it is not one with errors.
+[ "$rc" -eq 0 ] || fail "a run whose only failure is an earlier one, held back, exited $rc"
+grep -qF 'HELD BACK: Spent.mkv (API_ERROR, failed 3 time(s))' "$RUN/data/transcription.log" \
+    || fail "the held-back video was not named in the log"
+grep -qF '1 held back by failure markers' "$RUN/data/transcription.log" || fail "the held-back count was not logged"
+[ "$(cat "$RUN/data/transcribe_held_back" 2>/dev/null)" = 1 ] || fail "the held-back count was not recorded for the dashboard"
 [ -f "$RUN/movies/Retry/Retry.en.srt" ] || fail "the retried video was not transcribed"
 [ ! -e "$RUN/movies/Retry/Retry.ai.failed" ] || fail "a video that succeeded on retry kept its failure marker"
 [ ! -e "$RUN/movies/Done/Done.ai.failed" ] || fail "a failure marker beside an existing subtitle was kept"
@@ -157,5 +162,14 @@ run_transcribe "$RUN" MOCK_DURATION=100 MOCK_UPLOAD_EXIT=28
 [ "$(sed -n 2p "$RUN/movies/Last/Last.ai.failed")" = 3 ] || fail "the last failed retry was not counted"
 [ "$(grep -c '|CURL_TIMEOUT|.*Last\.mkv$' "$RUN/data/quarantine/quarantine.log" 2>/dev/null)" = 1 ] \
     || fail "a video whose last retry failed was not quarantined exactly once"
+[ "$(cat "$RUN/data/transcribe_held_back" 2>/dev/null)" = 0 ] || fail "a failure of this run was counted as held back"
+
+# --- The next run holds that video back: nothing new failed, so no error ---
+run_transcribe "$RUN" MOCK_DURATION=100 MOCK_UPLOAD_EXIT=28
+[ "$rc" -eq 0 ] || fail "a run with nothing but a held-back video exited $rc"
+grep -qF 'Library fully transcribed, except 1 video(s) held back by failure markers.' "$RUN/data/transcription.log" \
+    || fail "the held-back video was not mentioned when nothing else was pending"
+[ "$(cat "$RUN/data/transcribe_held_back" 2>/dev/null)" = 1 ] || fail "the held-back count was not recorded when nothing else was pending"
+[ "$(sed -n 2p "$RUN/movies/Last/Last.ai.failed")" = 3 ] || fail "a held-back video was tried again"
 
 echo "transcribe cleanup tests passed"

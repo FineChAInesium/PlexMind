@@ -1135,7 +1135,15 @@ function lastRunHtml(state) {
   const when = state.last_finished_at || (state.job === 'recommendations' ? state.log_mtime : null);
   if (!when) return '<span class="text-slate-500">never</span>';
   const [label, tone, hint] = RUN_RESULTS[state.last_status] || ['', '', ''];
-  return `<span title="${escapeHtml(new Date(when * 1000).toLocaleString())}">${agoText(when)}</span>${label ? ` <span class="${tone}" title="${escapeHtml(hint)}">· ${label}</span>` : ''}`;
+  return `<span title="${escapeHtml(new Date(when * 1000).toLocaleString())}">${agoText(when)}</span>${label ? ` <span class="${tone}" title="${escapeHtml(hint)}">· ${label}</span>` : ''}${heldBackHtml(state)}`;
+}
+// Files a run left alone because they failed on an earlier run. They do not
+// make the run end "with errors"; the count keeps them in view.
+function heldBackHtml(state) {
+  const held = Number(state.held_back) || 0;
+  if (!held || !['completed', 'completed_with_errors'].includes(state.last_status)) return '';
+  const what = state.job === 'translate' ? (held === 1 ? 'translation was' : 'translations were') : (held === 1 ? 'video was' : 'videos were');
+  return ` <span class="text-slate-500" title="${held} ${what} skipped because of an earlier failure. The log names each one and says when it is tried again.">· ${held} held back</span>`;
 }
 
 function taskStateHtml(task, state) {

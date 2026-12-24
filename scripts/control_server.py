@@ -283,6 +283,19 @@ def _configured_target_languages():
     return _saved_target_languages() or _valid_languages(os.getenv("TARGET_LANGUAGES", "zh,es-MX"))
 
 
+def _held_back(job):
+    """Items JOB's last run left alone because they failed on an earlier run.
+
+    lib.sh's write_held_back keeps the count beside the job state. Such items
+    do not make a run end with errors, so this is where they stay visible."""
+    if job not in ("transcribe", "translate"):
+        return 0
+    try:
+        return max(0, int((STATE_PATH.parent / f"{job}_held_back").read_text().split()[0]))
+    except (OSError, ValueError, IndexError):
+        return 0
+
+
 def _status(job):
     pid = _running_pid(job)
     proc = PROCS.get(job)
@@ -309,6 +322,7 @@ def _status(job):
             "completed" if last_result.get("returncode") == 0 else
             "never_run"
         ),
+        "held_back": _held_back(job),
         "log_file": JOBS[job]["log"],
         "script_available": Path(JOBS[job]["cmd"][0]).is_file(),
         "mode": "remote",

@@ -65,6 +65,22 @@ class DashboardLayoutTests(unittest.TestCase):
             if job != "recommendations":  # runs in the API, not in the script controller
                 self.assertIn(f'"{job}"', controller)
 
+    def test_last_run_shows_what_an_earlier_failure_holds_back(self):
+        # A held-back file no longer makes each run end "with errors"; the
+        # count beside the run's result is what keeps it in view.
+        last_run = SCRIPT.split("function lastRunHtml(state) {", 1)[1].split("\n}\n", 1)[0]
+        self.assertIn("${heldBackHtml(state)}", last_run)
+        held = SCRIPT.split("function heldBackHtml(state) {", 1)[1].split("\n}\n", 1)[0]
+        self.assertIn("state.held_back", held)
+        self.assertIn("held back</span>", held)
+        controller = (ROOT / "scripts" / "control_server.py").read_text(encoding="utf-8")
+        self.assertIn('"held_back": _held_back(job)', controller)
+        for script, job in (("transcribe.sh", "transcribe"), ("translate.sh", "translate")):
+            text = (ROOT / "scripts" / script).read_text(encoding="utf-8")
+            self.assertIn(f'write_held_back {job} "$HELD_BACK"', text)
+            # Only a failure of the run itself ends it with errors.
+            self.assertNotIn('if [ "$SKIPPED_FAILED" -gt 0 ] || [ "$FAILED_THIS_RUN" -gt 0 ]', text)
+
     def test_long_lists_show_a_page_at_a_time(self):
         for key in ("users", "sync", "retime"):
             self.assertIn(f"pageOf('{key}'", SCRIPT)

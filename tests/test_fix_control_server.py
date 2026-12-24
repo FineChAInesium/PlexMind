@@ -236,6 +236,20 @@ class ControlServerFixTests(unittest.TestCase):
         control.LAST_RESULTS.clear()
         self.assertEqual(control._status("maintenance-audit")["last_status"], "skipped_locked")
 
+    def test_status_carries_the_count_of_items_held_back_by_earlier_failures(self):
+        # The scripts no longer exit 2 for these, so the count is what shows them.
+        self.assertEqual(control._status("transcribe")["held_back"], 0)
+        (self.root / "transcribe_held_back").write_text("2\n")
+        (self.root / "translate_held_back").write_text("not a number\n")
+        (self.root / "maintenance-audit_held_back").write_text("5\n")
+        self.assertEqual(control._status("transcribe")["held_back"], 2)
+        self.assertEqual(control._status("translate")["held_back"], 0)
+        self.assertEqual(control._status("maintenance-audit")["held_back"], 0)
+        (self.root / "translate_held_back").write_text("")
+        self.assertEqual(control._status("translate")["held_back"], 0)
+        status, data = self.request("GET", "/jobs/transcribe")
+        self.assertEqual((status, data["held_back"]), (200, 2))
+
 
 if __name__ == "__main__":
     unittest.main()

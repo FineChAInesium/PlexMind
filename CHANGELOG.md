@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- A transcription or translation run no longer ends "completed with errors" because of a file that failed on an earlier run and is being held back. One video that cannot be transcribed (no audio track, say) made every daily run show an error for as long as it stayed in the library. Only a failure of the run itself does that now.
+  - The files held back stay in view: the dashboard shows their number beside the run's result ("completed · 2 held back"), and the log names each one, with why it failed and when it is tried again (transcription: 30 days after its last failure, `TRANSCRIBE_FAILED_RETRY_DAYS`; translation: 24 hours, `FAILED_RETRY_HOURS`).
+  - Translation counts them before it starts, as transcription does. It used to end "completed" when nothing else was left to translate and "completed with errors" when something was.
+  - A video with a failure marker that has a subtitle by now is no longer counted as held back.
+
 ## v1.0.11 - 2026-12-23
 
 - Recommendations can use a cloud AI instead of the local llama.cpp server: set `LLM_API_KEY`, and optionally `LLM_API_URL` and `LLM_MODEL`, to any provider with an OpenAI-compatible chat API (OpenRouter by default). Contributed by @d4z3x (#5). Subtitle translation, subtitle review and the Model Trial keep using llama.cpp.

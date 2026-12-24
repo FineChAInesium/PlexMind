@@ -624,6 +624,16 @@ failed_marker_retryable() {
     [ -n "$(find "$1" -mtime +"$((days - 1))" 2>/dev/null)" ]
 }
 
+# Records for the dashboard how many items JOB's run left alone because they
+# failed on an earlier run. Such items do not make a run end "with errors":
+# only a failure of the run itself does, or every run would show one for as
+# long as a single video stays broken.
+write_held_back() {
+    local file="${DATA_DIR}/${1}_held_back" count="${2:-}"
+    [[ "$count" =~ ^[0-9]+$ ]] || return 0
+    { printf '%s\n' "$count" > "${file}.tmp" && mv -f "${file}.tmp" "$file"; } 2>/dev/null || true
+}
+
 # The marker stays in place during the retry, so a repeat failure counts up
 # towards MAX_RETRIES_SOFT; the caller removes it once the video succeeds.
 retry_failed() {
