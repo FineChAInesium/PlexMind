@@ -1,6 +1,11 @@
 """
-llama.cpp client targeting the local OpenAI-compatible server.
+LLM client for recommendations: the local llama.cpp server, or a cloud API
+that speaks the same OpenAI-compatible protocol when LLM_API_KEY is set.
 Handles JSON parsing, fence stripping, variable-assignment prefix removal, and retries.
+
+Translation, the transcript review and the Model Trial always use llama.cpp
+with the model chosen on the dashboard (current_model); a cloud API changes
+only where recommendations are sent (recommendation_model).
 """
 import contextlib
 import json
@@ -8,6 +13,8 @@ import logging
 import os
 import re
 import tempfile
+import time
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -26,21 +33,21 @@ LLAMA_CPP_MODEL = (
     or os.getenv("LLAMA_CPP_MODEL_ALIAS")
     or "gemma-4-12b-it-Q5_K_M"
 )
-# Cloud AI: set LLM_API_KEY to use any OpenAI-compatible hosted API (OpenAI,
-# Anthropic's compatibility endpoint, OpenRouter, Groq, ...) instead of the
-# local llama.cpp server. LLM_API_URL is the base URL including the version
-# path; LLM_MODEL is the model the dashboard starts with.
+# Cloud AI: set LLM_API_KEY to send recommendations to an OpenAI-compatible
+# hosted API (OpenRouter, OpenAI, Groq, ...) instead of the local llama.cpp
+# server. LLM_API_URL is the base URL including the version path; LLM_MODEL is
+# the model asked for there. The dashboard's model choice stays the llama.cpp
+# model, which translation keeps using.
 LLM_API_KEY = os.getenv("LLM_API_KEY", "").strip()
 CLOUD = bool(LLM_API_KEY)
 LLM_API_URL = os.getenv("LLM_API_URL", "https://openrouter.ai/api/v1").strip().rstrip("/")
-if CLOUD:
-    LLAMA_CPP_MODEL = os.getenv("LLM_MODEL", "").strip() or "deepseek/deepseek-v4.1-flash-1017"
+LLM_MODEL = os.getenv("LLM_MODEL", "").strip() or "deepseek/deepseek-v4.1-flash-1017"
 REQUEST_TIMEOUT = 180  # seconds
 _log = logging.getLogger("plexmind.llm")
 
 
 def _api_base() -> str:
-    """Base URL that serves /models and /chat/completions."""
+    """Base URL that serves /chat/completions for recommendations."""
     return LLM_API_URL if CLOUD else f"{LLAMA_CPP_URL.rstrip('/')}/v1"
 
 
@@ -51,6 +58,11 @@ def _headers() -> dict:
 def _in_use():
     """Hold the backend up for a request: llama.cpp may be on demand; a cloud API is always up."""
     return contextlib.nullcontext() if CLOUD else llama_lifecycle.in_use()
+
+
+def cloud_host() -> str:
+    """The cloud API's host name, for messages and the dashboard."""
+    return urlsplit(LLM_API_URL).hostname or LLM_API_URL
 
 
 def _data_file(name: str) -> Path:
@@ -78,10 +90,17 @@ def _write_json(path: Path, value) -> None:
 
 
 def current_model() -> str:
-    """The model last chosen in the dashboard, or the configured default."""
+    """The llama.cpp model last chosen in the dashboard, or the configured default."""
     saved = _read_json(_data_file("llm_model.json"))
     model = saved.get("model") if isinstance(saved, dict) else None
     return model if isinstance(model, str) and model else LLAMA_CPP_MODEL
+
+
+def recommendation_model() -> str:
+    """The model recommendations are asked of. With a cloud API that is
+    LLM_MODEL: the dashboard's choice names a llama.cpp model, which the cloud
+    API does not have, and translation reads that choice from the same file."""
+    return LLM_MODEL if CLOUD else current_model()
 
 
 def save_model(model: str) -> None:
@@ -95,7 +114,9 @@ async def list_models() -> dict:
     models, live = None, False
     try:
         async with httpx.AsyncClient(timeout=5) as client:
-            resp = await client.get(f"{_api_base()}/models", headers=_headers())
+            # Always llama.cpp, also with a cloud API: this is the list the
+            # dashboard chooses the translation model from.
+            resp = await client.get(f"{LLAMA_CPP_URL.rstrip('/')}/v1/models")
             resp.raise_for_status()
         models = [{"id": m["id"], "loaded": (m.get("status") or {}).get("value") in (None, "loaded")}
                   for m in resp.json().get("data", []) if m.get("id")]
@@ -277,36 +298,52 @@ def _is_model_output_error(exc: httpx.HTTPStatusError) -> bool:
     return "peg-native" in message or "does not match the expected" in message
 
 
+# Set once a cloud API has refused a request with HTTP 400 and then taken the
+# same request without the sampling settings: some hosted models accept only
+# their default temperature. Remembered so later requests skip the refusal.
+_CLOUD_DEFAULT_SAMPLING = False
+
+
 async def generate(prompt: str, system: str | None = None, *,
                    temperature: float = 0.2, seed: int | None = None) -> str:
-    """Send a prompt to llama.cpp and return the raw text response."""
+    """Send a recommendation prompt to llama.cpp, or to the cloud API, and return the raw text response."""
+    global _CLOUD_DEFAULT_SAMPLING
     messages = []
     if system:
         messages.append({"role": "system", "content": system})
     messages.append({"role": "user", "content": prompt if CLOUD else "/no_think\n" + prompt})
 
-    payload: dict = {
-        "model": current_model(),
-        "messages": messages,
-        "stream": False,
-        "temperature": temperature,
-        "top_p": 0.9,
-    }
+    payload: dict = {"model": recommendation_model(), "messages": messages, "stream": False}
+    sampling: dict = {"temperature": temperature}
     if CLOUD:
         # OpenAI's newer models reject max_tokens; other providers still expect it.
         payload["max_completion_tokens" if "api.openai.com" in LLM_API_URL else "max_tokens"] = MAX_TOKENS
+        # No top_p: the provider's default applies, and some refuse it next to a temperature.
     else:
+        sampling["top_p"] = 0.9
         payload["max_tokens"] = MAX_TOKENS
         # Some models think by default; models that do not ignore this setting.
         payload["chat_template_kwargs"] = {"enable_thinking": False}
     if seed is not None:
-        payload["seed"] = seed
+        sampling["seed"] = seed
 
     async with _in_use(), httpx.AsyncClient(timeout=REQUEST_TIMEOUT) as client:
-        resp = await client.post(f"{_api_base()}/chat/completions", json=payload, headers=_headers())
+        url = f"{_api_base()}/chat/completions"
+        with_sampling = not (CLOUD and _CLOUD_DEFAULT_SAMPLING)
+        resp = await client.post(url, json={**payload, **sampling} if with_sampling else payload, headers=_headers())
+        if CLOUD and with_sampling and resp.status_code == 400:
+            plain = await client.post(url, json=payload, headers=_headers())
+            if plain.is_success:
+                _CLOUD_DEFAULT_SAMPLING = True
+                _log.warning("%s refused the sampling settings for %s; its defaults are used from now on.",
+                             cloud_host(), LLM_MODEL)
+                resp = plain
         resp.raise_for_status()
         data = resp.json()
-        return data.get("choices", [{}])[0].get("message", {}).get("content", "")
+        # A hosted model can answer with no choices, or with a null content
+        # (all its tokens spent thinking): an empty reply, which is resampled.
+        choices = (data.get("choices") if isinstance(data, dict) else None) or [{}]
+        return (choices[0].get("message") or {}).get("content") or ""
 
 
 async def generate_json(prompt: str, system: str | None = None) -> list | dict:
@@ -352,18 +389,75 @@ async def generate_json(prompt: str, system: str | None = None) -> list | dict:
 
 
 async def health_check() -> bool:
-    """Return True if the LLM backend is reachable and exposes a model endpoint.
+    """Return True if llama.cpp is reachable and exposes a model endpoint.
 
-    For a cloud API that means the key was not rejected; not every provider
-    implements /models, so a 404 still counts as reachable.
+    Always the local server, also with a cloud API: starting llama.cpp on
+    demand waits on this, and translation and the Model Trial still need it.
     """
     try:
         async with httpx.AsyncClient(timeout=5) as client:
-            resp = await client.get(f"{_api_base()}/models", headers=_headers())
-            if CLOUD:
-                return resp.status_code < 500 and resp.status_code not in (401, 403)
+            resp = await client.get(f"{LLAMA_CPP_URL.rstrip('/')}/v1/models")
             resp.raise_for_status()
             models = [m.get("id", "") for m in resp.json().get("data", [])]
             return not models or current_model() in models
     except Exception:
         return False
+
+
+def _lists_model(ids: set, model: str) -> bool:
+    """Whether a provider's model list covers MODEL. Lists differ in form:
+    some prefix every id ("models/name"), and some accept a routing suffix
+    ("name:variant") that their list does not carry."""
+    wanted = {model, model.split(":", 1)[0]}
+    return any(i in wanted or any(i.endswith("/" + w) for w in wanted) for i in ids if isinstance(i, str))
+
+
+async def _check_cloud() -> str | None:
+    host = cloud_host()
+    try:
+        async with httpx.AsyncClient(timeout=10) as client:
+            if host == "openrouter.ai" or host.endswith(".openrouter.ai"):
+                # OpenRouter lists its models to anyone, with or without a
+                # key, so the list says nothing about the key. This does.
+                key = await client.get(f"{LLM_API_URL}/key", headers=_headers())
+                if key.status_code in (401, 403):
+                    return f"{host} rejected the API key (HTTP {key.status_code})"
+            resp = await client.get(f"{LLM_API_URL}/models", headers=_headers())
+    except httpx.HTTPError as exc:
+        return f"{host} cannot be reached ({type(exc).__name__})"
+    if resp.status_code in (401, 403):
+        return f"{host} rejected the API key (HTTP {resp.status_code})"
+    if resp.status_code >= 500:
+        return f"{host} answered HTTP {resp.status_code}"
+    if resp.status_code == 200:
+        try:
+            ids = {m.get("id") for m in resp.json().get("data", [])}
+        except (ValueError, AttributeError, TypeError):
+            ids = set()
+        if ids and not _lists_model(ids, LLM_MODEL):
+            return f"{host} does not list the model {LLM_MODEL}"
+    # Not every provider has /models: any other answer still means it is there.
+    return None
+
+
+_CLOUD_CHECK: dict = {"until": 0.0, "problem": None}
+_now = time.monotonic
+
+
+async def cloud_problem() -> str | None:
+    """Why the cloud API cannot serve recommendations, or None when it can.
+
+    The provider is asked at most every five minutes, or every half minute
+    while something is wrong: the dashboard asks for /health far more often,
+    and a provider's model list can be hundreds of entries.
+    """
+    now = _now()
+    if now >= _CLOUD_CHECK["until"]:
+        problem = await _check_cloud()
+        _CLOUD_CHECK.update(problem=problem, until=now + (30 if problem else 300))
+    return _CLOUD_CHECK["problem"]
+
+
+async def recommendations_ready() -> bool:
+    """Whether a recommendation request can be served: the cloud API when one is set, else llama.cpp."""
+    return (await cloud_problem()) is None if CLOUD else await health_check()

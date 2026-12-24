@@ -123,10 +123,12 @@ async def lifespan(app: FastAPI):
 
     _load_sessions()
 
-    ok = await llm_client.health_check()
+    ok = await llm_client.recommendations_ready()
     if llm_client.CLOUD:
-        print(f"Cloud LLM {'ready' if ok else 'NOT reachable or key rejected'}: "
-              f"{llm_client.current_model()} @ {llm_client.LLM_API_URL}")
+        problem = await llm_client.cloud_problem()
+        print(f"Recommendations use the cloud API: {llm_client.recommendation_model()} @ {llm_client.LLM_API_URL}"
+              + (f". WARNING: {problem}. Recommendations will fail until resolved." if problem else " (ready)."))
+        print(f"Translation keeps using llama.cpp ({llm_client.current_model()}).")
     elif not ok and llama_lifecycle.ON_DEMAND:
         print(f"llama.cpp is on standby; it starts on demand ({llm_client.current_model()}).")
     elif not ok:
@@ -664,10 +666,12 @@ def _plex_health() -> dict:
 @app.get("/health")
 async def health():
     llm_ok, whisper, plex = await asyncio.gather(
-        llm_client.health_check(),
+        llm_client.recommendations_ready(),
         _whisper_health(),
         asyncio.to_thread(_plex_health),
     )
+    # Answered from the check just made (it is remembered for a while).
+    llm_error = await llm_client.cloud_problem() if llm_client.CLOUD else None
     if llm_ok:
         llm_state = "ready"
     elif llama_lifecycle.ON_DEMAND and not llm_client.CLOUD:
@@ -690,11 +694,16 @@ async def health():
         "status": "ok" if llm_available and scripts["status"] == "ok" and recommendation_worker_ready else "degraded",
         "version": app.version,
         "plex": plex,
-        "llm": llm_client.current_model(),
+        # The model recommendations use, and the llama.cpp model translation
+        # uses: the same unless a cloud API is set.
+        "llm": llm_client.recommendation_model(),
+        "llm_local": llm_client.current_model(),
         "llm_ready": llm_ok,
         "llm_state": llm_state,
         "llm_on_demand": llama_lifecycle.ON_DEMAND and not llm_client.CLOUD,
         "llm_cloud": llm_client.CLOUD,
+        "llm_cloud_host": llm_client.cloud_host() if llm_client.CLOUD else None,
+        "llm_error": llm_error,
         "whisper": whisper,
         "scripts": scripts,
         "recommendation_worker_ready": recommendation_worker_ready,
@@ -762,7 +771,10 @@ def recommendation_log(lines: int = Query(200, ge=1, le=500)):
 async def _llm_gate(user_id: str, force: bool) -> None:
     """Refuse a dashboard request that needs the LLM while a media job or the
     batch holds the GPU lock: it used to load a model next to Whisper or a
-    translation and run the GPU out of memory. Cached picks are still served."""
+    translation and run the GPU out of memory. Cached picks are still served.
+    With a cloud API the request loads nothing on the GPU, so it is let through."""
+    if llm_client.CLOUD:
+        return
     if not force and await asyncio.to_thread(cache.cache_get, user_id) is not None:
         return
     if await asyncio.to_thread(scheduler._gpu_lock_held):
@@ -1012,8 +1024,6 @@ async def model_trial_status():
 @limiter.limit("6/hour")
 async def start_model_trial(request: Request, choice: ModelChoice):
     """Try MODEL on this GPU next to the current one; takes a few minutes."""
-    if llm_client.CLOUD:
-        raise HTTPException(status_code=409, detail="Model trials need the local llama.cpp server; a cloud API is configured")
     if model_trial.STATE.get("status") == "running":
         raise HTTPException(status_code=409, detail=f"A trial of {model_trial.STATE.get('model')} is already running")
     available = await llm_client.list_models()

@@ -28,9 +28,9 @@ Values shown are the defaults.
 | `TVDB_API_KEY` | Optional TV metadata fallback. | unset |
 | `OMDB_API_KEY` | Optional IMDb/OMDB enrichment. | unset |
 | `LLAMA_CPP_URL` | llama.cpp base URL for recommendations. | `http://llama-cpp:8080` |
-| `LLM_API_KEY` | Use a cloud AI instead of local llama.cpp: any OpenAI-compatible API key (OpenRouter, OpenAI, Groq, Anthropic's compatibility endpoint, ...). Applies to recommendations only; subtitle translation still uses llama.cpp. Model trials are disabled while set. Recommendation prompts (your watch history) are sent to that provider. | unset (local) |
-| `LLM_API_URL` | Base URL of the cloud API, including the version path (e.g. `https://api.openai.com/v1`, `https://api.anthropic.com/v1`). | `https://openrouter.ai/api/v1` |
-| `LLM_MODEL` | Cloud model used until one is chosen on the dashboard. | `deepseek/deepseek-v4.1-flash-1017` |
+| `LLM_API_KEY` | Use a cloud AI for recommendations instead of local llama.cpp: the API key of any provider with an OpenAI-compatible chat API (OpenRouter, OpenAI, Groq, ...). Recommendations then need no GPU and do not wait for one. Subtitle translation, subtitle review and the Model Trial keep using llama.cpp. Each recommendation request sends the provider what llama.cpp would get: titles that user watched, their likes, dislikes and notes on earlier picks, and the unwatched library titles to choose from, with genres and ratings. No account names are sent. The dashboard shows a rejected key or an unknown model on its LLM tile. | unset (local) |
+| `LLM_API_URL` | Base URL of the cloud API, including the version path (e.g. `https://api.openai.com/v1`, `https://api.groq.com/openai/v1`). | `https://openrouter.ai/api/v1` |
+| `LLM_MODEL` | The cloud model for recommendations, by the provider's name for it. Changed here only: the model chosen on the dashboard stays the llama.cpp model that translation uses. | `deepseek/deepseek-v4.1-flash-1017` |
 | `LLAMA_CPP_API_URL` | Optional explicit script endpoint; otherwise derived from `LLAMA_CPP_URL`. | derived |
 | `MOVIES_HOST_PATH` / `TV_HOST_PATH` | Host directories bind-mounted into the containers. | platform-specific |
 | `LLAMA_CPP_MODEL_ALIAS` | Recommendation and translation model alias. The model used until one is chosen on the dashboard. | `gemma-4-12b-it-Q5_K_M` in Compose |

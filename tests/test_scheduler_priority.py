@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from app import llama_lifecycle, recommendation_jobs, scheduler
+from app import llama_lifecycle, llm_client, recommendation_jobs, scheduler
 
 IDLE = {"vendor": "nvidia", "pct": 0, "probe_error": None}
 
@@ -181,3 +181,27 @@ def test_reap_now_ignores_the_idle_timeout(tmp_path):
         http.post.return_value = MagicMock(status_code=204)
         assert llama_lifecycle.reap_if_idle() is False
         assert llama_lifecycle.reap_if_idle(None, 0) is True
+
+def test_cloud_batch_leaves_translation_running(plane):
+    # With a cloud API the batch needs no GPU lock, so a running translation
+    # is not stopped to make room for it.
+    launcher = MagicMock(return_value="job1")
+    with patch.object(llm_client, "CLOUD", True), \
+            patch.object(scheduler, "_RECOMMENDATION_LAUNCHER", launcher):
+        asyncio.run(scheduler._scheduled_run())
+    launcher.assert_called_once_with("monthly_cron")
+    assert plane.calls == []
+    assert plane.translating is True
+    assert "translation_paused" not in scheduler._load_schedule_state()
+
+
+def test_cloud_monthly_retry_does_not_wait_for_transcription(plane):
+    plane.translating = False
+    launcher = MagicMock(return_value="job1")
+    with patch.object(llm_client, "CLOUD", True), \
+            patch.object(recommendation_jobs, "created_since", return_value=[job("monthly_cron", "skipped", 1)]), \
+            patch.object(scheduler, "_held_script_lock", return_value="plexmind_media_mutation.lock"), \
+            patch.object(scheduler, "_RECOMMENDATION_LAUNCHER", launcher):
+        asyncio.run(scheduler._monthly_retry_tick())
+    launcher.assert_called_once_with("monthly_retry")
+    assert plane.calls == []

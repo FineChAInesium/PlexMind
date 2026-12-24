@@ -9,7 +9,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from app import llama_lifecycle, plex_client, plex_sync, recommender, scheduler
+from app import llama_lifecycle, llm_client, plex_client, plex_sync, recommender, scheduler
 
 USERS = [
     {"id": "admin", "username": "alice"},
@@ -295,3 +295,31 @@ def test_a_real_flock_held_elsewhere_defers_the_launch(tmp_path):
         with gpu_policy(readings(5), slept), window_tick(tmp_path, calls) as tick:
             tick()
     assert calls == []
+
+
+def test_cloud_batch_needs_no_gpu(tmp_path):
+    # A server without a GPU has no reading at all, which stops a llama.cpp
+    # batch ("refusing to assume idle"). With a cloud API nothing of the batch
+    # runs on the GPU: it must not read it, wait for it, lock it, start
+    # llama.cpp or tell the media scripts to stand back.
+    gpu = MagicMock(side_effect=AssertionError("the GPU was read"))
+    slept = []
+    marker_seen = []
+    (tmp_path / "plexmind_gpu.lock").touch()
+
+    def during_sync(username):
+        marker_seen.append((tmp_path / "plexmind.running").exists())
+
+    with gpu_policy(gpu, slept), batch(tmp_path, MagicMock(), on_sync=during_sync), \
+            patch.object(llm_client, "CLOUD", True), \
+            patch.object(llama_lifecycle, "ON_DEMAND", True), \
+            patch.object(llama_lifecycle, "ensure_running", side_effect=AssertionError("llama.cpp was started")), \
+            (tmp_path / "plexmind_gpu.lock").open("w") as held:
+        # A transcription holds the GPU lock for the whole batch.
+        scheduler.fcntl.flock(held, scheduler.fcntl.LOCK_EX)
+        result, events = run_batch()
+    assert result["summary"] == {"ok": 3, "skipped": 0, "errors": 0, "total": 3}
+    assert "skipped_reason" not in result
+    assert [e["type"] for e in events if e["type"] in ("waiting", "gpu_wait")] == []
+    assert marker_seen == [False, False, False]
+    gpu.assert_not_called()

@@ -28,7 +28,7 @@ from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
 from dotenv import load_dotenv
 
-from app import llama_lifecycle, recommendation_jobs
+from app import llama_lifecycle, llm_client, recommendation_jobs
 
 load_dotenv()
 
@@ -915,6 +915,10 @@ async def run_all_users(triggered_by: str = "scheduler", on_progress=None) -> di
         return result
 
     async with _run_lock:
+        if llm_client.CLOUD:
+            # A cloud API answers the prompts: the batch uses neither the GPU
+            # nor llama.cpp, so it takes no GPU lock and holds no media job up.
+            return await _do_run_all_users(triggered_by, on_progress)
         lock_path = DATA_DIR / "plexmind_gpu.lock"
         lock_path.parent.mkdir(parents=True, exist_ok=True)
         # flock needs no write access; the scripts container (root) may have
@@ -953,17 +957,22 @@ async def _do_run_all_users(triggered_by: str, on_progress=None) -> dict:
                 pass  # Never let progress reporting break the run
 
     _append_recommendation_log(f"Recommendation Batch starting; triggered_by={triggered_by}")
-    # Tell the dashboard before a possibly long wait, so it does not sit at "Connecting".
-    await _emit({"type": "waiting", "reason": "Waiting for the GPU to be free"})
-    await _wait_for_idle_gpu()
+    # With a cloud API the batch needs no GPU: it neither waits for one (a
+    # server without a GPU has no reading to wait on) nor tells the media
+    # scripts to stand back.
+    uses_gpu = not llm_client.CLOUD
+    if uses_gpu:
+        # Tell the dashboard before a possibly long wait, so it does not sit at "Connecting".
+        await _emit({"type": "waiting", "reason": "Waiting for the GPU to be free"})
+        await _wait_for_idle_gpu()
 
-    # Write sentinel so translation/transcription scripts know PlexMind is active.
-    # Always removed in finally so a crash never leaves it stale.
-    try:
-        with open(SENTINEL_PATH, "w") as f:
-            f.write(str(os.getpid()))
-    except OSError:
-        pass
+        # Write sentinel so translation/transcription scripts know PlexMind is active.
+        # Always removed in finally so a crash never leaves it stale.
+        try:
+            with open(SENTINEL_PATH, "w") as f:
+                f.write(str(os.getpid()))
+        except OSError:
+            pass
 
     try:
         log.info("PlexMind batch run starting (triggered_by=%s) at %s", triggered_by, datetime.utcnow().isoformat())
@@ -1005,7 +1014,7 @@ async def _do_run_all_users(triggered_by: str, on_progress=None) -> dict:
                 # than straight after the previous one, whose own llama.cpp load
                 # would still show up in the reading.
                 await asyncio.to_thread(_wait_for_resources)
-                if not gpu_checked:
+                if uses_gpu and not gpu_checked:
                     info = await _sustained_gpu_info()
                     if info["pct"] is not None and info["pct"] >= GPU_THRESHOLD_PCT:
                         log.info("  GPU busy at %d%% before %s — pausing…", info["pct"], username)
@@ -1066,10 +1075,11 @@ async def _do_run_all_users(triggered_by: str, on_progress=None) -> dict:
 
     finally:
         # Always remove sentinel — even on crash — so GPU scripts are never permanently blocked
-        try:
-            os.remove(SENTINEL_PATH)
-        except OSError:
-            pass
+        if uses_gpu:
+            try:
+                os.remove(SENTINEL_PATH)
+            except OSError:
+                pass
 
     return {
         "triggered_by": triggered_by,
@@ -1149,8 +1159,9 @@ async def _scheduled_run(triggered_by: str = "monthly_cron") -> None:
     if _RECOMMENDATION_LAUNCHER is None:
         log.error("Monthly recommendation run was not queued: no durable launcher configured")
         return
-    # The batch needs the GPU lock a running translation holds.
-    if _held_script_lock():
+    # The batch needs the GPU lock a running translation holds. With a cloud
+    # API it needs no GPU, and translation carries on beside it.
+    if not llm_client.CLOUD and _held_script_lock():
         await _pause_translation({"for": "recommendations"})
     job_id = _RECOMMENDATION_LAUNCHER(triggered_by)
     # Translation resumes once this job is done, even if the pause timed out.
@@ -1179,8 +1190,10 @@ async def _monthly_retry_tick() -> None:
     if not _monthly_retry_due(jobs):
         return
     # Transcription or maintenance holds the locks: wait for the next hour
-    # rather than spend a retry on a batch that would skip again.
-    if batch_marker_active() or (_held_script_lock() and not await _translation_running()):
+    # rather than spend a retry on a batch that would skip again. A batch
+    # that uses a cloud API takes none of those locks and need not wait.
+    if not llm_client.CLOUD and (
+            batch_marker_active() or (_held_script_lock() and not await _translation_running())):
         return
     log.info("Monthly recommendation batch was skipped or failed; queueing a retry.")
     await _scheduled_run("monthly_retry")

@@ -122,11 +122,11 @@
             <div class="p-2 rounded-lg bg-slate-900 border border-slate-800 shrink-0"><i data-lucide="bot" class="w-4 h-4 text-violet-400"></i></div>
             <div class="min-w-0 flex-1">
               <div class="flex items-center justify-between gap-2">
-                <span class="text-xs text-slate-400 shrink-0">LLM (llama.cpp)</span>
+                <span id="llm-kind" class="text-xs text-slate-400 shrink-0">LLM (llama.cpp)</span>
                 <span class="flex items-center gap-1.5 min-w-0"><span id="llm-dot" class="w-2.5 h-2.5 rounded-full bg-slate-600"></span><span id="llm-status" class="text-[11px] text-slate-400 truncate">—</span></span>
               </div>
               <div id="llm-label" class="text-sm font-semibold mt-0.5 truncate">—</div>
-              <div id="llm-sub" class="text-[11px] text-slate-500 leading-snug line-clamp-2">Recommendations and translation · <button type="button" data-goto="settings" class="text-violet-400 hover:text-violet-300">change</button></div>
+              <div id="llm-sub" class="text-[11px] text-slate-500 leading-snug line-clamp-2"><span id="llm-sub-text">Recommendations and translation</span> · <button type="button" data-goto="settings" class="text-violet-400 hover:text-violet-300">change</button></div>
             </div>
           </div>
           <div class="rounded-xl bg-slate-800/40 border border-slate-700/60 px-4 py-3 flex items-start gap-3">
@@ -615,7 +615,8 @@
           </div>
           <div class="p-6 space-y-4">
             <div>
-              <label for="llm-model-select" class="text-xs text-slate-400 mb-1.5 block">Model in use</label>
+              <p id="llm-cloud-note" class="hidden text-[11px] text-slate-400 mb-3"></p>
+              <label id="llm-model-label" for="llm-model-select" class="text-xs text-slate-400 mb-1.5 block">Model in use</label>
               <select id="llm-model-select" disabled class="w-full bg-slate-900 border border-slate-700 rounded-xl px-3.5 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-violet-500/50"><option>Loading…</option></select>
               <p id="llm-model-note" class="text-[11px] text-slate-500 mt-1.5"></p>
             </div>
@@ -888,9 +889,22 @@ function updateHealthUI(h) {
   document.getElementById('llm-dot').className = `w-2.5 h-2.5 rounded-full ${llmOk ? 'bg-emerald-500 shadow-[0_0_10px_rgba(16,185,129,.5)]' : llmStandby ? 'bg-slate-500' : h ? 'bg-amber-500' : 'bg-red-500'}`;
   document.getElementById('llm-status').textContent = llmOk ? 'Ready' : llmStandby ? 'Standby (starts on demand)' : llmStarting ? 'Starting' : h ? 'Not ready' : 'Offline';
   document.getElementById('llm-label').textContent = h ? (h.llm || 'Configured model') : 'API Offline';
+  // A cloud API answers recommendations only: translation and the model chosen
+  // in Settings stay with llama.cpp, so the tile and Settings say which is which.
+  const cloud = !!h?.llm_cloud;
+  const cloudHost = h?.llm_cloud_host || 'a cloud API';
+  document.getElementById('llm-kind').textContent = cloud ? 'LLM (cloud)' : 'LLM (llama.cpp)';
+  document.getElementById('llm-sub-text').textContent = !cloud ? 'Recommendations and translation'
+    : (h.llm_error || `Recommendations, through ${cloudHost}`);
+  // The tile shows two lines; a long reason is still readable on hover.
+  document.getElementById('llm-sub').title = cloud && h.llm_error ? h.llm_error : '';
+  const cloudNote = document.getElementById('llm-cloud-note');
+  cloudNote.classList.toggle('hidden', !cloud);
+  cloudNote.textContent = cloud ? `Recommendations use ${h.llm} through ${cloudHost}, set with LLM_MODEL. The model below is the llama.cpp model that subtitle translation uses.` : '';
+  document.getElementById('llm-model-label').textContent = cloud ? 'llama.cpp model, for translation' : 'Model in use';
   const tmdbNote = document.getElementById('tmdb-missing');
   if (tmdbNote) tmdbNote.classList.toggle('hidden', !h || h.tmdb_configured !== false);
-  document.getElementById('tl-model-label').textContent = h ? (h.llm || 'configured model') : 'configured model';
+  document.getElementById('tl-model-label').textContent = h ? (h.llm_local || h.llm || 'configured model') : 'configured model';
 
   // Whisper ASR
   const whisper = h?.whisper;

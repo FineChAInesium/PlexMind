@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Recommendations can use a cloud AI instead of the local llama.cpp server: set `LLM_API_KEY`, and optionally `LLM_API_URL` and `LLM_MODEL`, to any provider with an OpenAI-compatible chat API (OpenRouter by default). Contributed by @d4z3x (#5). Subtitle translation, subtitle review and the Model Trial keep using llama.cpp.
+  - The cloud model is set with `LLM_MODEL` only. The model chosen on the dashboard stays the llama.cpp model, which translation reads from the same saved choice, and the dashboard's model list stays the local one.
+  - With a cloud AI the recommendation batch and a dashboard request for one user's picks use no GPU: they do not wait for an idle GPU or for a transcription or translation to finish, do not start llama.cpp, and do not hold the media jobs back. The monthly batch does not pause a running translation either. A server with no GPU reading, which stops a llama.cpp batch, can run them.
+  - The dashboard's LLM tile says "LLM (cloud)" with the provider's host, and shows the reason when the provider rejects the key, does not list the model or cannot be reached. Settings says which model recommendations use and that the list there is the llama.cpp model for translation. On OpenRouter the key is checked at its own address, because OpenRouter's model list answers with or without a key.
+  - Requests carry a temperature but no `top_p`, which some providers refuse together. A model that refuses a temperature (HTTP 400) is asked again without one, and from then on without one.
+  - Checked without a key: the settings and the request were run against OpenRouter, OpenAI and Groq with a made-up key, and each rejection was reported as a rejected key. Not checked: a completed recommendation with a real key.
+  - Each recommendation request sends the provider what llama.cpp would get: titles that user watched, their likes, dislikes and notes on earlier picks, and the unwatched library titles to choose from, with genres and ratings. No account names are sent.
 - Dashboard: after an upgrade a browser could show the new page with the stylesheet it had kept from the version before, until a hard refresh. With 1.0.10 that hid the Schedule and Last run columns of the Tasks table. The page and its files now tell the browser to check with the server before reusing its copy; an unchanged file is still not sent again.
 - Public demo page: it loaded without its stylesheet and icon, because the page asks for them at an address that only exists on a PlexMind server. The demo is now published with both.
 

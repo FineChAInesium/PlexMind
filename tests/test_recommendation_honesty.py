@@ -110,3 +110,17 @@ def test_dashboard_generation_waits_while_a_media_job_holds_the_gpu(files):
             patch.object(cache, "cache_get", return_value=RECS), \
             patch.object(recommender, "get_recommendations", AsyncMock(return_value=[dict(r, reason="x") for r in RECS])):
         assert _client().get("/api/users/7/recommendations", headers={"X-API-Key": "k"}).status_code == 200
+
+
+def test_cloud_generation_does_not_wait_for_the_gpu(files):
+    # With a cloud API the request loads nothing on the GPU a media job holds.
+    from app import llm_client, scheduler
+    with patch.object(main, "_API_KEY", "k"), \
+            patch.object(llm_client, "CLOUD", True), \
+            patch.object(scheduler, "_gpu_lock_held", return_value=True), \
+            patch.object(cache, "cache_get", return_value=None), \
+            patch.object(recommender, "get_recommendations",
+                         AsyncMock(return_value=[dict(r, reason="x") for r in RECS])) as generate:
+        res = _client().get("/api/users/7/recommendations", params={"force": True}, headers={"X-API-Key": "k"})
+    assert res.status_code == 200
+    generate.assert_called_once()
