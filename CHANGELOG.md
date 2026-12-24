@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- Settings > Cloud AI is laid out so the three places a job can run are told apart:
+  - The job list comes first and now names every job. Transcription is there as **Local only**, with the reason: it needs the audio and Whisper's timing of every line, which neither a cloud LLM nor the agent has.
+  - **Cloud** has its own box: a provider's API, paid per use with your own key. The address, key, model and the test button are inside it.
+  - **Agent** has its own box after it: Google's Antigravity on your own plan, no API key, subtitle translation only.
+  - Each box says which jobs are set to it, and is outlined while one is.
+- Nothing changes in what runs where, in the settings that are saved or in the API.
+
 ## v1.0.15 - 2026-12-24
 
 - Subtitle translation can be handed to an agent: Google's Antigravity CLI, on your own Antigravity plan. The Subtitle translation switch under Settings > Cloud AI gets a third side, **Agent**, once the optional companion container is running and signed in.

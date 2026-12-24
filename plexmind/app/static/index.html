@@ -604,27 +604,59 @@
           </form>
         </div>
 
-        <!-- Cloud AI: an optional cloud LLM API or agent, and a switch per job -->
+        <!-- Cloud AI: where each job runs, then the two optional services a job can go to -->
         <div class="rounded-2xl bg-slate-800/40 border border-slate-700/60 overflow-hidden max-w-3xl">
-          <div class="px-6 py-4 border-b border-slate-700/60 flex items-start justify-between gap-3">
-            <div>
-              <h3 class="font-semibold">Cloud AI</h3>
-              <p class="text-sm text-slate-400 mt-1">Optional. Send a job to a cloud LLM in place of the model on this server. Any provider with an OpenAI-compatible API works.</p>
-            </div>
-            <div class="text-xs text-slate-400 shrink-0 mt-0.5">Key <span id="cloud-key-state" class="font-semibold text-slate-200">—</span></div>
+          <div class="px-6 py-4 border-b border-slate-700/60">
+            <h3 class="font-semibold">Cloud AI</h3>
+            <p class="text-sm text-slate-400 mt-1">Optional. Every job runs on this server unless you switch it here.</p>
           </div>
           <form id="cloud-form" class="p-6 space-y-5" autocomplete="off">
             <div>
               <p class="text-xs text-slate-400 mb-1.5">Where each job runs</p>
               <div id="cloud-jobs" class="space-y-3"></div>
-              <p class="text-[11px] text-slate-500 mt-1.5">A job set to Cloud sends its text to the provider below. Transcription and the Model Trial always run on this server.</p>
             </div>
-            <!-- Shown once an agent container answers, or while translation is set to it -->
-            <div id="agent-box" class="hidden rounded-xl bg-slate-900/70 border border-slate-800 px-4 py-3 space-y-3">
-              <div>
-                <p class="text-sm font-medium">Agent <span class="text-slate-500 font-normal">· Antigravity CLI in its own container</span></p>
-                <p id="agent-state" class="text-xs text-slate-400 mt-1"></p>
+            <!-- Cloud: a provider's API, for every job switched to Cloud -->
+            <div id="cloud-box" class="rounded-xl bg-slate-900/70 border border-slate-800 px-4 py-3 space-y-3">
+              <div class="flex items-start justify-between gap-3">
+                <div class="min-w-0">
+                  <p class="text-sm font-medium">Cloud <span class="text-slate-500 font-normal">· a provider's API, with your own key</span></p>
+                  <p class="text-[11px] text-slate-500 mt-1">Any provider with an OpenAI-compatible API. You pay the provider for what you use. Key: <span id="cloud-key-state" class="font-semibold text-slate-300">—</span>.</p>
+                </div>
+                <span id="cloud-used"></span>
               </div>
+              <div id="cloud-body" class="space-y-3">
+              <div>
+                <label for="cloud-api-url" class="text-xs text-slate-400 mb-1.5 block">API address</label>
+                <input id="cloud-api-url" type="url" maxlength="300" placeholder="https://openrouter.ai/api/v1" class="w-full bg-slate-900 border border-slate-700 rounded-xl px-3.5 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-violet-500/50">
+                <p class="text-[11px] text-slate-500 mt-1.5">The provider's base address, ending in <code>/v1</code> for most.</p>
+              </div>
+              <div>
+                <label for="cloud-api-key" class="text-xs text-slate-400 mb-1.5 block">API key</label>
+                <input id="cloud-api-key" type="password" maxlength="500" autocomplete="new-password" placeholder="Leave empty to keep the current key" class="w-full bg-slate-900 border border-slate-700 rounded-xl px-3.5 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-violet-500/50">
+                <p class="text-[11px] text-slate-500 mt-1.5"><span id="cloud-key-note">Kept on this server and never shown again.</span> <button type="button" id="cloud-key-remove" class="hidden underline hover:text-slate-200">Remove the saved key</button></p>
+              </div>
+              <div>
+                <label for="cloud-model" class="text-xs text-slate-400 mb-1.5 block">Model</label>
+                <input id="cloud-model" type="text" maxlength="200" spellcheck="false" placeholder="provider/model-name" class="w-full bg-slate-900 border border-slate-700 rounded-xl px-3.5 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-violet-500/50">
+                <p class="text-[11px] text-slate-500 mt-1.5">As the provider names it. Every job set to Cloud uses this model.</p>
+              </div>
+              <div>
+                <button type="button" id="cloud-test" class="rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 px-4 py-2 text-xs font-medium">Test the address and key</button>
+              </div>
+              </div>
+              <button type="button" id="cloud-fold" data-fold="cloud" class="text-[11px] text-slate-400 underline hover:text-slate-200"></button>
+            </div>
+            <!-- Agent: shown once an agent container answers, or while translation is set to it -->
+            <div id="agent-box" class="hidden rounded-xl bg-slate-900/70 border border-slate-800 px-4 py-3 space-y-3">
+              <div class="flex items-start justify-between gap-3">
+                <div class="min-w-0">
+                  <p class="text-sm font-medium">Agent <span class="text-slate-500 font-normal">· Google Antigravity, on your own plan</span></p>
+                  <p class="text-[11px] text-slate-500 mt-1">No API key. Google's Antigravity CLI, signed in with your Google account inside the agent container, translates each subtitle file whole. Subtitle translation only: it works on text, so it cannot transcribe.</p>
+                </div>
+                <span id="agent-used"></span>
+              </div>
+              <p id="agent-state" class="text-xs text-slate-400"></p>
+              <div id="agent-body" class="space-y-3">
               <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label for="agent-model" class="text-xs text-slate-400 mb-1.5 block">Agent model</label>
@@ -635,27 +667,13 @@
                   <input id="agent-reserve" type="number" min="0" max="95" step="5" class="w-full bg-slate-900 border border-slate-700 rounded-xl px-3.5 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-violet-500/50">
                 </div>
               </div>
-              <p class="text-[11px] text-slate-500">On Agent, each subtitle file is handed whole to Google's Antigravity CLI, signed in with your Google account inside the agent container. It uses your plan's allowance, shared with your own Antigravity work, and stops while less than the share above is left. Subtitle lines and what Plex says about the title go to Google.</p>
-            </div>
-            <div>
-              <label for="cloud-api-url" class="text-xs text-slate-400 mb-1.5 block">API address</label>
-              <input id="cloud-api-url" type="url" maxlength="300" placeholder="https://openrouter.ai/api/v1" class="w-full bg-slate-900 border border-slate-700 rounded-xl px-3.5 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-violet-500/50">
-              <p class="text-[11px] text-slate-500 mt-1.5">The provider's base address, ending in <code>/v1</code> for most.</p>
-            </div>
-            <div>
-              <label for="cloud-api-key" class="text-xs text-slate-400 mb-1.5 block">API key</label>
-              <input id="cloud-api-key" type="password" maxlength="500" autocomplete="new-password" placeholder="Leave empty to keep the current key" class="w-full bg-slate-900 border border-slate-700 rounded-xl px-3.5 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-violet-500/50">
-              <p class="text-[11px] text-slate-500 mt-1.5"><span id="cloud-key-note">Kept on this server and never shown again.</span> <button type="button" id="cloud-key-remove" class="hidden underline hover:text-slate-200">Remove the saved key</button></p>
-            </div>
-            <div>
-              <label for="cloud-model" class="text-xs text-slate-400 mb-1.5 block">Model</label>
-              <input id="cloud-model" type="text" maxlength="200" spellcheck="false" placeholder="provider/model-name" class="w-full bg-slate-900 border border-slate-700 rounded-xl px-3.5 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-violet-500/50">
-              <p class="text-[11px] text-slate-500 mt-1.5">As the provider names it. Every job set to Cloud uses this model.</p>
+              <p class="text-[11px] text-slate-500">It uses your plan's allowance, shared with your own Antigravity work, and stops while less than the share above is left. Subtitle lines and what Plex says about the title go to Google.</p>
+              </div>
+              <button type="button" id="agent-fold" data-fold="agent" class="text-[11px] text-slate-400 underline hover:text-slate-200"></button>
             </div>
             <p id="cloud-status" class="text-xs text-slate-400"></p>
             <div class="pt-2 flex flex-wrap items-center gap-3">
               <button type="submit" id="cloud-save" class="rounded-xl bg-violet-600 hover:bg-violet-500 px-5 py-2.5 text-sm font-medium flex items-center gap-2 shadow-glow"><i data-lucide="save" class="w-4 h-4"></i>Save Cloud AI</button>
-              <button type="button" id="cloud-test" class="rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 px-4 py-2.5 text-sm font-medium">Test</button>
             </div>
           </form>
         </div>
@@ -1480,6 +1498,11 @@ const CLOUD_JOB_ROWS = [
   { id: 'recommendations', name: 'Recommendations', sends: 'On Cloud, watched titles, likes and notes, and the titles to pick from go to the provider. No account names.' },
   { id: 'translation', name: 'Subtitle translation', agent: true, sends: 'On Cloud, subtitle lines and what Plex says about the title go to the provider. The GPU is left free.' },
 ];
+// Jobs with no switch are listed too, so nobody looks for one: they need the
+// audio and Whisper's timing, which neither service has.
+const FIXED_JOB_ROWS = [
+  { name: 'Transcription', why: 'Always on this server. Whisper listens to the audio and times every line; a cloud LLM and the agent work on text and cannot. Subtitle re-time and the Model Trial stay here too.' },
+];
 let cloudSaved = null;   // the server's last answer
 let cloudChoice = {};    // what the switches show; saved with the form
 
@@ -1528,7 +1551,7 @@ function paintAgent() {
   if (!agentShown()) return;
   const state = document.getElementById('agent-state');
   state.textContent = agentStateText(agent);
-  state.className = `text-xs mt-1 ${agent?.ready ? 'text-slate-400' : 'text-amber-300'}`;
+  state.className = `text-xs ${agent?.ready ? 'text-slate-400' : 'text-amber-300'}`;
 }
 
 // The models the agent's CLI lists, with the saved one kept even when the list is empty.
@@ -1554,8 +1577,36 @@ function paintCloudJobs() {
         <p class="text-[11px] text-slate-500 mt-0.5">${row.sends}</p>
       </div>
       <div role="group" aria-label="${row.name}" class="inline-flex shrink-0 rounded-lg border border-slate-700 overflow-hidden">${side(row, 'local', 'Local')}${side(row, 'cloud', 'Cloud')}${row.agent && agentShown() ? side(row, 'agent', 'Agent') : ''}</div>
+    </div>`).join('') + FIXED_JOB_ROWS.map(row => `
+    <div class="rounded-xl bg-slate-900/70 border border-slate-800 px-4 py-3 flex items-center justify-between gap-3">
+      <div class="min-w-0">
+        <p class="text-sm font-medium">${row.name}</p>
+        <p class="text-[11px] text-slate-500 mt-0.5">${row.why}</p>
+      </div>
+      <div class="inline-flex shrink-0 rounded-lg border border-slate-700 overflow-hidden"><span class="px-4 py-1.5 text-xs font-medium bg-slate-800/60 text-slate-300 cursor-default">Local only</span></div>
     </div>`).join('');
   paintAgent();
+  paintUsed();
+}
+
+// Each service's box says which jobs are set to it, as the switches stand now.
+// A service no job is set to shows its heading only, until its settings are asked for.
+const serviceOpen = { cloud: false, agent: false };
+function paintUsed() {
+  for (const where of ['cloud', 'agent']) {
+    const names = CLOUD_JOB_ROWS.filter(row => cloudChoice[row.id] === where).map(row => row.name);
+    const open = names.length > 0 || serviceOpen[where];
+    document.getElementById(`${where}-body`).classList.toggle('hidden', !open);
+    const fold = document.getElementById(`${where}-fold`);
+    fold.classList.toggle('hidden', names.length > 0);
+    fold.textContent = open ? 'Hide these settings' : where === 'cloud' ? "Show the provider's settings" : "Show the agent's settings";
+    const tag = document.getElementById(`${where}-used`);
+    tag.textContent = names.length ? `Used by ${names.join(' and ')}` : 'Not used by any job';
+    tag.className = `shrink-0 rounded-full border px-2.5 py-0.5 text-[10px] font-medium ${names.length ? 'text-emerald-300 bg-emerald-500/10 border-emerald-500/30' : 'text-slate-500 bg-slate-800/60 border-slate-700/60'}`;
+    const box = document.getElementById(`${where}-box`);
+    box.classList.toggle('border-violet-500/40', names.length > 0);
+    box.classList.toggle('border-slate-800', names.length === 0);
+  }
 }
 
 function paintCloudStatus() {
@@ -2363,6 +2414,12 @@ document.addEventListener('DOMContentLoaded', async () => {
     paintCloudStatus();
   });
   document.getElementById('agent-model').addEventListener('change', () => { paintAgent(); paintCloudStatus(); });
+  document.getElementById('cloud-form').addEventListener('click', event => {
+    const fold = event.target.closest('button[data-fold]');
+    if (!fold) return;
+    serviceOpen[fold.dataset.fold] = !serviceOpen[fold.dataset.fold];
+    paintUsed();
+  });
   // The agent's state and allowance move on their own; an edit in progress is left alone.
   setInterval(() => { if (!DEMO && agentShown() && !cloudDirty()) loadCloud(); }, 60000);
   document.getElementById('cloud-key-remove').onclick = removeCloudKey;

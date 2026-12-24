@@ -138,9 +138,51 @@ class DashboardLayoutTests(unittest.TestCase):
         # The page never asks for, shows or sends a Google sign-in.
         for field in ("agent_model", "agent_reserve_pct"):
             self.assertIn(f"body.{field} = ", SCRIPT)
-        box = settings.split('id="agent-box"', 1)[1].split('id="cloud-api-url"', 1)[0]
+        box = settings.split('id="agent-box"', 1)[1].split('id="cloud-status"', 1)[0]
         self.assertNotIn('type="password"', box)
         self.assertEqual(re.findall(r'<(?:input|select) id="([a-z-]+)"', box), ["agent-model", "agent-reserve"])
+
+    def test_cloud_and_agent_are_two_labelled_boxes_and_every_job_is_listed(self):
+        settings = section("settings")
+        card = settings.split('id="cloud-form"', 1)[1].split("</form>", 1)[0]
+        # In the order of the switch: the job rows, the Cloud box, the Agent box.
+        order = [card.index(mark) for mark in ('id="cloud-jobs"', 'id="cloud-box"', 'id="agent-box"', 'id="cloud-status"', 'id="cloud-save"')]
+        self.assertEqual(order, sorted(order))
+        # The provider's address, key, model and test belong to the Cloud box alone.
+        cloud = card.split('id="cloud-box"', 1)[1].split('id="agent-box"', 1)[0]
+        self.assertEqual(re.findall(r'<(?:input|select|button)[^>]* id="([a-z-]+)"', cloud),
+                         ["cloud-api-url", "cloud-api-key", "cloud-key-remove", "cloud-model", "cloud-test", "cloud-fold"])
+        # A service no job is set to shows its heading only; its settings open on request
+        # and whenever a job is switched to it.
+        for where in ("cloud", "agent"):
+            self.assertIn(f'id="{where}-body"', card)
+            self.assertIn(f'id="{where}-fold" data-fold="{where}"', card)
+        self.assertIn("const open = names.length > 0 || serviceOpen[where];", SCRIPT)
+        self.assertIn("fold.classList.toggle('hidden', names.length > 0);", SCRIPT)
+        # The agent's state line stays in view when its settings are folded.
+        self.assertLess(card.index('id="agent-state"'), card.index('id="agent-body"'))
+        # Each box says in a line what it is, and which jobs are set to it.
+        self.assertIn("· a provider's API, with your own key", cloud)
+        agent = card.split('id="agent-box"', 1)[1].split('id="cloud-status"', 1)[0]
+        self.assertIn("· Google Antigravity, on your own plan", agent)
+        self.assertIn("No API key.", agent)
+        self.assertIn("it cannot transcribe", agent)
+        for tag in ('id="cloud-used"', 'id="agent-used"'):
+            self.assertIn(tag, card)
+        self.assertIn("for (const where of ['cloud', 'agent'])", SCRIPT)
+        self.assertIn("'Not used by any job'", SCRIPT)
+        # Transcription is listed with the reason it has no switch, and cannot be sent anywhere.
+        fixed = SCRIPT.split("const FIXED_JOB_ROWS = [", 1)[1].split("];", 1)[0]
+        self.assertEqual(re.findall(r"\{ name: '([^']+)'", fixed), ["Transcription"])
+        self.assertIn("Always on this server.", fixed)
+        self.assertNotIn("id:", fixed)
+        self.assertIn(">Local only</span>", SCRIPT)
+        route = (ROOT / "scripts" / "llm_route.py").read_text(encoding="utf-8")
+        self.assertNotIn('"transcription"', route.split("WHERE = {", 1)[1].split("}", 1)[0])
+        css = (STATIC / "css" / "styles.css").read_text(encoding="utf-8")
+        for rule in (r".border-violet-500\/40", r".bg-emerald-500\/10", r".border-emerald-500\/30", r".bg-slate-800\/60",
+                     r".border-slate-700\/60", ".cursor-default", ".rounded-full", r".px-2\.5", r".py-0\.5", r".text-\[10px\]", ".py-2"):
+            self.assertIn(rule, css)
 
     def test_stylesheet_was_rebuilt_for_the_markup(self):
         # The image does not build the CSS: a class used in the page and missing

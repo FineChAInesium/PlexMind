@@ -101,12 +101,14 @@ Everything runs on this server unless you switch a job to a cloud AI. **Settings
 | Recommendations | Needs no GPU and waits for none. | Titles that user watched, their likes, dislikes and notes on earlier picks, and the unwatched library titles to choose from, with genres and ratings. No account names. |
 | Subtitle translation | Takes no GPU lock and does not start llama.cpp, so a recommendation batch on llama.cpp can run beside it. It still does not run beside transcription or maintenance. | The subtitle lines, and what Plex says about the film or episode: title, plot summary, genres and character names. |
 
-Transcription (Whisper) and the Model Trial always run on this server.
+Transcription is listed on the card too, as Local only. It always runs on this server, as do subtitle re-time and the Model Trial: they need the audio and Whisper's timing of every line, and a cloud LLM or the agent works on text.
+
+Below the switches the card has one box for each service a job can go to, and each box says which jobs are set to it: **Cloud**, a provider's API that you pay per use with your own key, and **Agent** (next section), Google's Antigravity on your own plan, with no API key.
 
 - Any provider with an OpenAI-compatible chat API works: the address is its base URL, usually ending in `/v1`.
 - The key is kept in `data/llm_cloud.json`, readable by PlexMind only, and is never shown again; the page shows its last four characters. Leave the key field empty to keep it.
 - A key belongs to the address it was entered for. Changing the address to another host asks for that host's key.
-- **Test** asks the provider whether the address, key and model work, without saving.
+- **Test the address and key** asks the provider whether the address, key and model work, without saving.
 - A change needs no restart: recommendations follow at the next request or batch, translation at its next run. A job that is running finishes where it started.
 - `LLM_API_KEY`, `LLM_API_URL` and `LLM_MODEL` do the same from `.env`; a value saved on the dashboard wins. With only the variables set, recommendations go to the cloud API and translation stays local.
 - When the provider rejects the key, has no credit left or keeps answering with a rate limit, a translation run stops and says so in its log; the files it had not finished are not marked failed.
