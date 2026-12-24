@@ -5,6 +5,8 @@ on:
     branches: [main]
     paths:
       - 'plexmind/app/static/index.html'
+      - 'plexmind/app/static/css/styles.css'
+      - '.github/workflows/pages.yml'
   workflow_dispatch:
 
 permissions:
@@ -27,9 +29,14 @@ jobs:
 
       - name: Prepare demo page
         run: |
-          mkdir -p _site
+          mkdir -p _site/static/css
+          # The page asks for /static/...; the demo is served from /PlexMind/,
+          # so its files go beside it and are asked for by a relative address.
+          cp plexmind/app/static/css/styles.css _site/static/css/
+          cp plexmind/app/static/icon.png _site/static/
           # Inject a demo-mode banner into the dashboard
-          sed 's|</head>|<script>window.__PLEXMIND_DEMO__=true;</script></head>|' \
+          sed -e 's|</head>|<script>window.__PLEXMIND_DEMO__=true;</script></head>|' \
+              -e 's|="/static/|="static/|g' \
             plexmind/app/static/index.html > _site/index.html
 
       - uses: actions/configure-pages@983d7736d9b0ae728b81ab479565c72886d7745b # v5

@@ -1522,12 +1522,23 @@ async def trending(
 import os as _os
 _static_dir = _os.path.join(_os.path.dirname(__file__), "static")
 _no_gui = os.getenv("PLEXMIND_NO_GUI", "").lower() in ("1", "true", "yes")
+class _CheckedStaticFiles(StaticFiles):
+    """Dashboard files the browser asks about before reusing its copy (a 304
+    when unchanged). Without this a browser keeps a stylesheet for a share of
+    its age, and an upgrade shows the new page with the old styles."""
+
+    async def get_response(self, path, scope):
+        response = await super().get_response(path, scope)
+        response.headers.setdefault("Cache-Control", "no-cache")
+        return response
+
+
 if not _no_gui and _os.path.isdir(_static_dir):
-    app.mount("/static", StaticFiles(directory=_static_dir), name="static")
+    app.mount("/static", _CheckedStaticFiles(directory=_static_dir), name="static")
 
     @app.get("/", include_in_schema=False)
     async def dashboard():
-        return FileResponse(_os.path.join(_static_dir, "index.html"))
+        return FileResponse(_os.path.join(_static_dir, "index.html"), headers={"Cache-Control": "no-cache"})
 
     @app.get("/favicon.ico", include_in_schema=False)
     async def favicon():
