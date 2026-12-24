@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v1.0.10 - 2026-12-23
 
 - Subtitle re-time: a subtitle in a language the video has no audio for, timed on its own, is no longer just reported. It is lined up with a subtitle of the same video that the speech has confirmed (one found in step, or one re-timed in the same run), by timing alone. Translators break their lines at the same pauses, so most lines of two subtitles of one video start and end together, whatever the languages. The offsets that put the most line starts and ends on the other subtitle's are found for the whole file, each stretch of lines then takes the one it follows, and the frame rate (25, 24 or 23.976) that explains the file best is used. No words are compared and nothing more is asked of Whisper.
   - The same care as before: the original goes to `quarantine/retime-backups` first; nothing is written when every line is within a second of where it belongs; lines for a part the video lacks (a recap, a credits card) are left out; the watermark line stays; the subtitle it is lined up with is not changed by this.
