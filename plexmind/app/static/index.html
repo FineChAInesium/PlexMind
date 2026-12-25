@@ -144,7 +144,7 @@
             <div class="p-2 rounded-lg bg-slate-900 border border-slate-800 shrink-0"><i data-lucide="mic" class="w-4 h-4 text-violet-400"></i></div>
             <div class="min-w-0 flex-1">
               <div class="flex items-center justify-between gap-2">
-                <span class="text-xs text-slate-400 shrink-0">Whisper</span>
+                <span id="whisper-title" class="text-xs text-slate-400 shrink-0">Whisper</span>
                 <span class="flex items-center gap-1.5 min-w-0"><span id="whisper-dot" class="w-2.5 h-2.5 rounded-full bg-slate-600"></span><span id="whisper-status" class="text-[11px] text-slate-400 truncate">—</span></span>
               </div>
               <div id="whisper-label" class="text-sm font-semibold mt-0.5 truncate">—</div>
@@ -184,7 +184,7 @@
             <div id="stat-users" class="text-2xl font-semibold">—</div>
           </div>
           <div class="rounded-xl bg-slate-800/40 border border-slate-700/60 px-4 py-3 flex items-center justify-between gap-3">
-            <div class="min-w-0"><div class="text-xs text-slate-400">Videos transcribed</div><div class="text-[11px] text-slate-500 truncate">Subtitles made with Whisper, all time</div></div>
+            <div class="min-w-0"><div class="text-xs text-slate-400">Videos transcribed</div><div id="dash-tx-sub" class="text-[11px] text-slate-500 truncate">Subtitles made with Whisper, all time</div></div>
             <div id="dash-tx" class="text-2xl font-semibold">—</div>
           </div>
           <div class="rounded-xl bg-slate-800/40 border border-slate-700/60 px-4 py-3 flex items-center justify-between gap-3">
@@ -292,11 +292,16 @@
               <h3 class="font-semibold mb-4">Transcription Settings</h3>
               <div class="space-y-4">
                 <div>
-                  <label class="text-xs text-slate-400 mb-1.5 block">Available local Whisper model</label>
+                  <label id="whisper-model-label" class="text-xs text-slate-400 mb-1.5 block">Available local Whisper model</label>
                   <select id="whisper-model" disabled class="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2.5 text-sm text-slate-400 cursor-default">
                     <option>Checking local cache…</option>
                   </select>
                   <p id="whisper-model-note" class="text-xs text-slate-500 mt-1.5">Only models already downloaded on this machine are shown.</p>
+                </div>
+                <div id="speech-router-row" class="hidden">
+                  <p class="text-xs text-slate-400 mb-1.5">Speech model by language</p>
+                  <div id="speech-router-list" class="rounded-xl bg-slate-950 border border-slate-800 px-3 py-2 text-sm space-y-1"></div>
+                  <p class="text-xs text-slate-500 mt-1.5">The speech router is on. It picks the model from the language of each video's audio.</p>
                 </div>
                 <div class="rounded-xl bg-slate-900 border border-slate-700 p-3 text-xs text-slate-400">
                   <i data-lucide="info" class="w-3.5 h-3.5 inline mr-1 text-violet-400"></i>
@@ -993,6 +998,43 @@ function updateScriptStatsUI(stats) {
   document.getElementById('dash-tl').textContent = fmtCount(tl.processed);
 }
 
+// The optional speech router: which language goes to which speech model.
+// health.whisper.router is { routes: { en: 'cohere', … }, whisper_model, running }
+// while it is on, and null while Whisper does everything.
+const SPEECH_MODEL_NAMES = { cohere: ['Cohere', 'Cohere Transcribe 2'], qwen: ['Qwen', 'Qwen3-ASR 1.7B'] };
+
+function speechLanguageName(code) {
+  try { return new Intl.DisplayNames(['en'], { type: 'language' }).of(code) || code; } catch { return code; }
+}
+
+// [language, model] pairs, the languages left to Whisper last; short names for the tile.
+function speechRoutes(router, full) {
+  const pairs = Object.entries(router?.routes || {}).map(([code, engine]) =>
+    [speechLanguageName(code), (SPEECH_MODEL_NAMES[engine] || [engine, engine])[full ? 1 : 0]]);
+  pairs.push(full ? ['Every other language', `Whisper ${router?.whisper_model || ''}`.trim()] : ['the rest', 'Whisper']);
+  return pairs;
+}
+
+function renderSpeechRouter(router) {
+  document.getElementById('speech-router-row').classList.toggle('hidden', !router);
+  document.getElementById('whisper-model-label').textContent = router ? 'Whisper model, for every other language' : 'Available local Whisper model';
+  const list = document.getElementById('speech-router-list');
+  list.textContent = '';
+  if (!router) return;
+  for (const [language, model] of speechRoutes(router, true)) {
+    const line = document.createElement('div');
+    line.className = 'flex items-center justify-between gap-3';
+    const name = document.createElement('span');
+    name.className = 'text-slate-400';
+    name.textContent = language;
+    const value = document.createElement('span');
+    value.className = 'text-slate-200 text-right';
+    value.textContent = model;
+    line.append(name, value);
+    list.appendChild(line);
+  }
+}
+
 function updateHealthUI(h) {
   // API reachability comes from the dependency-free /health/live probe. A slow or
   // degraded sidecar health response must not make the API itself look offline.
@@ -1061,8 +1103,16 @@ function updateHealthUI(h) {
   const whisperStarting = whisper?.state === 'starting';
   document.getElementById('whisper-dot').className = `w-2.5 h-2.5 rounded-full ${whisperOk ? 'bg-emerald-500 shadow-[0_0_10px_rgba(16,185,129,.5)]' : whisperStandby ? 'bg-slate-500' : whisperStarting ? 'bg-amber-500 animate-pulse' : whisper ? 'bg-red-500' : 'bg-amber-500'}`;
   document.getElementById('whisper-status').textContent = whisperOk ? 'Ready' : whisperStandby ? 'Standby' : whisperStarting ? 'Starting' : whisper ? 'Fault' : 'Not checked';
-  document.getElementById('whisper-label').textContent = 'Whisper ASR';
-  document.getElementById('whisper-sub').textContent = !whisper ? 'Not checked yet'
+  // With the speech router on, the tile names the model each language goes to.
+  const speechRouter = whisper?.router || null;
+  renderSpeechRouter(speechRouter);
+  document.getElementById('whisper-title').textContent = speechRouter ? 'Speech' : 'Whisper';
+  document.getElementById('whisper-label').textContent = speechRouter ? 'Speech router' : 'Whisper ASR';
+  document.getElementById('dash-tx-sub').textContent = speechRouter ? 'Subtitles made from speech, all time' : 'Subtitles made with Whisper, all time';
+  const whisperSub = document.getElementById('whisper-sub');
+  whisperSub.title = speechRouter ? speechRoutes(speechRouter, true).map(([language, model]) => `${language}: ${model}`).join('\n') : '';
+  whisperSub.textContent = !whisper ? 'Not checked yet'
+    : speechRouter && (whisperOk || whisperStandby) ? speechRoutes(speechRouter, false).map(([language, model]) => `${language}: ${model}`).join(' · ')
     : whisperOk ? `Reachable at ${whisper.url || 'configured URL'}`
     : whisperStandby ? 'Starts when transcription runs'
     : whisperStarting ? 'Container is up; waiting for the service'
@@ -2412,7 +2462,14 @@ document.addEventListener('DOMContentLoaded', async () => {
       starts.forEach(button => { button.disabled = !usable; button.classList.toggle('opacity-50', !usable); });
       WHISPER_READY = usable;
       renderTasks();
-      note.textContent = usable
+      // With the speech router on, Whisper's model is the router's own setting.
+      const speechRouter = data.router || null;
+      renderSpeechRouter(speechRouter);
+      note.textContent = speechRouter && (usable || data.models?.length)
+        ? (usable
+          ? `${data.configured_model} is downloaded and is the Whisper model the speech router uses.`
+          : `Model mismatch: PlexMind expects ${data.configured_model || 'unknown'}, the speech router has ${data.actual_sidecar_model || 'unknown'}. Set ASR_WHISPER_MODEL on the router's container to match.`)
+        : usable
         ? `${data.configured_model} is downloaded and matches the ${data.sidecar_state || 'configured'} Whisper sidecar.`
         : (data.models?.length
           ? `Model mismatch: desired ${data.configured_model || 'unknown'}, sidecar ${data.actual_sidecar_model || 'unknown'}. Transcription uses the sidecar's model until Whisper is recreated with ASR_MODEL set; transcription.`

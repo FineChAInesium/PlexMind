@@ -212,7 +212,7 @@ What to know before switching it on:
 - **Speed.** Cohere is several times faster than Whisper turbo (a 22-minute episode in 20 seconds against 76). Qwen is somewhat slower (a 47-minute episode in under 4 minutes against 3).
 - **Timing of Chinese lines.** Qwen's text is better than Whisper's; its line ends are its weaker side. About one in five was more than half a second off in our tests. The aligner sometimes stretches one word over the silence next to it; the router shortens such a word before it cuts the lines. It also now and then leaves the first or last character of a sentence in the middle of a pause, where it would show as a line of one character while nobody speaks. A line of one to three characters that stands at least 1.5 seconds from the lines on both sides, with no voice heard at its moment, goes back to the sentence the punctuation says it belongs to; a lone sound ("mm", "ah") with no voice at its moment is left out. A lone word that is a sentence or a clause of its own stays where it is, and so does one close to other speech: the voice detector misses some short, quiet words that were really said. In our test episode this took the lines of one to three characters that the human subtitle has nothing near from 37 to 10.
 - **A stretch with no lines.** A model now and then passes over a stretch of talk. A voice detector (on the CPU) checks every stretch of 30 seconds or more that got no line, and where it hears speech the router listens once more with the same model.
-- **Chinese is written in Simplified characters** by every one of these models.
+- **Chinese characters.** Every one of these models writes Simplified characters. PlexMind then puts the transcript into the characters you chose, as it does after Whisper: see [Chinese: Traditional or Simplified](#chinese-traditional-or-simplified).
 - Cohere and Qwen return words with times, not subtitle lines. The router cuts the lines: at sentence ends, at pauses, and before a line grows too long. PlexMind's own clean-up and line formatting then run as they do after Whisper.
 - If a model's folder is missing or a model cannot start, Whisper answers instead and the router's log says so.
 - The router downloads nothing. It runs as an ordinary user with no capabilities, reads its models read-only, and gets no Docker socket, no media and none of PlexMind's data: PlexMind sends it the audio.
@@ -249,6 +249,8 @@ Set it up:
 
    Where PlexMind reaches its other containers by the server's address and a port, give the router one too (`-p 9002:9000` in place of `--network`) and set `ASR_ROUTER_URL=http://<server-ip>:9002/asr` in step 3. Like Whisper, the router has no key of its own: keep that port on your LAN.
 3. Set `ASR_ROUTER=1` for PlexMind (`.env` with Compose, a variable on the container on Unraid) and recreate the PlexMind container. If you set `PLEXMIND_ALLOWED_CONTAINERS` yourself, the router's name is added to it.
+
+The dashboard then shows the router in Whisper's place: the speech tile reads **Speech router** and names the model each language goes to, and **Transcribe > Transcription Settings** lists them, with the Whisper model the router uses for everything else.
 
 To go back, set `ASR_ROUTER=0` and recreate PlexMind. The Whisper container and its settings are never changed.
 

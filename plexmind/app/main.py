@@ -80,7 +80,7 @@ from slowapi import Limiter, _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
 from slowapi.util import get_remote_address
 
-from app import cache, llama_lifecycle, llm_client, model_advisor, model_trial, plex_auth, plex_client, plex_sync, recommender, scheduler, tmdb_client, whisper_models, recommendation_jobs
+from app import cache, llama_lifecycle, llm_client, model_advisor, model_trial, plex_auth, plex_client, plex_sync, recommender, scheduler, speech_router, tmdb_client, whisper_models, recommendation_jobs
 
 # ---------------------------------------------------------------------------
 # Startup
@@ -613,6 +613,10 @@ async def _whisper_health() -> dict:
     container_name = os.getenv("WHISPER_CONTAINER_NAME", "whisper-asr-webservice")
     container_state = "unknown"
     actual_model = None
+    # With the speech router on (ASR_ROUTER=1) the supervisor has put its
+    # address and container here in Whisper's place. "router" then says which
+    # language goes to which speech model; it is None while Whisper does it all.
+    router = speech_router.describe() if speech_router.enabled() else None
     broker_url = os.getenv("DOCKER_BROKER_URL", "")
     broker_token = os.getenv("PLEXMIND_BROKER_TOKEN", "")
     if broker_url:
@@ -623,14 +627,20 @@ async def _whisper_health() -> dict:
                     payload = inspect.json()
                     state = payload.get("State") or {}
                     container_state = "running" if state.get("Running") else "standby" if state.get("Status") in ("created", "exited") else "fault"
-                    for item in (payload.get("Config") or {}).get("Env", []):
-                        if item.startswith("ASR_MODEL="):
-                            actual_model = item.split("=", 1)[1]
-                            break
+                    env = (payload.get("Config") or {}).get("Env") or []
+                    if router is not None:
+                        # The router's Whisper model is ASR_WHISPER_MODEL, turbo when unset.
+                        router = speech_router.describe(env)
+                        actual_model = router["whisper_model"]
+                    else:
+                        for item in env:
+                            if item.startswith("ASR_MODEL="):
+                                actual_model = item.split("=", 1)[1]
+                                break
         except Exception:
             pass
     if container_state == "standby":
-        return {"ready": False, "state": "standby", "url": url, "actual_model": actual_model}
+        return {"ready": False, "state": "standby", "url": url, "actual_model": actual_model, "router": router}
 
     base_url = url[:-4] if url.endswith("/asr") else url.rstrip("/")
     probes = [base_url or url, url]
@@ -639,16 +649,22 @@ async def _whisper_health() -> dict:
         try:
             async with httpx.AsyncClient(timeout=5.0, follow_redirects=False) as client:
                 res = await client.get(probe)
+            if router is not None and res.status_code == 200:
+                try:
+                    router = speech_router.with_answer(router, res.json())
+                except ValueError:
+                    pass
             return {
                 "ready": res.status_code < 500,
                 "url": url,
                 "status_code": res.status_code,
                 "state": "ready" if res.status_code < 500 else "fault",
                 "actual_model": actual_model,
+                "router": router,
             }
         except Exception as exc:
             last_error = str(exc)
-    return {"ready": False, "state": "starting" if container_state == "running" else "fault", "url": url, "actual_model": actual_model, "error": last_error or "unreachable"}
+    return {"ready": False, "state": "starting" if container_state == "running" else "fault", "url": url, "actual_model": actual_model, "router": router, "error": last_error or "unreachable"}
 
 
 @app.get("/health/live")
@@ -975,6 +991,8 @@ async def available_whisper_models():
     sidecar = await _whisper_health()
     inventory["actual_sidecar_model"] = sidecar.get("actual_model")
     inventory["sidecar_state"] = sidecar.get("state")
+    # Not None while the speech router is on: {language: model} and the like.
+    inventory["router"] = sidecar.get("router")
     inventory["ready_for_start"] = bool(
         inventory.get("configured_model")
         and sidecar.get("actual_model") == inventory.get("configured_model")

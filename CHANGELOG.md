@@ -2,15 +2,19 @@
 
 ## v1.0.20 - 2026-12-25
 
-- **Speech router (optional, off by default).** A new container that takes the Whisper service's place and picks the speech model by the language of the audio: English goes to Cohere Transcribe 2, Chinese to Qwen3-ASR 1.7B with its aligner, and everything else (other languages, speech translated into English, naming the language of an untagged track) stays on Whisper. PlexMind already sends the language with each request, so the model is chosen per file with nothing to set.
+- **Speech router (optional, off unless you switch it on).** A new container that takes the Whisper service's place and picks the speech model by the language of the audio: English goes to Cohere Transcribe 2, Chinese to Qwen3-ASR 1.7B with its aligner, and everything else (other languages, speech translated into English, naming the language of an untagged track) stays on Whisper. PlexMind already sends the language with each request, so the model is chosen per file with nothing to set.
   - Why these two: against subtitles people made, Cohere's English differed in 11.6% of the words where Whisper turbo's differed in 15.4% (12 titles), and Qwen's Chinese had 12.3% of its characters wrong where Whisper turbo's had 22.9% (5 episodes).
   - It answers the way the Whisper service does, so transcription, the sync check and re-time use it unchanged. Requests left with Whisper run on the same engine, model and settings as the Whisper service's defaults.
   - `ASR_ROUTER=1` on PlexMind switches it on; `ASR_ROUTER=0` goes back. The Whisper container is never changed.
   - The router loads a model when it is first needed, unloads it after ten idle minutes, and keeps the models inside the GPU's memory: Cohere and Whisper share a 12 GB card, Qwen takes it alone.
   - It cuts subtitle lines from the words and times the two new models return, puts right a word the aligner stretched over a silence, and listens a second time to a long stretch where a voice detector hears speech and no line came back.
   - A lone character the aligner timed in the middle of a pause no longer flashes up as a line of its own: where it stands alone and the voice detector hears nobody at that moment, it goes back to the sentence it opens or closes, and a lone sound ("mm", "ah") nobody is heard making is left out.
-  - It downloads nothing, runs as an ordinary user with no capabilities, and gets no Docker socket, no media and none of PlexMind's data. The models are yours to download (about 10 GB); the image is built from `Dockerfile.asr` (about 9 GB).
-  - Set-up, limits and settings: "Speech router" in `docs/CONFIGURATION.md`.
+  - The dashboard shows it. With the router on, the speech tile reads **Speech router** and names the model each language goes to, and **Transcribe > Transcription Settings** lists them. With it off, the dashboard is as it was.
+  - Chinese it transcribes is put into the characters you chose (Traditional or Simplified), as after Whisper.
+  - It downloads nothing, runs as an ordinary user with no capabilities, and gets no Docker socket, no media and none of PlexMind's data. The models are yours to download (about 10 GB), and you build the image yourself from `Dockerfile.asr` (about 9 GB): none is published.
+  - It is a first version, tested on one server. Set-up, limits and settings: "Speech router" in `docs/CONFIGURATION.md`.
+- Nothing changes for an install that leaves the router off: the same one container, and Whisper as before.
+- The README is shorter, and says how PlexMind sits beside Bazarr. The full accuracy figures moved to `docs/ACCURACY.md`.
 
 ## v1.0.19 - 2026-12-25
 
