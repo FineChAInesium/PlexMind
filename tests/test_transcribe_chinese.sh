@@ -113,4 +113,23 @@ run_case saved CHINESE_SCRIPT=traditional
 grep -qF "$SIMPLIFIED" "$OUT" || fail "saved: the choice saved on the Translate page did not win"
 if grep -q 'put into' "$LOG"; then fail "saved: a file already in the chosen characters was rewritten"; fi
 
+# The confidence check listens to 30 seconds again and compares the words with
+# the subtitle. The subtitle may be in Traditional characters while the model
+# writes Simplified ones: the same words must still count as the same words.
+CONF="$TEMP_ROOT/confidence"; mkdir -p "$CONF/data"
+touch "$CONF/Talk.mkv"
+for i in 1 2 3 4 5 6; do
+    printf '%d\n00:05:%02d,000 --> 00:05:%02d,000\n我們第%d次來這裡說話。\n\n' "$i" $((i * 2)) $((i * 2 + 1)) "$i"
+done > "$CONF/Talk.zh.srt"
+score=$(
+    export PATH="$TEMP_ROOT/bin:$PATH" DATA_DIR="$CONF/data" LOG_FILE="$CONF/lib.log" WHISPER_API_URL=http://whisper.test/asr
+    source "$ROOT_DIR/scripts/lib.sh"
+    score_confidence "$CONF/Talk.mkv" "$CONF/Talk.zh.srt" zh | awk '/^[0-9]+$/ { v=$0 } END { print v }'
+)
+if [ "$have_converter" = 1 ]; then
+    [ "${score:-0}" -ge 90 ] || fail "confidence: a Traditional subtitle scored ${score:-nothing}/100 against the same words in Simplified characters"
+else
+    [ -n "$score" ] || fail "confidence: no score without the converter"
+fi
+
 echo "transcribe chinese characters tests passed (converter: $have_converter)"

@@ -46,6 +46,62 @@ has_full_subtitle "$V" || fail "an untagged Movie.srt was not counted"
 rm -f "$V.srt"; touch "$V.es-MX.srt"
 has_full_subtitle "$V" || fail "a regional language tag was not counted"
 
+# --- A subtitle in the language of the audio settles a video ---
+S="$TEMP_ROOT/settle"; mkdir -p "$S"
+E="$S/Episode"; printf 'a video' > "$E.mkv"
+tagged() { FAKE_STREAMS="{\"streams\":[$(stream 1 1 "$1")]}"; }
+touch "$E.zh.srt"
+tagged chi
+transcript_settled "$E.mkv" "$E" || fail "a Chinese transcript beside Chinese-tagged audio did not settle the video"
+tagged eng
+transcript_settled "$E.mkv" "$E" && fail "a Chinese subtitle settled a video with English audio"
+
+# A track without a tag: nothing is known until a run has listened to it.
+tagged und
+transcript_settled "$E.mkv" "$E" && fail "an untagged track was taken to be Chinese without listening"
+[ -z "$(heard_audio_language "$E.mkv")" ] || fail "a language was reported before any was heard"
+remember_audio_language "$E.mkv" zh
+[ "$(heard_audio_language "$E.mkv")" = zh ] || fail "the language heard in an untagged track was not remembered"
+transcript_settled "$E.mkv" "$E" || fail "the transcript of an untagged Chinese track did not settle the video: it would be transcribed again every night"
+# The same holds for a tag no language code is known for.
+tagged qaa
+transcript_settled "$E.mkv" "$E" || fail "what was heard did not count for a track with an unusable tag"
+tagged und
+# Only a subtitle in that language counts.
+rm -f "$E.zh.srt"; touch "$E.es.srt"
+transcript_settled "$E.mkv" "$E" && fail "a Spanish subtitle settled a video whose untagged audio is Chinese"
+touch "$E.en.srt"
+transcript_settled "$E.mkv" "$E" || fail "an English subtitle did not settle the video"
+rm -f "$E.es.srt" "$E.en.srt"; touch "$E.zh.srt"
+
+# One line per video, also for a name full of punctuation; a second language replaces the first.
+remember_audio_language "$E.mkv" zh
+ODD="$S/It's a [Show] - S01E01 (2026) & more"; printf 'x' > "$ODD.mkv"
+remember_audio_language "$ODD.mkv" ko
+[ "$(heard_audio_language "$ODD.mkv")" = ko ] || fail "a video name with punctuation was not remembered"
+[ "$(heard_audio_language "$E.mkv")" = zh ] || fail "remembering a second video lost the first"
+[ "$(wc -l < "$(audio_language_file)")" -eq 2 ] || fail "expected one line per video: $(cat "$(audio_language_file)")"
+remember_audio_language "$ODD.mkv" ja
+[ "$(heard_audio_language "$ODD.mkv")" = ja ] || fail "a language heard later did not replace the earlier one"
+[ "$(wc -l < "$(audio_language_file)")" -eq 2 ] || fail "a video was listed twice: $(cat "$(audio_language_file)")"
+
+# Nothing but a language code is stored, and a name that cannot sit on one line is left out.
+remember_audio_language "$ODD.mkv" 'zh; rm'
+remember_audio_language "$ODD.mkv" ''
+[ "$(heard_audio_language "$ODD.mkv")" = ja ] || fail "a value that is no language code was stored"
+TAB="$S/a"$'\t'"b.mkv"; printf 'x' > "$TAB"
+remember_audio_language "$TAB" zh
+[ -z "$(heard_audio_language "$TAB")" ] || fail "a name with a tab in it was stored"
+[ -z "$(heard_audio_language "$S/Missing.mkv")" ] || fail "a missing video was reported as heard"
+# A damaged line is passed over.
+printf 'not a line\n\t\t\n7\tZH!\t%s\n' "$E.mkv" >> "$(audio_language_file)"
+[ "$(heard_audio_language "$E.mkv")" = zh ] || fail "a damaged line hid what was heard"
+
+# Another file under the same name is listened to again.
+printf 'a different, longer video' > "$E.mkv"
+[ -z "$(heard_audio_language "$E.mkv")" ] || fail "a replaced video kept the language of the old one"
+transcript_settled "$E.mkv" "$E" && fail "a replaced video with an untagged track counted as done without listening"
+
 # --- A subtitle's video is found whatever the extension's case ---
 touch "$TEMP_ROOT/Show.S01E01.MKV" "$TEMP_ROOT/Show.S01E01.nfo"
 [ "$(video_for_subtitle "$TEMP_ROOT" Show.S01E01)" = "$TEMP_ROOT/Show.S01E01.MKV" ] || fail "video for a subtitle not found"

@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- **A foreign-language video whose audio track has no language tag is no longer transcribed again every night.** Nothing in such a file says what is spoken, so a transcript in the language PlexMind heard never counted as done: the video came back on every run and was transcribed over the subtitle already there (seen on one library: the same 15 Chinese episodes each night, about an hour of GPU time). PlexMind now remembers what it heard (`data/audio_languages.tsv`, one line per video), and a subtitle in that language settles the video.
+  - The first run after the update listens to each such video once more (five short samples), finds the subtitle beside it, leaves it alone and remembers. Later runs send nothing.
+  - A subtitle somebody else made in that language is kept the same way; it used to be replaced by a new transcript.
+  - A different file under the same name is listened to again.
+- **The confidence score of a Chinese transcript compares like with like.** The check listens to 30 seconds again and compares the words with the subtitle. Since 1.0.19 a Chinese transcript may be put into Traditional characters while the speech model writes Simplified ones, so the same words counted as different words: on fifteen good transcripts a word-for-word match could score 32 out of 100 at best for the middle one, and most ended on the neutral 50 the check gives when it finds nothing to compare. Both sides are now read in one set of characters first.
+
 ## v1.0.20 - 2026-12-25
 
 - **Speech router (optional, off unless you switch it on).** A new container that takes the Whisper service's place and picks the speech model by the language of the audio: English goes to Cohere Transcribe 2, Chinese to Qwen3-ASR 1.7B with its aligner, and everything else (other languages, speech translated into English, naming the language of an untagged track) stays on Whisper. PlexMind already sends the language with each request, so the model is chosen per file with nothing to set.

@@ -557,6 +557,17 @@ PYEOF
                 done
                 if [ "$FOREIGN_VOTES" -ge 2 ] && [ "$FOREIGN_VOTES" -gt "$ENGLISH_VOTES" ]; then
                     log "Verdict: FOREIGN [${DETECTED_FOREIGN_LANG}]"; PROCESSING_MODE="FOREIGN"
+                    # The track has no tag, so only listening tells what is
+                    # spoken. Remember it: a subtitle in that language then
+                    # settles the video, on this run and on every later one.
+                    # (It used to be transcribed again each night, over the
+                    # subtitle that was already there.)
+                    remember_audio_language "$VIDEO_FILE" "$DETECTED_FOREIGN_LANG"
+                    if has_subtitle_in "${DIR_PATH}/${BASENAME_NO_EXT}" "$DETECTED_FOREIGN_LANG"; then
+                        log "SKIP: ${BASENAME_WITH_EXT} already has a ${DETECTED_FOREIGN_LANG} subtitle beside it; its untagged audio is ${DETECTED_FOREIGN_LANG}, remembered for later runs."
+                        rm -f "$FAILED_MARKER_FILE"
+                        SKIPPED_EXISTING=$((SKIPPED_EXISTING+1)); return
+                    fi
                 else
                     log "Verdict: ENGLISH"
                 fi

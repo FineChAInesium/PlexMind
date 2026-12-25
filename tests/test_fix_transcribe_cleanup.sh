@@ -117,6 +117,45 @@ profiles=$(grep -c '^profile ' "$RUN/curl.log") || true
 grep -q -- '^profile .* --connect-timeout 30 --max-time 300 ' "$RUN/curl.log" || fail "profiler request has no curl timeouts"
 assert_whisper_stopped_before_report "$RUN" "normal run"
 
+# --- The transcript of an untagged foreign track is final ---
+# Nothing in the file says what is spoken, so the run that listened records it.
+# Without that the video was transcribed again on every later run.
+grep -q "$(printf '\tja\t')${RUN}/movies/Film/Film.mkv\$" "$RUN/data/audio_languages.tsv" \
+    || fail "the language heard in an untagged track was not recorded: $(cat "$RUN/data/audio_languages.tsv" 2>&1)"
+first_transcript=$(cksum < "$RUN/movies/Film/Film.ja.srt")
+: > "$RUN/curl.log"
+run_transcribe "$RUN"
+[ "$rc" -eq 0 ] || fail "the second run exited $rc"
+if grep -qE '^profile |output=srt' "$RUN/curl.log"; then
+    fail "a video with an untagged foreign track was listened to or transcribed again on the next run: $(cat "$RUN/curl.log")"
+fi
+[ "$(cksum < "$RUN/movies/Film/Film.ja.srt")" = "$first_transcript" ] || fail "the transcript was rewritten on the next run"
+grep -qF 'LIBRARY: 2 videos, 0 pending' "$RUN/data/transcription.log" || fail "the settled video still counted as pending"
+
+# --- A library that was caught in that loop, or a subtitle somebody else made ---
+# The first run listens, finds the subtitle already there in that language,
+# leaves it alone and remembers; the next run sends nothing.
+RUN="$TEMP_ROOT/already"
+mkdir -p "$RUN/movies/Film" "$RUN/tv" "$RUN/data"
+touch "$RUN/movies/Film/Film.mkv"
+printf '1\n00:00:01,000 --> 00:00:02,000\nA line somebody wrote.\n' > "$RUN/movies/Film/Film.ja.srt"
+run_transcribe "$RUN"
+[ "$rc" -eq 0 ] || fail "the run over an existing foreign subtitle exited $rc"
+[ "$(grep -c '^profile ' "$RUN/curl.log")" = 5 ] || fail "the untagged track was not listened to once: $(cat "$RUN/curl.log")"
+if grep -q 'output=srt' "$RUN/curl.log"; then fail "a video was transcribed over the subtitle already beside it"; fi
+grep -qF 'A line somebody wrote.' "$RUN/movies/Film/Film.ja.srt" || fail "the subtitle already beside the video was replaced"
+grep -qF 'SKIP: Film.mkv already has a ja subtitle beside it' "$RUN/data/transcription.log" || fail "the skip was not logged"
+: > "$RUN/curl.log"
+run_transcribe "$RUN"
+[ "$rc" -eq 0 ] || fail "the run after the language was remembered exited $rc"
+if grep -qE '^profile |output=srt' "$RUN/curl.log"; then fail "a remembered video was listened to again: $(cat "$RUN/curl.log")"; fi
+# Another file under the same name is listened to again; the subtitle stays.
+printf 'a different cut of the film' > "$RUN/movies/Film/Film.mkv"
+: > "$RUN/curl.log"
+run_transcribe "$RUN"
+[ "$(grep -c '^profile ' "$RUN/curl.log")" = 5 ] || fail "a replaced video was not listened to again"
+grep -qF 'A line somebody wrote.' "$RUN/movies/Film/Film.ja.srt" || fail "the subtitle beside a replaced video was replaced"
+
 # --- Stopped run: SIGTERM mid-upload, then a repeated Stop during cleanup ---
 RUN="$TEMP_ROOT/stopped"
 mkdir -p "$RUN/movies/Film" "$RUN/tv" "$RUN/data"

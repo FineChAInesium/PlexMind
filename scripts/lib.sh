@@ -217,16 +217,57 @@ has_subtitle_in() {
     return 1
 }
 
+# --- WHAT WAS HEARD IN AN UNTAGGED TRACK ---
+# An audio track without a language tag says nothing about what is spoken;
+# transcription finds out by listening (the language profiler). That answer is
+# kept in DATA_DIR/audio_languages.tsv, one "<bytes>\t<language>\t<video>" line
+# per video, so transcript_settled can use it on later runs. Without it a
+# Chinese episode with an untagged track never counted as done and was
+# transcribed again every night.
+audio_language_file() { printf '%s' "${DATA_DIR:-/app/data}/audio_languages.tsv"; }
+
+# Prints the language an earlier run heard in VIDEO, or nothing. The size is
+# part of the answer: a different file under the same name is listened to again.
+heard_audio_language() {
+    local video="$1" file size
+    file="$(audio_language_file)"
+    [ -s "$file" ] || return 0
+    size=$(stat -c%s "$video" 2>/dev/null) || return 0
+    HEARD_VIDEO="$video" HEARD_SIZE="$size" awk -F'\t' '
+        $3 == ENVIRON["HEARD_VIDEO"] && $1 == ENVIRON["HEARD_SIZE"] && $2 ~ /^[a-z][a-z][a-z]?$/ { lang = $2 }
+        END { if (lang != "") print lang }' "$file" 2>/dev/null || true
+}
+
+# Records that LANG is spoken in VIDEO. One line per video; a path that would
+# not fit on a line of its own (a tab or a line break in it) is not recorded.
+remember_audio_language() {
+    local video="$1" lang="$2" file size tmp
+    [[ "$lang" =~ ^[a-z]{2,3}$ ]] || return 0
+    case "$video" in *$'\t'*|*$'\n'*) return 0 ;; esac
+    file="$(audio_language_file)"
+    size=$(stat -c%s "$video" 2>/dev/null) || return 0
+    [ "$(heard_audio_language "$video")" = "$lang" ] && return 0
+    tmp="${file}.tmp.$$"
+    {
+        [ ! -f "$file" ] || HEARD_VIDEO="$video" awk -F'\t' '$3 != ENVIRON["HEARD_VIDEO"]' "$file"
+        printf '%s\t%s\t%s\n' "$size" "$lang" "$video"
+    } > "$tmp" 2>/dev/null && mv -f "$tmp" "$file" 2>/dev/null || rm -f "$tmp" 2>/dev/null
+    return 0
+}
+
 # True if transcription has nothing to add for VIDEO (path BASE without its
 # extension): an English or untagged subtitle beside it, or one in the
 # language of its audio. A subtitle in some other language (Bazarr's Spanish
 # on an English show) does not count: that left videos without English.
+# The language of the audio is its tag, or for a track without a usable tag
+# what an earlier run heard in it.
 transcript_settled() {
     local video="$1" base="$2" tag audio
     has_subtitle_in "$base" en && return 0
     has_full_subtitle "$base" || return 1   # nothing beside it at all
     read -r _ tag <<< "$(pick_audio_track "$video" < /dev/null)"
     audio=$(normalize_lang_code "${tag:--}")
+    [ -n "$audio" ] || audio=$(heard_audio_language "$video")
     [ -n "$audio" ] && [ "$audio" != "-" ] && [ "$audio" != "en" ] && has_subtitle_in "$base" "$audio"
 }
 
@@ -1429,8 +1470,30 @@ def normalize_text(text):
     return re.sub(r'\s+', ' ', text).strip()
 
 
+_ONE_SCRIPT = []
+
+
+def one_script(text):
+    """Chinese in one set of characters on both sides. The finished subtitle
+    may have been put into Traditional characters while the speech model
+    writes Simplified ones: compared as they are, the same words count as
+    different words and a good transcript scores as a poor one."""
+    if not CJK_RE.search(text):
+        return text
+    if not _ONE_SCRIPT:
+        try:
+            import opencc
+            _ONE_SCRIPT.append(opencc.OpenCC('tw2s').convert)
+        except Exception:        # no converter: compare as written
+            _ONE_SCRIPT.append(lambda value: value)
+    try:
+        return _ONE_SCRIPT[0](text)
+    except Exception:
+        return text
+
+
 def text_units(text):
-    text = normalize_text(text)
+    text = one_script(normalize_text(text))
     compact = re.sub(r'\s+', '', text)
     cjk = ''.join(ch for ch in compact if CJK_RE.match(ch))
     if len(cjk) >= 8:
