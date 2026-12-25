@@ -79,6 +79,8 @@ Values shown are the defaults.
 | `GPU_SAMPLE_INTERVAL_SECONDS` | Seconds between those readings. | `5` |
 | `SCRIPT_START_RATE_LIMIT` | Rate limit for script Start buttons. | `60/hour` |
 | `WHISPER_CONTAINER_NAME` | Exact dedicated Whisper container to manage. | `whisper-asr-webservice` in Compose |
+| `ASR_ROUTER` | `1` sends everything PlexMind asks of Whisper (transcription, the sync check, re-time) to the optional [speech router](#speech-router), which picks the speech model by the language of the audio. | `0` |
+| `ASR_CONTAINER_NAME` / `ASR_ROUTER_URL` | The router's container, which jobs then start and stop in place of Whisper's, and its `/asr` address. Set the address when the two containers are not on one Docker network. | `plexmind-asr` / `http://<container>:9000/asr` |
 | `LLAMA_CPP_CONTAINER_NAME` | Exact llama.cpp container identity when lifecycle management is enabled. | `llama-cpp` |
 | `MANAGE_LLAMA_CPP_CONTAINER` | Manage llama.cpp per translation job. Keep `0` for the shared recommendation service. | `0` |
 | `START_SIDECAR_CONTAINERS` | Start AI sidecars before script jobs. | `1` |
@@ -189,6 +191,79 @@ How it behaves:
 - New episodes come first. The redo pauses while less than the share kept free plus `AGENT_REDO_MARGIN_PCT` (20 points) of the 5-hour or weekly allowance is left: with 25% kept free, it works down to 45% and leaves the rest for new episodes and for you. Set the margin in PlexMind's environment.
 - A redo that fails leaves the translation that is there. It is tried again after `FAILED_RETRY_HOURS`, and its marker is kept under `data/translation_redo/`, not in the library.
 - Without Plex, "what people watch next" is not known and nothing is redone; the whole-library choice then works in name order.
+
+## Speech router
+
+Transcription runs on Whisper. The speech router is an optional container that takes Whisper's place and picks the speech model by the language of the audio. It is a first version: off unless you switch it on, and tested on one server (an RTX 3060 with 12 GB).
+
+| Audio | Goes to | Why |
+|---|---|---|
+| English | Cohere Transcribe 2 | Closer to subtitles people made: on 12 English titles, 11.6% of its words differed from theirs against 15.4% for Whisper turbo, and it was the closer of the two on 10 of the 12. It is also several times faster. |
+| Chinese | Qwen3-ASR 1.7B, with its aligner for the timing | On 5 episodes of a Chinese drama, 12.3% of its characters were wrong against 22.9% for Whisper turbo. |
+| Any other language, speech translated into English, and naming the language of an untagged track | Whisper | As before: the same engine (faster-whisper), model and settings as the Whisper service's defaults, so these come out as they did. |
+
+Nothing is chosen per file by hand. PlexMind already knows the language before it transcribes (from the audio track's tag, or by having Whisper listen to five samples when there is none) and sends it with every request; the router picks from that. The sync check and re-time use the same address, so they follow the same table.
+
+What to know before switching it on:
+
+- **GPU memory.** Cohere needs about 5.5 GB, Whisper 4 GB and Qwen 8.4 GB. Each model is loaded when first needed and unloaded after ten idle minutes. Cohere and Whisper fit a 12 GB card together; Qwen takes it alone, so the router swaps models when Chinese follows another language or a file needs both (Whisper names the language of an untagged track first): 7 to 12 seconds each time. Below 12 GB, route Chinese back to Whisper (`ASR_ROUTES=en=cohere`).
+- **Disk.** The image is about 9 GB (PyTorch and the CUDA libraries); the three models are about 10 GB.
+- **Names.** Cohere takes no prompt, so the name hints PlexMind gives Whisper (`WHISPER_CAST_PROMPT`) do nothing for English files while the router is on.
+- **Speed.** Cohere is several times faster than Whisper turbo (a 22-minute episode in 20 seconds against 76). Qwen is somewhat slower (a 47-minute episode in under 4 minutes against 3).
+- **Timing of Chinese lines.** Qwen's text is better than Whisper's; its line ends are its weaker side. About one in five was more than half a second off in our tests. The aligner sometimes stretches one word over the silence next to it; the router shortens such a word before it cuts the lines. It also now and then leaves the first or last character of a sentence in the middle of a pause, where it would show as a line of one character while nobody speaks. A line of one to three characters that stands at least 1.5 seconds from the lines on both sides, with no voice heard at its moment, goes back to the sentence the punctuation says it belongs to; a lone sound ("mm", "ah") with no voice at its moment is left out. A lone word that is a sentence or a clause of its own stays where it is, and so does one close to other speech: the voice detector misses some short, quiet words that were really said. In our test episode this took the lines of one to three characters that the human subtitle has nothing near from 37 to 10.
+- **A stretch with no lines.** A model now and then passes over a stretch of talk. A voice detector (on the CPU) checks every stretch of 30 seconds or more that got no line, and where it hears speech the router listens once more with the same model.
+- **Chinese is written in Simplified characters** by every one of these models.
+- Cohere and Qwen return words with times, not subtitle lines. The router cuts the lines: at sentence ends, at pauses, and before a line grows too long. PlexMind's own clean-up and line formatting then run as they do after Whisper.
+- If a model's folder is missing or a model cannot start, Whisper answers instead and the router's log says so.
+- The router downloads nothing. It runs as an ordinary user with no capabilities, reads its models read-only, and gets no Docker socket, no media and none of PlexMind's data: PlexMind sends it the audio.
+
+Set it up:
+
+1. Download the models into one folder (any machine with Python; `pip install -U huggingface_hub` brings the `hf` command). If Hugging Face asks you to accept a model's terms, do that on the model's page first, and read each model's licence there.
+
+   ```bash
+   hf download CohereLabs/cohere-transcribe-2.0 --local-dir /mnt/user/appdata/asr-models/cohere-transcribe-2.0
+   hf download Qwen/Qwen3-ASR-1.7B --local-dir /mnt/user/appdata/asr-models/Qwen3-ASR-1.7B
+   hf download Qwen/Qwen3-ForcedAligner-0.6B --local-dir /mnt/user/appdata/asr-models/Qwen3-ForcedAligner-0.6B
+   ```
+
+   Whisper's model is the one your Whisper service already downloaded: the router reads the same cache folder (`WHISPER_CACHE_DIR`), where the service's default engine, faster-whisper, keeps it in a folder named `models--mobiuslabsgmbh--faster-whisper-large-v3-turbo` (for `turbo`). If your cache holds only a `.pt` file from the older engine, fetch that folder with `hf download mobiuslabsgmbh/faster-whisper-large-v3-turbo --cache-dir <the cache folder>`.
+2. Build the image and create the container. PlexMind starts it for a job and stops it afterwards, as it does Whisper. With Compose, set `ASR_MODELS_DIR` in `.env` to the folder from step 1, then:
+
+   ```bash
+   docker compose --profile asr build asr
+   docker compose --profile asr create asr
+   ```
+
+   On Unraid or plain Docker, from a copy of this repository:
+
+   ```bash
+   docker build -f Dockerfile.asr -t plexmind-asr .
+   docker create --name plexmind-asr --gpus all --memory 14g \
+     --network <the Docker network PlexMind is on> \
+     --cap-drop ALL --security-opt no-new-privileges:true \
+     -v /mnt/user/appdata/asr-models:/models:ro \
+     -v /mnt/user/appdata/whisper-asr-webservice/cache:/whisper-cache:ro \
+     plexmind-asr
+   ```
+
+   Where PlexMind reaches its other containers by the server's address and a port, give the router one too (`-p 9002:9000` in place of `--network`) and set `ASR_ROUTER_URL=http://<server-ip>:9002/asr` in step 3. Like Whisper, the router has no key of its own: keep that port on your LAN.
+3. Set `ASR_ROUTER=1` for PlexMind (`.env` with Compose, a variable on the container on Unraid) and recreate the PlexMind container. If you set `PLEXMIND_ALLOWED_CONTAINERS` yourself, the router's name is added to it.
+
+To go back, set `ASR_ROUTER=0` and recreate PlexMind. The Whisper container and its settings are never changed.
+
+The router's own settings (environment of the `plexmind-asr` container):
+
+| Setting | Default | What it does |
+|---|---|---|
+| `ASR_ROUTES` | `en=cohere,zh=qwen` | Which language goes to which model, as `language=model` pairs. A language not named goes to Whisper; `zh=whisper` sends one back. Cohere can be given `ar de el en es fr it ja ko nl pl pt vi zh`; Qwen `zh en yue fr de it ja ko pt ru es`. Only English on Cohere and Chinese on Qwen have been measured. |
+| `ASR_GPU_BUDGET_GB` | the card's memory less 1 GB | How much GPU memory the models may hold together. Lower it when something else shares the card. |
+| `ASR_IDLE_SECONDS` | `600` | Unload a model that has not been used for this long. `0` keeps them loaded. |
+| `ASR_GAP_RETRY_SECONDS` | `30` | Listen again to a stretch this long that has speech and no line. `0` turns that off. |
+| `ASR_QWEN_BATCH` | `2` | Qwen's batch size. 2 keeps it inside 12 GB; larger is faster on a larger card. |
+| `ASR_WHISPER_MODEL` | `turbo` | The Whisper model, as in the Whisper service. Compose passes `WHISPER_MODEL`. |
+
+Every answer carries an `Asr-Engine` header naming the model that made it, and the router's log (`docker logs plexmind-asr`) has one line per request: the model, the language, the length of the audio, how long it took and the GPU memory in use.
 
 ## Every setting, with its default
 

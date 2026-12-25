@@ -1,0 +1,3 @@
+# The versions in the Whisper service image PlexMind has used so far.
+faster-whisper==1.2.1
+ctranslate2==4.9.1

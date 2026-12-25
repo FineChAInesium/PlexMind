@@ -102,12 +102,34 @@ def plex_overlay(environ):
     return {"PLEX_URL": saved["url"], "PLEX_TOKEN": saved["token"]}
 
 
+def speech_router_overlay(environ):
+    """ASR_ROUTER=1 sends everything PlexMind asks of Whisper to the optional
+    speech router instead (Dockerfile.asr), which picks the speech model by
+    the language of the audio and answers the way the Whisper service does.
+    The router's container becomes the one that jobs start and stop."""
+    if str(environ.get("ASR_ROUTER", "")).strip().lower() not in ("1", "true", "yes", "on"):
+        return {}
+    name = (environ.get("ASR_CONTAINER_NAME") or "").strip() or "plexmind-asr"
+    overlay = {
+        "WHISPER_API_URL": (environ.get("ASR_ROUTER_URL") or "").strip() or f"http://{name}:9000/asr",
+        "WHISPER_CONTAINER_NAME": name,
+    }
+    # The broker may start and stop only the containers named here; left
+    # unset, it takes WHISPER_CONTAINER_NAME, which is now the router.
+    allowed = [item.strip() for item in (environ.get("PLEXMIND_ALLOWED_CONTAINERS") or "").split(",") if item.strip()]
+    if allowed and name not in allowed:
+        overlay["PLEXMIND_ALLOWED_CONTAINERS"] = ",".join(allowed + [name])
+    return overlay
+
+
 def prepare_env(environ):
     """The environment every process gets: loopback URLs, the internal
     tokens generated for this run unless they are set, the persisted API
-    key and webhook secret, and a saved Plex sign-in."""
+    key and webhook secret, a saved Plex sign-in, and the speech router's
+    address in place of Whisper's when it is switched on."""
     env = dict(environ)
     env.update(INTERNAL_URLS)
+    env.update(speech_router_overlay(environ))
     for name in INTERNAL_TOKENS:
         if not env.get(name):
             env[name] = secrets.token_urlsafe(32)
