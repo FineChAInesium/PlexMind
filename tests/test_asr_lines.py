@@ -269,3 +269,135 @@ def test_the_lines_of_a_piece_are_moved_to_their_place_in_the_whole():
     assert moved[0]["start"] == piece[0]["start"] + 100.0 and moved[0]["end"] == piece[0]["end"] + 100.0
     assert moved[0]["words"][1]["start"] == piece[0]["words"][1]["start"] + 100.0
     assert piece[0]["start"] == 2.0            # the piece itself is not changed
+
+# --- lone words, with a voice detector's word on where somebody speaks ---------
+
+def w(text, start, length=0.2):
+    return {"w": text, "s": start, "e": round(start + length, 3)}
+
+
+def test_a_lone_first_character_left_behind_a_pause_opens_its_sentence():
+    # The aligner left the sentence's first character at the start of a silence.
+    words = [w("好", 1.0), w("你", 5.0), w("在", 20.8), w("这", 21.0), w("儿", 21.2), w("做", 21.4), w("什么", 21.6)]
+    speech = [(0.9, 1.3), (20.7, 21.9)]
+    without = lines.build_lines("好。你在这儿做什么？", words, "zh", 60.0)
+    assert [m["text"] for m in without] == ["好", "你", "在这儿做什么？"]
+    made = lines.build_lines("好。你在这儿做什么？", words, "zh", 60.0, speech=speech)
+    assert [m["text"] for m in made] == ["好", "你在这儿做什么？"]
+    assert 20.5 <= made[1]["start"] <= 20.8
+    assert made[1]["words"][0]["word"] == "你" and made[1]["words"][0]["end"] <= 20.8
+
+
+def test_a_lone_last_character_after_a_pause_closes_its_sentence():
+    words = [w("我们", 3.0), w("走", 3.2), w("吧", 6.0), w("好", 10.0)]
+    made = lines.build_lines("我们走吧。好。", words, "zh", 60.0, speech=[(2.9, 3.5), (9.9, 10.3)])
+    assert [m["text"] for m in made] == ["我们走吧", "好"]
+    assert made[0]["end"] < 5.0
+
+
+def test_a_lone_sound_with_no_voice_is_left_out_and_one_with_a_voice_stays():
+    words = [w("好", 1.0), w("嗯", 5.0), w("走", 9.0), w("吧", 9.2)]
+    quiet = lines.build_lines("好。嗯。走吧。", words, "zh", 60.0, speech=[(0.9, 1.3), (8.9, 9.5)])
+    assert [m["text"] for m in quiet] == ["好", "走吧"]
+    spoken = lines.build_lines("好。嗯。走吧。", words, "zh", 60.0, speech=[(0.9, 1.3), (4.9, 5.3), (8.9, 9.5)])
+    assert [m["text"] for m in spoken] == ["好", "嗯", "走吧"]
+
+
+def test_a_lone_word_that_is_a_sentence_of_its_own_is_never_dropped():
+    words = [w("走", 1.0), w("吧", 1.2), w("行", 5.0), w("来", 9.0), w("了", 9.2)]
+    made = lines.build_lines("走吧。行。来了。", words, "zh", 60.0, speech=[(0.9, 1.5), (8.9, 9.5)])
+    assert [m["text"] for m in made] == ["走吧", "行", "来了"]
+    assert made[1]["start"] == 5.0
+
+
+def test_a_lone_word_before_a_comma_is_a_clause_of_its_own_and_stays():
+    words = [w("好", 1.0), w("那", 5.0), w("我们", 12.0), w("走", 12.2)]
+    made = lines.build_lines("好。那，我们走。", words, "zh", 60.0, speech=[(0.9, 1.3), (11.9, 12.5)])
+    assert [m["text"] for m in made] == ["好", "那", "我们走"]
+    assert made[1]["start"] == 5.0
+
+
+def test_a_lone_word_close_to_other_speech_stays_even_with_no_voice_heard():
+    # A voice detector misses some short, quiet words. One that was really
+    # said sits close to the speech around it, not alone in a long pause.
+    words = [w("好", 1.0), w("你", 2.2), w("在", 3.2), w("这", 3.4), w("儿", 3.6)]
+    made = lines.build_lines("好。你在这儿。", words, "zh", 60.0, speech=[(0.9, 1.3), (3.1, 3.9)])
+    assert [m["text"] for m in made] == ["好", "你", "在这儿"]
+    assert made[1]["start"] == 2.2
+    words = [w("我们", 3.0), w("走", 3.2), w("吧", 4.2), w("好", 10.0)]
+    made = lines.build_lines("我们走吧。好。", words, "zh", 60.0, speech=[(2.9, 3.5), (9.9, 10.3)])
+    assert [m["text"] for m in made] == ["我们走", "吧", "好"]
+
+
+def test_sounds_with_no_voice_are_left_out_one_after_another():
+    words = [w("好", 1.0), w("嗯", 5.0), w("嗯", 5.9), w("啊", 6.8), w("走", 9.0), w("吧", 9.2)]
+    made = lines.build_lines("好。嗯。嗯。啊。走吧。", words, "zh", 60.0, speech=[(0.9, 1.3), (8.9, 9.5)])
+    assert [m["text"] for m in made] == ["好", "走吧"]
+
+
+def test_a_sound_after_a_sentence_left_open_is_its_last_word_and_stays():
+    # "ya" here ends the sentence before it. Close to it, it is not moved,
+    # and it is not thrown away as a sound either.
+    words = [w("是", 3.0), w("的", 3.2), w("呀", 4.2), w("好", 10.0)]
+    made = lines.build_lines("是的呀。好。", words, "zh", 60.0, speech=[(2.9, 3.5), (9.9, 10.3)])
+    assert [m["text"] for m in made] == ["是的", "呀", "好"]
+
+
+def test_two_lone_characters_in_a_row_both_reach_their_sentence():
+    words = [w("好", 1.0), w("屏", 4.0), w("住", 7.0), w("呼", 12.0), w("吸", 12.2)]
+    made = lines.build_lines("好。屏住呼吸。", words, "zh", 60.0, speech=[(0.9, 1.3), (11.9, 12.5)])
+    assert [m["text"] for m in made] == ["好", "屏住呼吸"]
+
+
+def test_a_lone_last_word_with_nothing_after_it_stays():
+    words = [w("好", 1.0), w("我", 5.0)]
+    made = lines.build_lines("好。我", words, "zh", 60.0, speech=[(0.9, 1.3)])
+    assert [m["text"] for m in made] == ["好", "我"]
+
+
+def test_no_text_is_lost_or_reordered_when_lone_words_are_put_back():
+    text = "好。你在这儿做什么？我们走吧。行。"
+    words = [w("好", 1.0), w("你", 5.0), w("在", 20.8), w("这", 21.0), w("儿", 21.2), w("做", 21.4), w("什么", 21.6),
+             w("我们", 30.0), w("走", 30.2), w("吧", 33.0), w("行", 40.0)]
+    made = lines.build_lines(text, words, "zh", 60.0, speech=[(0.9, 1.3), (20.7, 21.9), (29.9, 30.5)])
+    joined = "".join(word["word"] for m in made for word in m["words"])
+    assert joined == text
+    starts = [m["start"] for m in made]
+    assert starts == sorted(starts)
+
+
+def test_an_english_one_word_line_with_a_voice_is_untouched_and_one_without_joins_its_sentence():
+    words = [{"w": "Yeah", "s": 1.0, "e": 1.3}, {"w": "So", "s": 5.0, "e": 5.3},
+             {"w": "what", "s": 12.0, "e": 12.2}, {"w": "now", "s": 12.3, "e": 12.6}]
+    voiced = lines.build_lines("Yeah. So what now?", words, "en", 60.0, speech=[(0.9, 1.4), (4.9, 5.4), (11.9, 12.7)])
+    assert [m["text"] for m in voiced] == ["Yeah.", "So", "what now?"]
+    silent = lines.build_lines("Yeah. So what now?", words, "en", 60.0, speech=[(0.9, 1.4), (11.9, 12.7)])
+    assert [m["text"] for m in silent] == ["Yeah.", "So what now?"]
+    # "Okay." is a sentence of its own: it stays, voice or no voice.
+    words = [{"w": "Yeah", "s": 1.0, "e": 1.3}, {"w": "Okay", "s": 5.0, "e": 5.3}, {"w": "Come", "s": 12.0, "e": 12.2}, {"w": "in", "s": 12.3, "e": 12.6}]
+    kept = lines.build_lines("Yeah. Okay. Come in.", words, "en", 60.0, speech=[(0.9, 1.4), (11.9, 12.7)])
+    assert [m["text"] for m in kept] == ["Yeah.", "Okay.", "Come in."]
+
+
+def test_seconds_of_voice_in_a_stretch():
+    speech = [(1.0, 2.0), (5.0, 6.5), (30.0, 31.0)]
+    assert lines.heard(speech, 0.0, 10.0) == 2.5
+    assert lines.heard(speech, 1.5, 5.5) == 1.0
+    assert lines.heard(speech, 10.0, 20.0) == 0.0
+
+
+def test_the_voice_detector_is_asked_only_when_a_line_could_be_a_stray():
+    far = [w("好", 1.0), w("你", 5.0), w("在", 20.8), w("这", 21.0), w("儿", 21.2)]
+    assert lines.has_lone("好。你在这儿。", far, "zh", 60.0)
+    near = [w("好", 1.0), w("你", 2.2), w("在", 3.2), w("这", 3.4), w("儿", 3.6)]
+    assert not lines.has_lone("好。你在这儿。", near, "zh", 60.0)
+    assert lines.has_lone("好。嗯。走吧。", [w("好", 1.0), w("嗯", 2.0), w("走", 3.0), w("吧", 3.2)], "zh", 60.0)
+    assert not lines.has_lone("好。行。走吧。", [w("好", 1.0), w("行", 5.0), w("走", 9.0), w("吧", 9.2)], "zh", 60.0)
+
+def test_putting_lone_words_back_leaves_its_input_as_it_was():
+    words = [w("我们", 3.0), w("走", 3.2), w("吧", 6.0), w("好", 10.0)]
+    cut = lines._cut(lines.repair(lines.attach("我们走吧。好。", words, "zh"), "zh", 60.0), "zh")
+    before = [[dict(t) for t in line] for line in cut]
+    once = lines.settle(cut, "zh", [(2.9, 3.5), (9.9, 10.3)])
+    assert cut == before
+    assert lines.settle(cut, "zh", [(2.9, 3.5), (9.9, 10.3)]) == once

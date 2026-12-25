@@ -10,6 +10,7 @@ On the `feat/speech-router` branch; in no release and no published image yet.
   - `ASR_ROUTER=1` on PlexMind switches it on; `ASR_ROUTER=0` goes back. The Whisper container is never changed.
   - The router loads a model when it is first needed, unloads it after ten idle minutes, and keeps the models inside the GPU's memory: Cohere and Whisper share a 12 GB card, Qwen takes it alone.
   - It cuts subtitle lines from the words and times the two new models return, puts right a word the aligner stretched over a silence, and listens a second time to a long stretch where a voice detector hears speech and no line came back.
+  - A lone character the aligner timed in the middle of a pause no longer flashes up as a line of its own: where it stands alone and the voice detector hears nobody at that moment, it goes back to the sentence it opens or closes, and a lone sound ("mm", "ah") nobody is heard making is left out.
   - It downloads nothing, runs as an ordinary user with no capabilities, and gets no Docker socket, no media and none of PlexMind's data. The models are yours to download (about 10 GB); the image is built from `Dockerfile.asr` (about 9 GB).
   - Set-up, limits and settings: "Speech router" in `docs/CONFIGURATION.md`.
 

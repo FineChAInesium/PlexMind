@@ -57,6 +57,19 @@ ADJOINING = 0.3   # seconds: two words this close were timed as one run of speec
 LINGER = 0.2      # seconds a line stays up after its last word, when the next line leaves room
 MIN_GAP = 0.04    # seconds kept between two lines
 
+# A "lone" line: one word, or up to three characters where words have no
+# spaces. One that stands ALONE seconds from the lines on both sides, with no
+# voice at its moment, is a word the aligner timed apart from its sentence,
+# and settle() puts it back. No voice is not enough by itself: a voice
+# detector misses some short, quiet words that were really said, and those sit
+# close to other speech.
+LONE = {True: 1, False: 3}
+ALONE = 1.5
+LEAD = 0.2        # seconds before the first heard word that a line may start
+# Sounds a person makes that are not words. People who write subtitles leave
+# them out; a lone one with no voice at its moment is left out here too.
+SOUNDS = frozenset("嗯啊哎呀哦唉呃诶哼噢呵额")
+
 
 def spaced(language: str) -> bool:
     return (language or "").lower() not in NO_SPACE
@@ -216,12 +229,117 @@ def _cut(tokens: list[dict], language: str) -> list[list[dict]]:
     return lines
 
 
+def heard(speech: list, begin: float, finish: float) -> float:
+    """Seconds of voice between BEGIN and FINISH; SPEECH is [(start, end), ...]."""
+    return sum(max(0.0, min(finish, end) - max(begin, start)) for start, end in speech if end > begin and start < finish)
+
+
+def _size(tokens: list[dict], language: str) -> int:
+    body = "".join(t["text"] for t in tokens)
+    return len(re.findall(r"\w+" if spaced(language) else r"\w", body))
+
+
+def _is_lone(tokens: list[dict], language: str) -> bool:
+    return 0 < _size(tokens, language) <= LONE[spaced(language)]
+
+
+def _open(text: str) -> bool:
+    """No mark at its end: the sentence goes on."""
+    return not ends_sentence(text) and not ends_clause(text)
+
+
+def _sound(tokens: list[dict]) -> bool:
+    return all(ch in SOUNDS for ch in re.findall(r"\w", "".join(t["text"] for t in tokens)))
+
+
+def _suspects(cut: list[list[dict]], language: str) -> dict[int, str]:
+    """Which lines of CUT may be a word the aligner timed apart from its
+    sentence, by what would be done with each: "ahead" (it opens the next
+    line), "back" (it closes the line before) or "drop" (a sound that is a
+    sentence of its own). The voice detector has the last word (see settle)."""
+    found = {}
+    for k, line in enumerate(cut):
+        if not _is_lone(line, language):
+            continue
+        last = line[-1]["text"]
+        before = line[0]["s"] - max(t["e"] for t in cut[k - 1]) if k else ALONE
+        after = cut[k + 1][0]["s"] - max(t["e"] for t in line) if k + 1 < len(cut) else ALONE
+        alone = before >= ALONE and after >= ALONE
+        behind = cut[k - 1][-1]["text"] if k else "."
+        if alone and _open(last):
+            found[k] = "ahead"
+        elif alone and ends_sentence(last) and _open(behind):
+            found[k] = "back"
+        elif ends_sentence(last) and not _open(behind) and _sound(line):
+            found[k] = "drop"
+    return found
+
+
+def has_lone(text: str, words: list[dict], language: str, duration: float | None = None) -> bool:
+    """Whether the lines cut from TEXT hold one that may be a word timed apart
+    from its sentence: only then is the voice detector worth asking."""
+    return bool(_suspects(_cut(repair(attach(text, words, language), language, duration), language), language))
+
+
+def settle(cut: list[list[dict]], language: str, speech: list) -> list[list[dict]]:
+    """The lines of CUT with their lone words put back. An aligner now and
+    then leaves the first or the last word of a sentence in the middle of a
+    pause, where it shows as a line of one character while nobody speaks.
+    The order of the text is right even where a time is not. So a lone line
+    that stands alone in a pause, with no voice at its moment (SPEECH is
+    where a voice is heard), goes by the punctuation the model wrote:
+
+      no mark at its end                  it opens the next line
+      it ends a sentence the line
+      before left with no mark            it closes the line before
+      a sound (mm, ah) that is a
+      sentence of its own, alone or not   it is left out
+
+    Everything else stays where it is: a word that is a sentence or a clause
+    of its own ("Fine.", "You,"), and any lone line close to other speech,
+    which is more often a quiet word the voice detector missed.
+    """
+    usual = RULES[spaced(language)]["usual"]
+    suspects = _suspects(cut, language)
+    out: list[list[dict]] = []
+    carry: list[dict] = []
+    for k, line in enumerate(cut):
+        what = suspects.get(k)
+        if what and heard(speech, line[0]["s"] - 0.25, max(t["e"] for t in line) + 0.25) >= 0.1:
+            what = None                 # somebody speaks there
+        carried = bool(carry)
+        if carry:
+            first = line[0]["s"]
+            floor = out[-1][-1]["e"] + MIN_GAP if out else 0.0
+            begin = min(first, max(floor, first - LEAD))
+            step = (first - begin) / len(carry)
+            line = [dict(t, s=begin + n * step, e=begin + (n + 1) * step) for n, t in enumerate(carry)] + line
+            carry = []
+        if what == "ahead":
+            carry = line
+        elif what == "back" and out and not carried:
+            at = out[-1][-1]["e"]
+            out[-1] = out[-1] + [dict(t, s=at, e=at + usual) for t in line]     # a new list: CUT is left as it was
+        elif what == "drop" and not carried:
+            continue
+        else:
+            out.append(line)
+    if carry:
+        out.append(carry)           # nothing follows it: it stays where it was
+    return out
+
+
 def build_lines(text: str, words: list[dict], language: str, duration: float | None = None,
-                linger: float = LINGER) -> list[dict]:
+                linger: float = LINGER, speech: list | None = None) -> list[dict]:
     """Subtitle lines [{"start", "end", "text", "words"}] from a transcript
-    and the time of each of its words."""
+    and the time of each of its words. With SPEECH, where a voice is heard in
+    the audio as [(start, end), ...], lone words are put back with their
+    sentence (see settle)."""
+    cut = _cut(repair(attach(text, words, language), language, duration), language)
+    if speech is not None:
+        cut = settle(cut, language, speech)
     segments = []
-    for line in _cut(repair(attach(text, words, language), language, duration), language):
+    for line in cut:
         body = _text(line, language)
         if not re.search(r"\w", body):
             continue                      # punctuation alone

@@ -65,6 +65,7 @@ GAP_SECONDS = float(os.getenv("ASR_GAP_RETRY_SECONDS", "30"))
 GAP_LIMIT = 6             # stretches listened to again in one request
 GAP_SPEECH = 5.0          # seconds of speech that make such a stretch worth a second listen
 VAD_TIMEOUT = 600.0
+VAD_LEAST = 60.0          # seconds of audio below which the voice detector is not asked
 LOUD = 0.01               # a 20 ms frame louder than this (of full scale) has sound in it
 OUTPUTS = ("txt", "vtt", "srt", "tsv", "json")
 
@@ -234,34 +235,37 @@ def ask(engine: str, request: dict) -> dict:
     return answer
 
 
-def speech_seconds(pcm: str, stretches: list[tuple[float, float]]) -> list[float]:
-    """Seconds of speech in each of STRETCHES, by the voice detector that comes
-    with Whisper's engine. It runs on the CPU, so it can be asked while another
-    engine has the GPU. Loudness is a poor judge: music is loud and has no
-    words, and quiet talk is the kind a model passes over."""
-    if not stretches:
-        return []
+def voice_spans(pcm: str) -> Optional[list[tuple[float, float]]]:
+    """Where a voice is heard in the audio, as (start, end) in seconds, by the
+    voice detector that comes with Whisper's engine. It runs on the CPU, so it
+    can be asked while another engine has the GPU. None when it cannot be
+    asked."""
     try:
-        done = subprocess.run([PYTHONS["whisper"], os.path.join(HERE, "vad.py"), pcm,
-                               *(str(value) for stretch in stretches for value in stretch)],
+        done = subprocess.run([PYTHONS["whisper"], os.path.join(HERE, "vad.py"), pcm],
                               capture_output=True, text=True, timeout=VAD_TIMEOUT, env=engine_environment())
-        found = [float(value) for value in done.stdout.split()]
-        if done.returncode == 0 and len(found) == len(stretches):
-            return found
+        if done.returncode == 0:
+            return [(float(begin), float(finish)) for begin, finish in json.loads(done.stdout.strip().splitlines()[-1])]
         reason = ((done.stderr or "").strip().splitlines() or ["no answer"])[-1][:200]
-    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+    except (OSError, ValueError, IndexError, TypeError, subprocess.SubprocessError) as exc:
         reason = f"{type(exc).__name__}: {exc}"[:200]
-    log(f"the voice detector could not be asked ({reason}); going by loudness")
-    return [finish - begin if loud_share(pcm, begin, finish) >= 0.5 else 0.0 for begin, finish in stretches]
+    log(f"the voice detector could not be asked ({reason})")
+    return None
 
 
-def fill_gaps(engine: str, pcm: str, seconds: float, language: str, segments: list[dict]) -> list[dict]:
+def fill_gaps(engine: str, pcm: str, seconds: float, language: str, segments: list[dict],
+              speech: Optional[list] = None) -> list[dict]:
     """Listen once more to long stretches that have speech and no line: a
-    model now and then passes over a stretch of talk."""
+    model now and then passes over a stretch of talk. SPEECH is where the
+    voice detector hears a voice; without it loudness has to do, a poor judge
+    (music is loud and has no words, and quiet talk is the kind a model
+    passes over)."""
     if GAP_SECONDS <= 0:
         return segments
     stretches = lines.gaps(segments, seconds, GAP_SECONDS)
-    spoken = speech_seconds(pcm, stretches)
+    if speech is None:
+        spoken = [finish - begin if loud_share(pcm, begin, finish) >= 0.5 else 0.0 for begin, finish in stretches]
+    else:
+        spoken = [lines.heard(speech, begin, finish) for begin, finish in stretches]
     found = [(stretch, talk) for stretch, talk in zip(stretches, spoken) if talk >= GAP_SPEECH][:GAP_LIMIT]
     for (begin, finish), talk in found:
         low, high = max(0.0, begin - 0.5), min(seconds, finish + 0.5)
@@ -275,7 +279,9 @@ def fill_gaps(engine: str, pcm: str, seconds: float, language: str, segments: li
         finally:
             if os.path.exists(part):
                 os.remove(part)
-        piece = lines.build_lines(result.get("text") or "", result.get("words") or [], language, high - low)
+        there = None if speech is None else [(a - low, b - low) for a, b in speech if b > low and a < high]
+        piece = lines.build_lines(result.get("text") or "", result.get("words") or [], language, high - low,
+                                  speech=there)
         extra = [line for line in lines.shift(piece, low)
                  if line["start"] >= begin - 0.05 and line["end"] <= finish + 0.25]
         log(f"{begin:.0f}-{finish:.0f} s had {talk:.0f} s of speech and no line: "
@@ -297,8 +303,21 @@ def transcribe(pcm: str, seconds: float, task: str, language: str, prompt: Optio
             engine = "whisper"
         else:
             result = answer["result"]
-            segments = lines.build_lines(result.get("text") or "", result.get("words") or [], code, seconds)
-            segments = fill_gaps(engine, pcm, seconds, code, segments)
+            text, words = result.get("text") or "", result.get("words") or []
+            segments = lines.build_lines(text, words, code, seconds)
+            speech = None
+            # The voice detector is asked once, and only for audio that can
+            # need it: a short sample has no long gap, and its lines are not
+            # shown to anyone.
+            if seconds >= VAD_LEAST and (lines.has_lone(text, words, code, seconds)
+                                         or (GAP_SECONDS > 0 and lines.gaps(segments, seconds, GAP_SECONDS))):
+                speech = voice_spans(pcm)
+                if speech is not None:
+                    before = len(segments)
+                    segments = lines.build_lines(text, words, code, seconds, speech=speech)
+                    if len(segments) != before:
+                        log(f"{before - len(segments)} lone line(s) with no voice at their moment put back with their sentence or left out")
+            segments = fill_gaps(engine, pcm, seconds, code, segments, speech)
             return {"task": task, "language": code, "duration": seconds, "segments": segments}, engine, answer
     try:
         answer = ask("whisper", {"pcm": pcm, "task": task, "language": code or None, "prompt": prompt or None,
