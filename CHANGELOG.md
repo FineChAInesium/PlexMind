@@ -6,7 +6,7 @@
   - Translations into `zh` ask the model for the chosen characters, and the finished file is then put into them throughout. A model asked for one kind still writes some of the other.
   - Chinese speech PlexMind transcribes is converted too. Speech models write Simplified characters whatever they are asked, so a transcribed Chinese video used to get a Simplified subtitle next to Traditional translations.
   - Subtitles already in the library are not touched, and neither are timing, tags or lines in other languages. See "Chinese: Traditional or Simplified" in `docs/CONFIGURATION.md`.
-  - The conversion uses `opencc-python-reimplemented` (pure Python, Apache 2.0), a new dependency of the image.
+  - The conversion uses the dictionaries of `opencc-python-reimplemented` (pure Python, Apache 2.0), a new dependency of the image. A dictionary cannot always tell which Traditional character a Simplified one stands for: on subtitles people wrote, about 1 converted line in 100 has a character a person would have written differently, half of them a matter of spelling.
 
 ## v1.0.18 - 2026-12-24
 

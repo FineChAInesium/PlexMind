@@ -37,6 +37,7 @@ PROFILES = {"traditional": "s2tw", "simplified": "tw2s"}
 # The table that lists, for each character of the script being left, what it
 # may become. A character that may stay itself is used by both scripts.
 TABLES = {"traditional": "STCharacters.txt", "simplified": "TSCharacters.txt"}
+OTHER = {"traditional": "simplified", "simplified": "traditional"}
 TIMING = re.compile(r"^\s*\d{1,2}:\d{2}:\d{2}[,.]\d{1,3}\s+-->\s+\d{1,2}:\d{2}:\d{2}[,.]\d{1,3}")
 
 
@@ -95,16 +96,21 @@ def _tools(script: str):
         import opencc
         folder = Path(opencc.__file__).parent / "dictionary"
 
-        def only(name: str) -> frozenset:
+        def only(leaving: str, convert) -> frozenset:
+            """The characters that mark a text as written in the script LEAVING:
+            the table has no way for them to stay themselves, and the whole
+            conversion changes them too. The second test matters: the table
+            turns 床 and 群 into older forms that Taiwan's standard turns
+            straight back, so they are everyday Traditional characters."""
             found = set()
-            for line in (folder / name).read_text(encoding="utf-8").splitlines():
+            for line in (folder / TABLES[OTHER[leaving]]).read_text(encoding="utf-8").splitlines():
                 key, tab, values = line.partition("\t")
-                if tab and len(key) == 1 and key not in values.split(" "):
+                if tab and len(key) == 1 and key not in values.split(" ") and convert(key) != key:
                     found.add(key)
             return frozenset(found)
 
-        other = "simplified" if script == "traditional" else "traditional"
-        return opencc.OpenCC(PROFILES[script]).convert, only(TABLES[script]), only(TABLES[other])
+        into, back = opencc.OpenCC(PROFILES[script]).convert, opencc.OpenCC(PROFILES[OTHER[script]]).convert
+        return into, only(OTHER[script], into), only(script, back)
     except Exception as exc:        # not installed, or not the package this was written for
         raise NoConverter(f"{type(exc).__name__}: {exc}") from exc
 

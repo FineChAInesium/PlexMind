@@ -134,6 +134,25 @@ def test_a_traditional_translation_with_one_slip_has_only_that_cue_mended():
 
 
 @needs_converter
+def test_everyday_traditional_characters_are_not_taken_for_simplified():
+    # The character table alone would call these Simplified (it knows older
+    # forms of them); a correct Traditional line holding one, next to a
+    # surname both scripts share, must not be converted because of it.
+    _, simplified_only, traditional_only = cs._tools("traditional")
+    for ch in "床群峰痴秘":
+        assert ch not in simplified_only, ch
+    for ch in "这说们个来":
+        assert ch in simplified_only, ch
+    for ch in "這說們個來裡":
+        assert ch in traditional_only, ch
+    text = (
+        "1\n00:00:01,000 --> 00:00:02,000\n于先生在床上等一群人。\n\n"
+        "2\n00:00:03,000 --> 00:00:04,000\n這個祕密說來話長。\n\n"
+    )
+    assert cs.convert_srt(text, "traditional") == (text, 0)
+
+
+@needs_converter
 def test_simplified_is_a_choice_too():
     text = "1\n00:00:01,000 --> 00:00:02,000\n這是什麼時候的事？\n\n2\n00:00:03,000 --> 00:00:04,000\n我們著急。\n\n"
     made, changed = cs.convert_srt(text, "simplified")
