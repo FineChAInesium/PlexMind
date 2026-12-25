@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- Chinese subtitles in Traditional or Simplified characters, as you choose: **Translate > Translation Settings > Chinese characters**. The switch is shown while `zh` is one of the translation languages; `CHINESE_SCRIPT` sets the same thing for the server. Traditional is the default, as before.
+  - Translations into `zh` ask the model for the chosen characters, and the finished file is then put into them throughout. A model asked for one kind still writes some of the other.
+  - Chinese speech PlexMind transcribes is converted too. Speech models write Simplified characters whatever they are asked, so a transcribed Chinese video used to get a Simplified subtitle next to Traditional translations.
+  - Subtitles already in the library are not touched, and neither are timing, tags or lines in other languages. See "Chinese: Traditional or Simplified" in `docs/CONFIGURATION.md`.
+  - The conversion uses `opencc-python-reimplemented` (pure Python, Apache 2.0), a new dependency of the image.
+
 ## v1.0.18 - 2026-12-24
 
 - The redo of the local model's translations no longer passes over a translation just because its English file was replaced afterwards. PlexMind now notes each translation it publishes with the file's size and time, so one the local model made is still known as its own when the source changes, as long as nothing else has written the file.

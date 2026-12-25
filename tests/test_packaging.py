@@ -109,7 +109,8 @@ class PackagingTests(unittest.TestCase):
         compose = (ROOT / "docker-compose.yml").read_text(encoding="utf-8")
         env_example = (ROOT / "docs" / "CONFIGURATION.md").read_text(encoding="utf-8")
         block = compose_service(compose, "plexmind", "ffmpeg")
-        for key in ("PLEXMIND_SECURE_COOKIE", "GPU_BUSY_SAMPLES", "GPU_SAMPLE_INTERVAL_SECONDS", "TRANSLATION_BATCH_CUES"):
+        for key in ("PLEXMIND_SECURE_COOKIE", "GPU_BUSY_SAMPLES", "GPU_SAMPLE_INTERVAL_SECONDS", "TRANSLATION_BATCH_CUES",
+                    "CHINESE_SCRIPT"):
             self.assertIn(f"- {key}=${{{key}:-", block, f"{key} not passed to plexmind")
             self.assertIn(f"\n{key}=", env_example, f"{key} not documented in docs/CONFIGURATION.md")
 

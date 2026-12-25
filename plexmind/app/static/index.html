@@ -357,6 +357,15 @@
                     <button id="save-target-langs" class="shrink-0 rounded-xl bg-violet-600 hover:bg-violet-500 px-3.5 text-sm font-medium">Save</button>
                   </div>
                   <p id="target-langs-note" class="text-[11px] text-slate-500 mt-1.5">Comma-separated language codes. Save to use them for every run, scheduled ones too; save it empty to go back to the server setting.</p>
+                  <div id="zh-script-row" class="hidden">
+                    <div class="mt-3 flex items-center justify-between gap-3">
+                      <div class="min-w-0">
+                        <p class="text-xs text-slate-400">Chinese characters</p>
+                        <p class="text-[11px] text-slate-500 mt-0.5">For subtitles filed as zh: translations, and Chinese speech PlexMind transcribes.</p>
+                      </div>
+                      <div id="zh-script" role="group" aria-label="Chinese characters" class="inline-flex shrink-0 rounded-lg border border-slate-700 overflow-hidden"></div>
+                    </div>
+                  </div>
                 </div>
                 <div class="rounded-xl bg-slate-900 border border-slate-700 p-3 text-xs text-slate-400">
                   <i data-lucide="info" class="w-3.5 h-3.5 inline mr-1 text-violet-400"></i>
@@ -900,7 +909,34 @@ function showTranslationTargets(data) {
   note.textContent = data.saved && data.saved.length
     ? `Saved: every run, scheduled ones too, uses these. Save it empty to go back to the server setting (${(data.server_default || []).join(',') || 'none'}).`
     : 'From the server setting (TARGET_LANGUAGES). Change and Save to use other languages for every run, scheduled ones too.';
+  paintChineseScript(data.chinese_script);
   translationTargetsLoaded = true;
+}
+// Traditional or Simplified: offered only while Chinese (zh) is one of the languages.
+let CHINESE_SCRIPT = 'traditional';
+function paintChineseScript(script) {
+  if (script === 'traditional' || script === 'simplified') CHINESE_SCRIPT = script;
+  document.getElementById('zh-script-row').classList.toggle('hidden', !(SAVED_TARGETS || []).includes('zh'));
+  const side = (value, label) => {
+    const on = CHINESE_SCRIPT === value;
+    return `<button type="button" data-script="${value}" aria-pressed="${on}" class="px-4 py-1.5 text-xs font-medium ${on ? 'bg-violet-600 text-white' : 'bg-slate-900 text-slate-400 hover:bg-slate-800'}">${label}</button>`;
+  };
+  document.getElementById('zh-script').innerHTML = side('traditional', 'Traditional') + side('simplified', 'Simplified');
+}
+async function saveChineseScript(script) {
+  if (script === CHINESE_SCRIPT) return;
+  if (DEMO) { toast('Demo mode: the choice is not saved', 'info'); return; }
+  try {
+    const res = await apiFetch(`${API_BASE}/api/translation/languages`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ chinese_script: script }), signal: AbortSignal.timeout(8000) });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(Array.isArray(data.detail) ? data.detail[0]?.msg : (data.detail || `HTTP ${res.status}`));
+    showTranslationTargets(data);
+    toast(`Chinese subtitles are written in ${data.chinese_script === 'simplified' ? 'Simplified' : 'Traditional'} characters from now on`);
+  } catch (error) {
+    toast(`Could not save the choice: ${error.message}`, 'error');
+  }
 }
 async function syncTranslationTargets(health) {
   if (translationTargetsLoaded) return;
@@ -2987,6 +3023,10 @@ async function refreshScriptLog(job, logEl) {
     }
   }
   document.getElementById('save-target-langs').onclick = withLoading(document.getElementById('save-target-langs'), saveTranslationTargets);
+  document.getElementById('zh-script').addEventListener('click', event => {
+    const button = event.target.closest('button[data-script]');
+    if (button) saveChineseScript(button.dataset.script);
+  });
   document.getElementById('refresh-maint-report').onclick = withLoading(document.getElementById('refresh-maint-report'), loadMaintenanceReport);
   loadMaintenanceReport();
   // Pick up the report a running or scheduled job writes, without a reload.

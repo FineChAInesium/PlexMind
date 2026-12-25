@@ -67,6 +67,7 @@ Values shown are the defaults.
 | `PGS_CLEANUP_ALLOW_GENERATED` | `1` lets PlexMind's own Whisper or LLM subtitles replace authored image subtitles in PGS cleanup; by default only other text subtitles (with at least 20 cues, or any forced track) replace them. | `0` |
 | `OMDB_NOT_FOUND_TTL_SECONDS` | How long an OMDb "not found" is cached. Errors and rate limits are never cached. | `604800` (7 days) |
 | `TARGET_LANGUAGES` | Comma-separated subtitle translation targets. | `zh,es-MX` |
+| `CHINESE_SCRIPT` | `traditional` or `simplified`: the characters Chinese (`zh`) subtitles are written in. The switch on the Translate page wins. See [Chinese: Traditional or Simplified](#chinese-traditional-or-simplified). | blank (translations into `zh` are Traditional) |
 | `MAX_RECOMMENDATIONS` | Picks per user. | `10` |
 | `CANDIDATE_POOL_SIZE` | Prefiltered candidate count before LLM. | `40` |
 | `MIN_HISTORY_ITEMS` | Minimum watch history before batch generation. | `3` |
@@ -91,6 +92,17 @@ Values shown are the defaults.
 | `TZ` | Timezone used by the PlexMind script scheduler and logs. Unraid sets it to the server's timezone. | `UTC` |
 
 The dashboard's **Throttle** page sets the `THROTTLE_*` limits too; once saved there they replace the ones here, and running jobs pick them up.
+
+## Chinese: Traditional or Simplified
+
+The language code `zh` does not say which characters a subtitle is written in, so PlexMind lets you choose.
+
+- **Where.** Translate > Translation Settings > **Chinese characters**: Traditional or Simplified. The switch is shown only while `zh` is one of the translation languages. `CHINESE_SCRIPT=traditional` or `simplified` sets the same thing for the server; the switch wins.
+- **Default.** Traditional, as translations into `zh` have always been.
+- **Translations into `zh`.** The model is asked for the chosen characters (the local model, a cloud AI and the agent alike), and the finished file is then put into them throughout. A model asked for one kind still writes some of the other.
+- **Chinese speech PlexMind transcribes.** Speech models write Simplified characters whatever they are asked, so the transcript is converted. This happens while `zh` is a translation language, or when `CHINESE_SCRIPT` is set; otherwise a transcript is left as the model wrote it.
+- **Left alone.** Subtitles already in the library, whether downloaded or made by PlexMind earlier. Timing, tags and lines in other languages. A code that names its own characters keeps them: `zh-TW`, `zh-HK` and `zh-Hant` are Traditional; `zh-CN`, `zh-SG` and `zh-Hans` are Simplified.
+- **How.** Character by character, with OpenCC's dictionaries, Traditional in the forms Taiwan uses (`裡`, `為`, `著`). Words are not swapped for regional ones (`软件` becomes `軟件`, not `軟體`), so a line keeps its length. Some characters belong to both scripts and have more than one Traditional form (`里`, `后`, `干`); a line that holds no character of the other script is left as written, so a surname or a place name in a file that is already right is not guessed at.
 
 ## Cloud AI
 
@@ -364,6 +376,10 @@ MONTHLY_RETRY_LIMIT=12
 
 # Target languages (comma-separated ISO codes)
 TARGET_LANGUAGES=zh,es-MX
+# Characters for Chinese (zh) subtitles: traditional or simplified. The switch on
+# the dashboard's Translate page wins. Blank: translations into zh are Traditional,
+# and transcribed Chinese is converted only while zh is a translation language.
+CHINESE_SCRIPT=
 
 # --- WATERMARK ---
 

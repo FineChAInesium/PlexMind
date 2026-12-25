@@ -1394,21 +1394,34 @@ def _language_list(raw: str | None) -> list[str]:
     return [item.strip() for item in str(raw or "").split(",") if item.strip()]
 
 
-def _translation_languages() -> dict:
+def _translation_settings() -> dict:
     try:
-        saved = json.loads(_translation_settings_path().read_text(encoding="utf-8")).get("target_languages") or []
-    except (OSError, ValueError, AttributeError):
-        saved = []
+        data = json.loads(_translation_settings_path().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _translation_languages() -> dict:
+    saved = _translation_settings().get("target_languages") or []
     default = _language_list(os.getenv("TARGET_LANGUAGES", "zh,es-MX"))
-    return {"languages": saved or default, "saved": saved, "server_default": default}
+    # chinese_script: the characters zh is written in. The dashboard offers the
+    # choice only while zh is one of the languages.
+    return {"languages": saved or default, "saved": saved, "server_default": default,
+            "chinese_script": model_trial.chinese_script()}
 
 
 class TranslationLanguages(BaseModel):
-    target_languages: str = Field(max_length=200)  # blank: back to TARGET_LANGUAGES
+    # Each is saved only when sent, so the languages box and the Chinese
+    # characters switch do not undo each other.
+    target_languages: str | None = Field(default=None, max_length=200)  # blank: back to TARGET_LANGUAGES
+    chinese_script: Literal["traditional", "simplified"] | None = None
 
     @field_validator("target_languages")
     @classmethod
-    def validate_languages(cls, value: str) -> str:
+    def validate_languages(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
         languages = _language_list(value)
         if len(languages) > 10 or any(not _LANGUAGE_TAG.fullmatch(item) for item in languages):
             raise ValueError("target_languages must be up to 10 comma-separated language tags, e.g. zh,es-MX")
@@ -1424,11 +1437,18 @@ def translation_languages():
 @app.post("/api/translation/languages", dependencies=[Depends(_require_key)])
 def save_translation_languages(request: TranslationLanguages):
     """Save the languages every translation run uses, scheduled ones too.
-    A blank value goes back to the server's TARGET_LANGUAGES."""
+    A blank value goes back to the server's TARGET_LANGUAGES. chinese_script
+    saves which characters Chinese (zh) subtitles are written in."""
     path = _translation_settings_path()
+    settings = _translation_settings()
+    if request.target_languages is not None:
+        settings["target_languages"] = _language_list(request.target_languages)
+    if request.chinese_script is not None:
+        settings["chinese_script"] = request.chinese_script
+    settings = {key: value for key, value in settings.items() if value}
     try:
-        if request.target_languages:
-            llm_client._write_json(path, {"target_languages": _language_list(request.target_languages)})
+        if settings:
+            llm_client._write_json(path, settings)
         else:
             path.unlink(missing_ok=True)
     except OSError as exc:

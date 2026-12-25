@@ -116,6 +116,34 @@ script_helper() {
     printf '%s/%s' "${SCRIPT_DIR:-$(dirname "${BASH_SOURCE[0]}")}" "$1"
 }
 
+# --- CHINESE: TRADITIONAL OR SIMPLIFIED ---
+# Prints traditional or simplified: the characters a subtitle filed under
+# LANG is to be written in. Nothing for a language that is not Chinese, and
+# nothing for zh when nobody chose (see chinese_script.py).
+chinese_script_of() {
+    case "$1" in zh|zh-*) ;; *) return 0 ;; esac
+    DATA_DIR="$DATA_DIR" TARGET_LANGUAGES="${TARGET_LANGUAGES_FROM_ENV:-${TARGET_LANGUAGES:-zh,es-MX}}" \
+        python3 "$(script_helper chinese_script.py)" which "$1" 2>/dev/null || true
+}
+
+# Rewrites the lines of FILE in SCRIPT (traditional or simplified); does
+# nothing for an empty SCRIPT. Timing, tags and other languages are untouched.
+chinese_script_pass() {
+    local file="$1" script="$2" changed rc=0 name
+    [ -n "$script" ] && [ -s "$file" ] || return 0
+    changed=$(python3 "$(script_helper chinese_script.py)" convert "$file" "$script" 2>/dev/null) || rc=$?
+    case "$script" in simplified) name="Simplified" ;; *) name="Traditional" ;; esac
+    if [ "$rc" -eq 3 ]; then
+        [ -n "${CHINESE_SCRIPT_WARNED:-}" ] || log "  Chinese characters: the converter is not installed, so lines stay as they were written."
+        CHINESE_SCRIPT_WARNED=1
+    elif [ "$rc" -ne 0 ]; then
+        log "  Chinese characters: ${file##*/} could not be rewritten in ${name} characters; it stays as it was written."
+    elif [ "${changed:-0}" -gt 0 ] 2>/dev/null; then
+        log "  Chinese characters: ${changed} line(s) put into ${name} characters"
+    fi
+    return 0
+}
+
 # --- AUDIO TRACK ---
 # Prints "<stream index> <language tag>" for the audio track to transcribe:
 # with PREFER=english the first English-tagged track, with PREFER=foreign the

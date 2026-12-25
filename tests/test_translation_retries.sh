@@ -72,7 +72,7 @@ if jq -e '.response_format' "$payload" >/dev/null; then
     | {choices: [{finish_reason: "stop", message: {content: tojson}}]}')"
 fi
 if [ "${MOCK_ZH:-0}" = 1 ]; then
-  printf '%s' '{"choices":[{"finish_reason":"stop","message":{"content":"你好。"}}]}' > "$out"
+  jq -nc --arg c "${MOCK_ZH_REPLY:-你好。}" '{choices:[{finish_reason:"stop",message:{content:$c}}]}' > "$out"
 elif [ "$count" -le "${MOCK_FAIL_FIRST:-0}" ]; then
   # Echo the English line back untranslated.
   jq -n --arg c "$(jq -r '.messages[-1].content' "$payload")" \
@@ -199,6 +199,52 @@ grep -qF 'Brought to you by PlexMind' "$out" || fail "watermark cue not copied"
 grep -qF '將以下英文字幕翻譯成繁體中文，只輸出譯文' "$FIXTURE/payloads" || fail "zh user message lacks the target-language instruction"
 # The payload log holds system prompts too, so this also covers context lines.
 if grep -q 'PlexMind' "$FIXTURE/payloads"; then fail "watermark text reached the model"; fi
+
+# Chinese is written in the characters chosen for it: Traditional unless the
+# Translate page or CHINESE_SCRIPT says Simplified. The request asks for them,
+# and the finished file is put into them whatever the model wrote. (An image
+# without the converter keeps the model's lines and says so.)
+have_converter=0; python3 -c 'import opencc' 2>/dev/null && have_converter=1
+mkdir -p "$FIXTURE/movies/Script"
+srt_cues 2 > "$FIXTURE/movies/Script/Script.en.srt"
+run_translate "$FIXTURE/movies/Script" TARGET_LANGUAGES=zh CHINESE_SCRIPT= MOCK_ZH=1 MOCK_ZH_REPLY='这是什么？' \
+  MOCK_PAYLOAD_LOG="$FIXTURE/payloads-traditional"
+out="$FIXTURE/movies/Script/Script.zh.srt"
+[ "$RC" -eq 0 ] || fail "Traditional Chinese run exited $RC"
+grep -qF '翻譯成繁體中文' "$FIXTURE/payloads-traditional" || fail "zh was not asked for in Traditional characters"
+if [ "$have_converter" = 1 ]; then
+  [ "$(grep -c '這是什麼？' "$out")" -eq 2 ] || fail "a Simplified reply was not put into Traditional characters"
+  grep -q 'Chinese characters: 2 line(s) put into Traditional characters' "$FIXTURE/data/translation.log" \
+    || fail "the conversion was not logged"
+else
+  [ "$(grep -c '这是什么？' "$out")" -eq 2 ] || fail "without the converter the reply must stay as written"
+  grep -q 'Chinese characters: the converter is not installed' "$FIXTURE/data/translation.log" \
+    || fail "the missing converter was not logged"
+fi
+[ "$(grep -c -- '-->' "$out")" -eq "$(grep -c -- '-->' "$FIXTURE/movies/Script/Script.en.srt")" ] || fail "cues lost in the conversion"
+if [ -n "$(find "$FIXTURE/movies/Script" -name '.zh-*' -print -quit)" ]; then fail "the conversion left a temp file"; fi
+
+mkdir -p "$FIXTURE/movies/ScriptS"
+srt_cues 2 > "$FIXTURE/movies/ScriptS/ScriptS.en.srt"
+run_translate "$FIXTURE/movies/ScriptS" TARGET_LANGUAGES=zh CHINESE_SCRIPT=simplified MOCK_ZH=1 MOCK_ZH_REPLY='這是什麼？' \
+  MOCK_PAYLOAD_LOG="$FIXTURE/payloads-simplified"
+out="$FIXTURE/movies/ScriptS/ScriptS.zh.srt"
+[ "$RC" -eq 0 ] || fail "Simplified Chinese run exited $RC"
+grep -qF '翻译成简体中文' "$FIXTURE/payloads-simplified" || fail "zh was not asked for in Simplified characters"
+if grep -qF '繁體' "$FIXTURE/payloads-simplified"; then fail "a Simplified run still asked for Traditional characters"; fi
+if [ "$have_converter" = 1 ]; then
+  [ "$(grep -c '这是什么？' "$out")" -eq 2 ] || fail "a Traditional reply was not put into Simplified characters"
+fi
+
+# The choice saved on the Translate page wins over the server setting.
+printf '{"chinese_script": "traditional"}' > "$FIXTURE/data/translation_settings.json"
+mkdir -p "$FIXTURE/movies/ScriptD"
+srt_cues 2 > "$FIXTURE/movies/ScriptD/ScriptD.en.srt"
+run_translate "$FIXTURE/movies/ScriptD" TARGET_LANGUAGES=zh CHINESE_SCRIPT=simplified MOCK_ZH=1 \
+  MOCK_PAYLOAD_LOG="$FIXTURE/payloads-saved"
+rm -f "$FIXTURE/data/translation_settings.json"
+[ "$RC" -eq 0 ] || fail "run with a saved choice exited $RC"
+grep -qF '翻譯成繁體中文' "$FIXTURE/payloads-saved" || fail "the saved choice did not win over CHINESE_SCRIPT"
 
 # Batches: 10 cues in batches of 4 take 3 requests, and every item lands on
 # its own cue with the source numbering and timestamps.

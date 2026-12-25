@@ -9,3 +9,4 @@ python-multipart==0.0.32
 aiofiles==25.1.0
 slowapi==0.1.10
 tzdata==2025.3
+opencc-python-reimplemented==0.1.7

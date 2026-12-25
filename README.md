@@ -56,7 +56,7 @@ PlexMind works with any GGUF llama.cpp can run. The default is **Gemma 4 12B**, 
 ### Subtitles
 
 - **Transcribe.** Whisper writes an English subtitle for a video that has none. What Whisper makes up over music or silence is dropped, long lines are broken in two, and lines spoken in another language are put into English.
-- **Translate.** Into the languages you pick on the dashboard, wrapped to two lines. A video that already has a subtitle in a language, beside it, inside it or from Plex, is skipped. The model on your server does it unless you switch translation to a cloud AI or to the agent (both below); every line is checked the same way whoever wrote it.
+- **Translate.** Into the languages you pick on the dashboard, wrapped to two lines. Chinese in Traditional or Simplified characters, as you choose. A video that already has a subtitle in a language, beside it, inside it or from Plex, is skipped. The model on your server does it unless you switch translation to a cloud AI or to the agent (both below); every line is checked the same way whoever wrote it.
 - **Sync check.** After each transcription run, downloaded subtitles are compared with the audio. Set it to fix what it finds, to report only, or off.
 - **Re-time.** From the Subtitle sync page, one subtitle or everything the check reported. PlexMind listens to the whole video and moves each stretch of the subtitle to where it is spoken: a plain shift, another frame rate, or another edit. A subtitle in a language the video has no audio for is lined up with one the audio confirmed. It leaves a subtitle alone when it cannot be sure, and says why.
 - Before a subtitle is re-timed or replaced, its original is copied to quarantine.

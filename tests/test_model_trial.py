@@ -26,6 +26,28 @@ def test_trial_prompts_are_the_ones_translate_sh_sends():
         assert model_trial.batch_system_prompt(lang) == _translate_sh_prompt("get_batch_system_prompt", lang)
     generic = _translate_sh_prompt("get_batch_system_prompt", "*").replace("$lang", "fr")
     assert model_trial.batch_system_prompt("fr") == generic
+    # zh in Simplified characters has its own prompt in both places.
+    assert model_trial.BATCH_SYSTEM_PROMPTS["zh-Hans"] == _translate_sh_prompt("get_batch_system_prompt", "zh-Hans")
+    script = (ROOT / "scripts" / "translate.sh").read_text(encoding="utf-8")
+    user = re.search(r'"zh-Hans"\)\s+printf \'(.*?)\' "\$count" "\$sources"', script).group(1)
+    assert model_trial.ZH_HANS_USER_MESSAGE == user.replace("%s", "{count}", 1).replace("\\n%s", "\n{sources}")
+
+
+def test_the_trial_asks_for_the_chosen_chinese_characters(tmp_path):
+    sources = ["It's raining out there.", "That will not do."]
+    reply = json.dumps(["外面下着雨。", "这样不行。"], ensure_ascii=False)
+    with patch.dict(os.environ, {"DATA_DIR": str(tmp_path), "CHINESE_SCRIPT": ""}):
+        assert "繁體中文" in model_trial.batch_system_prompt("zh")
+        assert "繁體中文" in model_trial.batch_user_message("zh", sources)
+        assert model_trial.score_batch("zh", sources, reply)["simplified"] >= 2
+        (tmp_path / "translation_settings.json").write_text('{"chinese_script": "simplified"}', encoding="utf-8")
+        for text in (model_trial.batch_system_prompt("zh"), model_trial.batch_user_message("zh", sources)):
+            assert "简体中文" in text and "繁" not in text
+        assert model_trial.batch_user_message("zh", sources).endswith(json.dumps(sources, ensure_ascii=False))
+        # Simplified characters are what was asked for: not held against the model.
+        assert model_trial.score_batch("zh", sources, reply)["simplified"] == 0
+        assert "español de México" in model_trial.batch_system_prompt("es-MX")
+        assert model_trial.batch_user_message("es-MX", sources) == json.dumps(sources, ensure_ascii=False)
 
 
 def test_trial_batches_fit_the_translation_batch_size():

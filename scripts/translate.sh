@@ -176,20 +176,36 @@ LIFETIME_SKIPPED_EXISTING="${LIFETIME_SKIPPED_EXISTING:-0}"
 LIFETIME_SKIPPED_FAILED="${LIFETIME_SKIPPED_FAILED:-0}"
 LIFETIME_PROCESSING_SECONDS="${LIFETIME_PROCESSING_SECONDS:-0}"
 
+# --- CHINESE: TRADITIONAL OR SIMPLIFIED ---
+# The characters the file being translated is written in: traditional or
+# simplified for a Chinese target, empty for any other. Set for each file by
+# process_subtitle. The code zh does not say which; the choice is made on the
+# dashboard's Translate page (or with CHINESE_SCRIPT) and is Traditional
+# until changed.
+ZH_SCRIPT=""
+
+# The prompts' own name for a target: zh-Hans stands for zh in Simplified
+# characters.
+prompt_lang() {
+    if [ "$1" = "zh" ] && [ "$ZH_SCRIPT" = "simplified" ]; then printf 'zh-Hans'; else printf '%s' "$1"; fi
+}
+
 # --- SYSTEM PROMPTS ---
 get_system_prompt() {
-    local lang="$1"
+    local lang; lang=$(prompt_lang "$1")
     case "$lang" in
         "zh")    echo "你是專業字幕翻譯員。將一句英文字幕翻譯為精簡的繁體中文。俚語、雙關語和粗話要按真正的意思，譯成中文裡自然的說法，絕不逐字直譯。只輸出翻譯後的對白；不要輸出編號、時間戳、標籤、解釋或 Markdown。" ;;
+        "zh-Hans") echo "你是专业字幕翻译员。将一句英文字幕翻译为精简的简体中文。俚语、双关语和粗话要按真正的意思，译成中文里自然的说法，绝不逐字直译。只输出翻译后的对白；不要输出编号、时间戳、标签、解释或 Markdown。" ;;
         "es-MX") echo "Eres traductor profesional de subtítulos. Traduce una sola entrada al español de México de forma breve. Traduce la jerga, los dobles sentidos y las groserías por su significado real, con un equivalente natural en México; nunca palabra por palabra. Usa «agarrar» o «tomar», nunca «coger», que en México es vulgar. Devuelve solamente el diálogo traducido: sin números, marcas de tiempo, etiquetas, explicaciones ni Markdown." ;;
         *)       echo "Translate one subtitle cue to $lang. Translate slang, innuendo and profanity by their real meaning, using a natural equivalent; never word for word. Output only the translated dialogue, without cue numbers, timestamps, labels, explanations, or Markdown." ;;
     esac
 }
 
 get_batch_system_prompt() {
-    local lang="$1"
+    local lang; lang=$(prompt_lang "$1")
     case "$lang" in
         "zh")    echo "你是專業字幕翻譯員。輸入是一個 JSON 字串陣列，每個元素是一條英文字幕。將每個元素翻譯為精簡的繁體中文，只輸出一個 JSON 字串陣列：元素數量和順序與輸入完全相同，第 N 個元素只包含第 N 條字幕的譯文。俚語、雙關語和粗話要按真正的意思，譯成中文裡自然的說法，絕不逐字直譯。保留換行和 <i> 等格式標籤；每個元素只翻譯該元素本身的英文；即使句子延續到下一個元素，也絕不可把文字移到相鄰元素。不要合併、拆分或省略字幕，不要輸出編號、時間戳、解釋或 Markdown。" ;;
+        "zh-Hans") echo "你是专业字幕翻译员。输入是一个 JSON 字符串数组，每个元素是一条英文字幕。将每个元素翻译为精简的简体中文，只输出一个 JSON 字符串数组：元素数量和顺序与输入完全相同，第 N 个元素只包含第 N 条字幕的译文。俚语、双关语和粗话要按真正的意思，译成中文里自然的说法，绝不逐字直译。保留换行和 <i> 等格式标签；每个元素只翻译该元素本身的英文；即使句子延续到下一个元素，也绝不可把文字移到相邻元素。不要合并、拆分或省略字幕，不要输出编号、时间戳、解释或 Markdown。" ;;
         "es-MX") echo "Eres traductor profesional de subtítulos. La entrada es un arreglo JSON de cadenas; cada elemento es un subtítulo en inglés. Traduce cada elemento al español de México de forma breve y devuelve solamente un arreglo JSON de cadenas con la misma cantidad de elementos y en el mismo orden: el elemento N contiene solo la traducción del subtítulo N. Traduce la jerga, los dobles sentidos y las groserías por su significado real, con un equivalente natural en México; nunca palabra por palabra. Usa «agarrar» o «tomar», nunca «coger», que en México es vulgar. Conserva los saltos de línea y las etiquetas de formato como <i>. Cada elemento traduce solo su propio texto: aunque la oración continúe en el siguiente, nunca muevas palabras a otro elemento. No combines, dividas ni omitas subtítulos, y no agregues números, marcas de tiempo, explicaciones ni Markdown." ;;
         *)       echo "The input is a JSON array of strings, each one subtitle cue. Translate every element to $lang and output only a JSON array of strings with the same number of elements in the same order: element N holds only the translation of cue N. Translate slang, innuendo and profanity by their real meaning, using a natural equivalent; never word for word. Keep line breaks and formatting tags such as <i>. Each element translates only its own text: even if a sentence continues into the next element, never move words to a neighbouring element. Do not merge, split, or drop cues, and do not add cue numbers, timestamps, explanations, or Markdown." ;;
     esac
@@ -229,8 +245,9 @@ SHOW_CONTEXT_VIDEO=""
 
 show_context_note() {
     [ -n "$SHOW_CONTEXT" ] || return 0
-    case "$1" in
+    case "$(prompt_lang "$1")" in
         "zh")    printf '\n背景資料，僅供理解劇情與統一人名，不要翻譯或輸出：\n%s' "$SHOW_CONTEXT" ;;
+        "zh-Hans") printf '\n背景资料，仅供理解剧情与统一人名，不要翻译或输出：\n%s' "$SHOW_CONTEXT" ;;
         "es-MX") printf '\nContexto, solo para entender la trama y mantener los nombres; no lo traduzcas ni lo incluyas:\n%s' "$SHOW_CONTEXT" ;;
         *)       printf '\nBackground, only for understanding the story and keeping names consistent. Do not translate or output it:\n%s' "$SHOW_CONTEXT" ;;
     esac
@@ -324,7 +341,7 @@ agent_translate_file() {
     local out_dir="$1" task_dir="$2" target_lang="$3"
     shift 3
     local made waited summary status title="${BASENAME_NO_EXT:-subtitles}"
-    made=$(AGENT_TASK_CONTEXT="$SHOW_CONTEXT" SOURCE_LANG="$SOURCE_LANG" \
+    made=$(AGENT_TASK_CONTEXT="$SHOW_CONTEXT" SOURCE_LANG="$SOURCE_LANG" ZH_SCRIPT="$ZH_SCRIPT" \
         python3 "${SCRIPT_DIR}/agent_task.py" make "$task_dir" "$target_lang" "$title" "$@" 2>&1)
     status=$?
     if [ "$status" -eq 3 ]; then
@@ -750,17 +767,19 @@ translate_chunk() {
 # Small models sometimes echo a bare English line back unchanged; for Chinese,
 # restate the target language next to the dialogue itself.
 get_user_message() {
-    local lang="$1" dialogue="$2"
+    local lang dialogue="$2"; lang=$(prompt_lang "$1")
     case "$lang" in
         "zh") printf '將以下英文字幕翻譯成繁體中文，只輸出譯文：\n%s' "$dialogue" ;;
+        "zh-Hans") printf '将以下英文字幕翻译成简体中文，只输出译文：\n%s' "$dialogue" ;;
         *)    printf '%s' "$dialogue" ;;
     esac
 }
 
 get_batch_user_message() {
-    local lang="$1" count="$2" sources="$3"
+    local lang count="$2" sources="$3"; lang=$(prompt_lang "$1")
     case "$lang" in
         "zh") printf '將以下英文字幕翻譯成繁體中文，只輸出譯文（JSON 字串陣列，共 %s 個元素）：\n%s' "$count" "$sources" ;;
+        "zh-Hans") printf '将以下英文字幕翻译成简体中文，只输出译文（JSON 字符串数组，共 %s 个元素）：\n%s' "$count" "$sources" ;;
         *)    printf '%s' "$sources" ;;
     esac
 }
@@ -874,6 +893,10 @@ process_subtitle() {
         [ -n "${VIDEO_FILE:-}" ] && SHOW_CONTEXT=$(python3 "${SCRIPT_DIR}/translation_plan.py" context "$VIDEO_FILE" 2>/dev/null)
         SHOW_CONTEXT_VIDEO="${VIDEO_FILE:-}"
     fi
+
+    # A translation into zh is Traditional unless Simplified was chosen.
+    ZH_SCRIPT=$(chinese_script_of "$TARGET_LANG")
+    [ -n "$ZH_SCRIPT" ] || [ "$TARGET_LANG" != "zh" ] || ZH_SCRIPT="traditional"
 
     local SYSTEM_PROMPT
     SYSTEM_PROMPT=$(get_system_prompt "$TARGET_LANG")
@@ -1102,6 +1125,9 @@ PYEOF
             fi
             verify_encoding "$TEMP_FINAL_FILE"
             normalize_timestamps "$TEMP_FINAL_FILE" >/dev/null
+            # A model asked for one kind of Chinese characters still writes
+            # some of the other: the file gets the chosen ones throughout.
+            chinese_script_pass "$TEMP_FINAL_FILE" "$ZH_SCRIPT"
             # Two short lines instead of one long one; timing is untouched.
             python3 "${SCRIPT_DIR}/subtitle_tidy.py" wrap "$TEMP_FINAL_FILE" "$TARGET_LANG" >/dev/null 2>&1 || true
 

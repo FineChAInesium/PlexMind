@@ -699,6 +699,9 @@ PYEOF
     local OUTPUT_LANG="$LANG_TAG"
     [ "$PROCESSING_MODE" = "FOREIGN" ] && [ -n "$DETECTED_FOREIGN_LANG" ] && OUTPUT_LANG="$DETECTED_FOREIGN_LANG"
     FINAL_OUTPUT_FILE="${DIR_PATH}/${BASENAME_NO_EXT}.${OUTPUT_LANG}.srt"
+    # Speech models write Chinese in Simplified characters; the subtitle gets
+    # the characters chosen for Chinese, when somebody chose.
+    chinese_script_pass "$TEMP_OUTPUT_FILE" "$(chinese_script_of "$OUTPUT_LANG")"
 
     # Title.ai-<lang>.srt marks a finished transcript that resume_partial may
     # promote; bilingual output only learns its language after detection below.
@@ -752,6 +755,7 @@ PYEOF
         if [ -n "$FOREIGN_LANG_CODE" ]; then
             local FOREIGN_SRT="${DIR_PATH}/${BASENAME_NO_EXT}.${FOREIGN_LANG_CODE}.srt"
             mv "${FINAL_OUTPUT_FILE}" "${FOREIGN_SRT}"
+            chinese_script_pass "${FOREIGN_SRT}" "$(chinese_script_of "$FOREIGN_LANG_CODE")"
             finalize_subtitle_permissions "${FOREIGN_SRT}" || return
             log "  Non-Latin detected [${FOREIGN_LANG_CODE}] — renamed to ${FOREIGN_SRT##*/}"
 

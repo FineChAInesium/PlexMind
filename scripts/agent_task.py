@@ -20,7 +20,8 @@ Google's terms allow for the CLI; it is not asked one line at a time.
       Exit 0 when the agent can take a task; else print why and exit 1.
   agent_task.py make TASK_DIR LANG TITLE CHUNK_FILE...
       Write the task for the cues that get translated (the watermark cue does
-      not). AGENT_TASK_CONTEXT holds what is known about the title. Prints
+      not). AGENT_TASK_CONTEXT holds what is known about the title; ZH_SCRIPT
+      says which characters zh is written in (traditional or simplified). Prints
       "new", "waiting" (the same task is already with the agent) or "done"
       (it already came back). Exit 3 when no cue needs translating.
   agent_task.py wait TASK_DIR SECONDS
@@ -71,19 +72,32 @@ LANGUAGE_RULES = {
     "zh": "Write Traditional Chinese characters and keep each line short.",
     "zh-TW": "Write Traditional Chinese characters and keep each line short.",
 }
+# The code zh does not say which characters; translate.sh passes the choice.
+# Traditional is worded exactly as zh always was, so a task already with the
+# agent is still recognised.
+CHINESE = {"traditional": "Traditional Chinese", "simplified": "Simplified Chinese"}
 
 
-def language_name(code: str) -> str:
+def language_name(code: str, script: str = "") -> str:
+    if code == "zh" and script in CHINESE:
+        return CHINESE[script]
     return LANGUAGES.get(code) or f"the language with the code {code}"
 
 
-def task_text(title: str, lang: str, count: int, context: str, source_lang: str = "en") -> str:
+def language_rule(code: str, script: str = "") -> str:
+    if code == "zh" and script in CHINESE:
+        return f"Write {CHINESE[script]} characters and keep each line short."
+    return LANGUAGE_RULES.get(code, "")
+
+
+def task_text(title: str, lang: str, count: int, context: str, source_lang: str = "en", script: str = "") -> str:
     """TASK.md: everything the agent is told. The cues are in cues.json."""
-    target = language_name(lang)
+    target = language_name(lang, script)
+    rule = language_rule(lang, script)
     rules = [
         f"Write natural, brief {target}, as a professional subtitler would. Translate slang, innuendo and "
         "profanity by their real meaning, with a natural equivalent; never word for word.",
-        *([LANGUAGE_RULES[lang]] if lang in LANGUAGE_RULES else []),
+        *([rule] if rule else []),
         "Keep line breaks and formatting tags such as <i> where they belong.",
         "Each element translates only its own cue. Even when a sentence runs on into the next cue, never move "
         "words to a neighbouring element. Do not merge, split, drop or add cues.",
@@ -178,7 +192,8 @@ def make(task_dir: Path, lang: str, title: str, chunk_files: list[str]) -> int:
     sources = [cue[2] for _, cue in wanted]
     context = os.getenv("AGENT_TASK_CONTEXT", "")
     settings = llm_route.agent_route()
-    text = task_text(title, lang, len(sources), context, os.getenv("SOURCE_LANG", "en"))
+    text = task_text(title, lang, len(sources), context, os.getenv("SOURCE_LANG", "en"),
+                     os.getenv("ZH_SCRIPT", "").strip().lower())
     signature = hashlib.sha256(json.dumps(
         [PROMPT_VERSION, lang, text, sources, settings["model"]], ensure_ascii=False).encode("utf-8")).hexdigest()
 

@@ -122,24 +122,53 @@ LITERAL_IDIOMS = {
 }
 
 # Characters only Simplified Chinese uses; Traditional output should have none.
+# (Whatever a model writes, translate.sh puts the finished file into the
+# chosen characters; the count says how well the model follows the request.)
 SIMPLIFIED_ONLY = set("这说们个来时会为对没还么吗过让与当从现发经开关实见认问题样应该头两进种万东车门长话爱钱给里后觉气无谁听写飞")
 
 # The prompts translate.sh sends (tests keep these identical to translate.sh).
 BATCH_SYSTEM_PROMPTS = {
     "zh": "你是專業字幕翻譯員。輸入是一個 JSON 字串陣列，每個元素是一條英文字幕。將每個元素翻譯為精簡的繁體中文，只輸出一個 JSON 字串陣列：元素數量和順序與輸入完全相同，第 N 個元素只包含第 N 條字幕的譯文。俚語、雙關語和粗話要按真正的意思，譯成中文裡自然的說法，絕不逐字直譯。保留換行和 <i> 等格式標籤；每個元素只翻譯該元素本身的英文；即使句子延續到下一個元素，也絕不可把文字移到相鄰元素。不要合併、拆分或省略字幕，不要輸出編號、時間戳、解釋或 Markdown。",
+    # zh in Simplified characters, when that is chosen on the Translate page.
+    "zh-Hans": "你是专业字幕翻译员。输入是一个 JSON 字符串数组，每个元素是一条英文字幕。将每个元素翻译为精简的简体中文，只输出一个 JSON 字符串数组：元素数量和顺序与输入完全相同，第 N 个元素只包含第 N 条字幕的译文。俚语、双关语和粗话要按真正的意思，译成中文里自然的说法，绝不逐字直译。保留换行和 <i> 等格式标签；每个元素只翻译该元素本身的英文；即使句子延续到下一个元素，也绝不可把文字移到相邻元素。不要合并、拆分或省略字幕，不要输出编号、时间戳、解释或 Markdown。",
     "es-MX": "Eres traductor profesional de subtítulos. La entrada es un arreglo JSON de cadenas; cada elemento es un subtítulo en inglés. Traduce cada elemento al español de México de forma breve y devuelve solamente un arreglo JSON de cadenas con la misma cantidad de elementos y en el mismo orden: el elemento N contiene solo la traducción del subtítulo N. Traduce la jerga, los dobles sentidos y las groserías por su significado real, con un equivalente natural en México; nunca palabra por palabra. Usa «agarrar» o «tomar», nunca «coger», que en México es vulgar. Conserva los saltos de línea y las etiquetas de formato como <i>. Cada elemento traduce solo su propio texto: aunque la oración continúe en el siguiente, nunca muevas palabras a otro elemento. No combines, dividas ni omitas subtítulos, y no agregues números, marcas de tiempo, explicaciones ni Markdown.",
 }
 GENERIC_BATCH_PROMPT = "The input is a JSON array of strings, each one subtitle cue. Translate every element to {lang} and output only a JSON array of strings with the same number of elements in the same order: element N holds only the translation of cue N. Translate slang, innuendo and profanity by their real meaning, using a natural equivalent; never word for word. Keep line breaks and formatting tags such as <i>. Each element translates only its own text: even if a sentence continues into the next element, never move words to a neighbouring element. Do not merge, split, or drop cues, and do not add cue numbers, timestamps, explanations, or Markdown."
 ZH_USER_MESSAGE = "將以下英文字幕翻譯成繁體中文，只輸出譯文（JSON 字串陣列，共 {count} 個元素）：\n{sources}"
+ZH_HANS_USER_MESSAGE = "将以下英文字幕翻译成简体中文，只输出译文（JSON 字符串数组，共 {count} 个元素）：\n{sources}"
+CHINESE_SCRIPTS = ("traditional", "simplified")
+
+
+def chinese_script() -> str:
+    """The characters a translation into zh is written in: the choice saved on
+    the Translate page, else CHINESE_SCRIPT, else Traditional. The scripts
+    read the same file (scripts/chinese_script.py)."""
+    try:
+        saved = json.loads((Path(os.getenv("DATA_DIR", "/app/data")) / "translation_settings.json")
+                           .read_text(encoding="utf-8")).get("chinese_script")
+    except (OSError, ValueError, AttributeError):
+        saved = None
+    for value in (saved, os.getenv("CHINESE_SCRIPT")):
+        value = str(value or "").strip().lower()
+        if value in CHINESE_SCRIPTS:
+            return value
+    return "traditional"
+
+
+def _prompt_lang(lang: str) -> str:
+    return "zh-Hans" if lang == "zh" and chinese_script() == "simplified" else lang
 
 
 def batch_system_prompt(lang: str) -> str:
-    return BATCH_SYSTEM_PROMPTS.get(lang) or GENERIC_BATCH_PROMPT.format(lang=lang)
+    return BATCH_SYSTEM_PROMPTS.get(_prompt_lang(lang)) or GENERIC_BATCH_PROMPT.format(lang=lang)
 
 
 def batch_user_message(lang: str, sources: list[str]) -> str:
     text = json.dumps(sources, ensure_ascii=False)
-    return ZH_USER_MESSAGE.format(count=len(sources), sources=text) if lang == "zh" else text
+    if lang != "zh":
+        return text
+    template = ZH_HANS_USER_MESSAGE if _prompt_lang(lang) == "zh-Hans" else ZH_USER_MESSAGE
+    return template.format(count=len(sources), sources=text)
 
 
 # A fixed viewer and library for the recommendation request.
@@ -190,7 +219,8 @@ def score_batch(lang: str, sources: list[str], content: str) -> dict:
     if items is None:
         return {"ok": False, "reason": reasons, "rejected": len(sources), "items": [], "literal": [], "simplified": 0}
     rejected = [r for r in reasons if r]
-    simplified = sum(ch in SIMPLIFIED_ONLY for item in items for ch in item) if lang == "zh" else 0
+    simplified = (sum(ch in SIMPLIFIED_ONLY for item in items for ch in item)
+                  if lang == "zh" and chinese_script() == "traditional" else 0)
     return {"ok": True, "reason": None, "rejected": len(rejected), "reasons": rejected, "items": items,
             "literal": literal_idioms(lang, sources, items), "simplified": simplified}
 
