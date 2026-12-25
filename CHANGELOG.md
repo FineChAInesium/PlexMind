@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v1.0.19 - 2026-12-25
 
 - Chinese subtitles in Traditional or Simplified characters, as you choose: **Translate > Translation Settings > Chinese characters**. The switch is shown while `zh` is one of the translation languages; `CHINESE_SCRIPT` sets the same thing for the server. Traditional is the default, as before.
   - Translations into `zh` ask the model for the chosen characters, and the finished file is then put into them throughout. A model asked for one kind still writes some of the other.
