@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v1.0.21 - 2026-12-25
 
 - **A foreign-language video whose audio track has no language tag is no longer transcribed again every night.** Nothing in such a file says what is spoken, so a transcript in the language PlexMind heard never counted as done: the video came back on every run and was transcribed over the subtitle already there (seen on one library: the same 15 Chinese episodes each night, about an hour of GPU time). PlexMind now remembers what it heard (`data/audio_languages.tsv`, one line per video), and a subtitle in that language settles the video.
   - The first run after the update listens to each such video once more (five short samples), finds the subtitle beside it, leaves it alone and remembers. Later runs send nothing.
