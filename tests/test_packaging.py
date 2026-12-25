@@ -43,7 +43,7 @@ class PackagingTests(unittest.TestCase):
         # Google's CLI is fetched by the runner at first start, not baked in or bundled.
         self.assertNotIn("antigravity.google", dockerfile)
         compose = (ROOT / "docker-compose.yml").read_text(encoding="utf-8")
-        agent = compose_service(compose, "agent", "does-not-exist").split("\nvolumes:\n", 1)[0]
+        agent = compose_service(compose, "agent", "asr")
         self.assertIn('profiles: ["agent"]', agent)
         self.assertIn("- ./data/agent:/work", agent)
         self.assertIn("- agent-home:/home/agent", agent)
@@ -59,6 +59,35 @@ class PackagingTests(unittest.TestCase):
         workflow = (ROOT / ".github" / "workflows" / "docker-publish.yml").read_text(encoding="utf-8")
         self.assertIn("file: Dockerfile.agent", workflow)
         self.assertIn("type=semver,pattern=agent-{{version}}", workflow)
+
+    def test_speech_router_is_its_own_optional_image(self):
+        dockerfile = (ROOT / "Dockerfile.asr").read_text(encoding="utf-8")
+        self.assertRegex(dockerfile, r"(?m)^FROM python:3\.12-slim@sha256:[0-9a-f]{64}$")
+        self.assertIn("\nUSER asr\n", dockerfile)
+        self.assertIn('CMD ["python3", "/opt/asr/server.py"]', dockerfile)
+        # Nothing is fetched while it runs: the models are mounted, not downloaded.
+        for offline in ("HF_HUB_OFFLINE=1", "TRANSFORMERS_OFFLINE=1", "USE_HUB_KERNELS=NO"):
+            self.assertIn(offline, dockerfile)
+        for name in ("router", "cohere", "qwen", "whisper"):
+            self.assertTrue((ROOT / "asr" / f"requirements-{name}.txt").is_file(), name)
+            self.assertIn(f"-r /opt/asr/requirements-{name}.txt", dockerfile)
+        # PlexMind's own image has none of it.
+        self.assertNotIn("asr/", (ROOT / "Dockerfile").read_text(encoding="utf-8"))
+        compose = (ROOT / "docker-compose.yml").read_text(encoding="utf-8")
+        asr = compose_service(compose, "asr", "does-not-exist").split("\nvolumes:\n", 1)[0]
+        self.assertIn('profiles: ["asr"]', asr)
+        self.assertIn('restart: "no"', asr)               # PlexMind starts and stops it
+        self.assertIn("    cap_drop:\n      - ALL\n", asr)
+        self.assertNotIn("cap_add", asr)
+        self.assertIn("- no-new-privileges:true", asr)
+        self.assertIn(':/models:ro"', asr)
+        self.assertIn(':/whisper-cache:ro"', asr)
+        # No Docker socket, no media, none of PlexMind's data, no host port.
+        for kept_out in ("docker.sock", "/media/", "./data:/app/data", "env_file", "ports:"):
+            self.assertNotIn(kept_out, asr)
+        # Off unless switched on, and the default route table is the measured one.
+        self.assertIn("- ASR_ROUTER=${ASR_ROUTER:-0}", compose_service(compose, "plexmind", "ffmpeg"))
+        self.assertIn("- ASR_ROUTES=${ASR_ROUTES:-en=cohere,zh=qwen}", asr)
 
     def test_unraid_template_is_the_whole_single_container(self):
         template = (ROOT / "templates" / "PlexMind.xml").read_text(encoding="utf-8")

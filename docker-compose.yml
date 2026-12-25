@@ -160,6 +160,11 @@ services:
       - WHISPER_CONTAINER_NAME=${WHISPER_CONTAINER_NAME:-whisper-asr-webservice}
       - WHISPER_MODEL=${WHISPER_MODEL:-turbo}
       - WHISPER_MODEL_CACHE_DIR=/whisper-cache
+      # 1: jobs use the optional speech router (the asr service below) in
+      # place of the Whisper service. See docs/CONFIGURATION.md, Speech router.
+      - ASR_ROUTER=${ASR_ROUTER:-0}
+      - ASR_ROUTER_URL=${ASR_ROUTER_URL:-}
+      - ASR_CONTAINER_NAME=${ASR_CONTAINER_NAME:-plexmind-asr}
       - START_SIDECAR_CONTAINERS=${START_SIDECAR_CONTAINERS:-1}
       - STOP_SIDECAR_CONTAINERS=${STOP_SIDECAR_CONTAINERS:-1}
       - CHUNK_RETRY_ATTEMPTS=${CHUNK_RETRY_ATTEMPTS:-3}
@@ -273,6 +278,46 @@ services:
       # The CLI and its sign-in. PlexMind's container does not mount this.
       - agent-home:/home/agent
     profiles: ["agent"]
+
+  # ---------------------------------------------------------------------------
+  # Speech router (optional) — answers like the Whisper service and picks the
+  # speech model by the language of the audio: English to Cohere Transcribe 2,
+  # Chinese to Qwen3-ASR, everything else to Whisper. The models are not in the
+  # image; see docs/CONFIGURATION.md, Speech router.
+  #   docker compose --profile asr create asr     (PlexMind starts and stops it)
+  #   then ASR_ROUTER=1 in .env and recreate plexmind
+  # ---------------------------------------------------------------------------
+  asr:
+    build:
+      context: .
+      dockerfile: Dockerfile.asr
+    image: plexmind-asr:1.0.18
+    container_name: plexmind-asr
+    restart: "no"
+    mem_limit: ${ASR_MEM_LIMIT:-14g}
+    # Runs as an ordinary user with no capabilities, reads its models read-only
+    # and downloads nothing. No host port: PlexMind reaches it on the Docker network.
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    volumes:
+      - "${ASR_MODELS_DIR:-./data/asr-models}:/models:ro"
+      - "${WHISPER_CACHE_DIR:-./data/whisper-cache}:/whisper-cache:ro"
+    environment:
+      - ASR_ROUTES=${ASR_ROUTES:-en=cohere,zh=qwen}
+      - ASR_WHISPER_MODEL=${WHISPER_MODEL:-turbo}
+      - ASR_GPU_BUDGET_GB=${ASR_GPU_BUDGET_GB:-}
+      - ASR_IDLE_SECONDS=${ASR_IDLE_SECONDS:-600}
+      - NVIDIA_VISIBLE_DEVICES=all
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+    profiles: ["asr"]
 
 volumes:
   # Whisper's /tmp scratch space (WHISPER_TMP_DIR can point it at a host directory instead).

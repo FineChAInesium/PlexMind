@@ -13,6 +13,7 @@
 - 🧹 **A tidy library.** Duplicate and replaced subtitles are quarantined, never deleted.
 - ☁️ **A cloud AI, only if you want one.** Recommendations and translation each have a Local/Cloud switch. Both start on Local.
 - 🤝 **Or an agent on a plan you already have.** Subtitle translation can be handed, one whole file at a time, to Google's Antigravity CLI on your own Antigravity plan.
+- 👂 **A speech model picked by language, if you want one.** An optional speech router sends English audio to Cohere Transcribe 2 and Chinese audio to Qwen3-ASR, and keeps Whisper for everything else. Still on your own GPU.
 
 No cloud, no subscription, nothing leaves your server, unless you switch a job to a cloud AI or the agent yourself.
 
@@ -38,7 +39,7 @@ git clone https://github.com/FineChAInesium/PlexMind.git && cd PlexMind && ./set
 
 No tokens to copy. No API keys to make.
 
-That is the whole install. Languages, schedules, the sync check, re-time and Cloud AI are all set from the dashboard afterwards. Only the optional [agent](#agent-optional) adds a container of its own.
+That is the whole install. Languages, schedules, the sync check, re-time and Cloud AI are all set from the dashboard afterwards. Only the optional [agent](#agent-optional) and [speech router](#speech-router-optional) each add a container of their own.
 
 ## Bring any model
 
@@ -89,10 +90,17 @@ PlexMind works with any GGUF llama.cpp can run. The default is **Gemma 4 12B**, 
 - **Redo older translations** (off unless you choose it): once a run has translated what is new, the agent makes the local model's earlier translations again, for what people watch next or for the whole library. Each translation it replaces is kept in the data folder, subtitles people made are left alone, and the redo pauses well before the allowance would run short for new episodes.
 - Set up: start the companion (`docker compose --profile agent up -d agent`, or the `docker run` line in the docs), run `docker exec -it plexmind-agent agy login --no-browser`, then pick Agent under **Settings > Cloud AI**. Google's terms for Antigravity apply to your use of it. [More on the agent →](docs/CONFIGURATION.md#agent)
 
+### Speech router (optional)
+
+- Whisper is one model for every language. The speech router is a container that takes its place and picks the model by the language of each video's audio: **Cohere Transcribe 2** for English, **Qwen3-ASR** for Chinese, Whisper for everything else. Nothing to choose per file: PlexMind already knows the language before it transcribes.
+- Why: against subtitles people made, Cohere's English differed in 11.6% of the words where Whisper turbo's differed in 15.4% (12 titles), and Qwen's Chinese had 12.3% of its characters wrong where Whisper's had 22.9% (5 episodes). Cohere is also several times faster.
+- It is a first version, off unless you switch it on, and not in a release yet: you build the image yourself (about 9 GB) and download the three models (about 10 GB). All of it runs on your own GPU; a 12 GB card holds the Chinese model.
+- Set up: download the models, `docker build -f Dockerfile.asr -t plexmind-asr .`, create the container, then set `ASR_ROUTER=1` for PlexMind. `ASR_ROUTER=0` goes back to Whisper alone. [More on the speech router →](docs/CONFIGURATION.md#speech-router)
+
 ## Needs
 
 - Plex Media Server
-- An NVIDIA GPU with 8 GB or more (12 GB for the default model). A job switched to a cloud AI or the agent does not use it; transcription and re-time always do.
+- An NVIDIA GPU with 8 GB or more (12 GB for the default model, and for the speech router's Chinese model). A job switched to a cloud AI or the agent does not use it; transcription and re-time always do.
 - Docker, or Unraid
 
 ## Docs

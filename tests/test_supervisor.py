@@ -58,6 +58,36 @@ class SupervisorTests(unittest.TestCase):
         self.assertEqual(env["PLEXMIND_CONTROL_TOKEN"], "c" * 40)
         self.assertEqual(env["PLEXMIND_BROKER_TOKEN"], "b" * 40)
 
+    def test_whisper_settings_are_left_alone_unless_the_speech_router_is_on(self):
+        whisper = {"WHISPER_API_URL": "http://whisper:9000/asr", "WHISPER_CONTAINER_NAME": "whisper-asr-webservice",
+                   "PLEXMIND_ALLOWED_CONTAINERS": "whisper-asr-webservice,llama-cpp"}
+        for off in ({}, {"ASR_ROUTER": ""}, {"ASR_ROUTER": "0"}, {"ASR_ROUTER": "no"},
+                    {"ASR_ROUTER_URL": "http://plexmind-asr:9000/asr", "ASR_CONTAINER_NAME": "plexmind-asr"}):
+            env = supervisor.prepare_env({**self.base, **whisper, **off})
+            for name, value in whisper.items():
+                self.assertEqual(env[name], value, off)
+
+    def test_the_speech_router_takes_whispers_place_when_switched_on(self):
+        whisper = {"WHISPER_API_URL": "http://whisper:9000/asr", "WHISPER_CONTAINER_NAME": "whisper-asr-webservice",
+                   "PLEXMIND_ALLOWED_CONTAINERS": "whisper-asr-webservice,llama-cpp"}
+        env = supervisor.prepare_env({**self.base, **whisper, "ASR_ROUTER": "1"})
+        self.assertEqual(env["WHISPER_API_URL"], "http://plexmind-asr:9000/asr")
+        self.assertEqual(env["WHISPER_CONTAINER_NAME"], "plexmind-asr")
+        # The broker may now start and stop the router; Whisper's own container stays allowed.
+        self.assertEqual(env["PLEXMIND_ALLOWED_CONTAINERS"], "whisper-asr-webservice,llama-cpp,plexmind-asr")
+
+    def test_the_speech_routers_address_and_container_can_be_named(self):
+        env = supervisor.prepare_env({**self.base, "ASR_ROUTER": "true", "ASR_CONTAINER_NAME": "speech",
+                                      "ASR_ROUTER_URL": "http://192.0.2.20:9002/asr",
+                                      "PLEXMIND_ALLOWED_CONTAINERS": "speech, llama-cpp"})
+        self.assertEqual(env["WHISPER_API_URL"], "http://192.0.2.20:9002/asr")
+        self.assertEqual(env["WHISPER_CONTAINER_NAME"], "speech")
+        self.assertEqual(env["PLEXMIND_ALLOWED_CONTAINERS"], "speech, llama-cpp")
+        # With no list of its own, the broker allows WHISPER_CONTAINER_NAME, which is the router now.
+        env = supervisor.prepare_env({**self.base, "ASR_ROUTER": "1", "ASR_CONTAINER_NAME": "speech"})
+        self.assertEqual(env["WHISPER_API_URL"], "http://speech:9000/asr")
+        self.assertNotIn("PLEXMIND_ALLOWED_CONTAINERS", env)
+
     def test_api_key_and_webhook_secret_are_generated_once_and_kept(self):
         first = supervisor.prepare_env(dict(self.base))
         second = supervisor.prepare_env(dict(self.base))
