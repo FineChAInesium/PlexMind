@@ -12,6 +12,11 @@
 #                                  (run once after upgrading; translate.sh now checks
 #                                  only the files it writes)
 #   ./maintenance.sh dedup       — Quarantine duplicate subtitle files
+#   ./maintenance.sh human-first — Move PlexMind's own transcripts away from videos
+#                                  that carry a full text subtitle of their own
+#                                  (transcription does this by itself each run)
+#   ./maintenance.sh human-first-list    — Only name them; nothing is moved
+#   ./maintenance.sh human-first-restore — Put them all back, and leave them alone
 #   ./maintenance.sh all         — Run everything
 #
 # Requires: lib.sh, python3
@@ -62,7 +67,7 @@ MODE="${1:-help}"
 EXIT_CODE=0
 
 case "$MODE" in
-    audit|report|help) ;;
+    audit|report|help|human-first-list) ;;
     *) acquire_lock "${DATA_DIR}/plexmind_media_mutation.lock" ;;
 esac
 
@@ -113,6 +118,24 @@ case "$MODE" in
         log "Dedup complete."
         ;;
 
+    human-first)
+        log "Looking for transcripts beside videos that carry a subtitle of their own..."
+        prefer_human_subtitles apply "${ALL_DIRS[@]}" || { log "ERROR: Some transcripts could not be moved; see above."; exit 2; }
+        log "Done. Moved: ${HUMAN_FIRST_MOVED}. They are in ${QUARANTINE_DIR}/human-first; human-first-restore puts them back."
+        ;;
+
+    human-first-list)
+        log "Looking for transcripts beside videos that carry a subtitle of their own (nothing is moved)..."
+        prefer_human_subtitles list "${ALL_DIRS[@]}" || { log "ERROR: The look did not finish; see above."; exit 2; }
+        log "Done. Would move: ${HUMAN_FIRST_MOVED}."
+        ;;
+
+    human-first-restore)
+        DATA_DIR="$DATA_DIR" HUMAN_FIRST_DIR="${HUMAN_FIRST_DIR:-${QUARANTINE_DIR}/human-first}" \
+            python3 "$(script_helper human_first.py)" restore 2>&1 | while IFS= read -r line; do log "$line"; done
+        [ "${PIPESTATUS[0]}" -eq 0 ] || { log "ERROR: Some transcripts could not be put back; see above."; exit 2; }
+        ;;
+
     all)
         log "========================================================="
         log "Full Library Maintenance"
@@ -156,7 +179,7 @@ case "$MODE" in
         ;;
 
     help|*)
-        echo "Usage: $0 {audit|report|pgs-cleanup|encoding|ordering|dedup|all}"
+        echo "Usage: $0 {audit|report|pgs-cleanup|encoding|ordering|dedup|human-first|human-first-list|human-first-restore|all}"
         echo ""
         echo "  audit       Full library health audit"
         echo "  report      Dashboard from lifetime stats"
@@ -164,6 +187,8 @@ case "$MODE" in
         echo "  encoding    Fix non-UTF-8 SRT files"
         echo "  ordering    Fix timestamp order in every es-MX/zh translation (run once after upgrading)"
         echo "  dedup       Quarantine duplicate subtitle files"
+        echo "  human-first Move PlexMind's own transcripts away from videos that carry a subtitle of their own"
+        echo "              (human-first-list only names them; human-first-restore puts them back)"
         echo "  all         Run all maintenance tasks"
         exit 1
         ;;

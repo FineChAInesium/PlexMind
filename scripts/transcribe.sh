@@ -1123,6 +1123,14 @@ fi
 
 ALL_MEDIA_DIRS=("${MOVIE_DIR}" "${TV_DIR}")
 validate_media_directories || exit 1
+# A video that carries a subtitle people made is not transcribed. A transcript
+# of ours made before the video had one (or before that rule) steps aside, so
+# there is one English subtitle and translations are made from that one.
+# Before the speech model is started: this needs no GPU.
+if [ "${HUMAN_SUBTITLE_FIRST:-1}" != "0" ]; then
+    prefer_human_subtitles apply "${ALL_MEDIA_DIRS[@]}" \
+        || log "WARNING: The check for transcripts beside a subtitle people made did not finish cleanly; see above."
+fi
 release_llama_gpu
 start_docker_container "Whisper" "${WHISPER_CONTAINER_NAME:-whisper-asr-webservice}" || exit 1
 wait_for_whisper_api

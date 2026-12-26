@@ -167,6 +167,9 @@ services:
       - ASR_CONTAINER_NAME=${ASR_CONTAINER_NAME:-plexmind-asr}
       # Waiting videos transcribed as one batch; blank: 25 with the router, 1 without.
       - LISTEN_FIRST_BATCH=${LISTEN_FIRST_BATCH:-}
+      # 1: a transcript of PlexMind's own steps aside (to DATA_DIR/quarantine/human-first)
+      # for a full text subtitle inside the video. 0 keeps both.
+      - HUMAN_SUBTITLE_FIRST=${HUMAN_SUBTITLE_FIRST:-1}
       - START_SIDECAR_CONTAINERS=${START_SIDECAR_CONTAINERS:-1}
       - STOP_SIDECAR_CONTAINERS=${STOP_SIDECAR_CONTAINERS:-1}
       - CHUNK_RETRY_ATTEMPTS=${CHUNK_RETRY_ATTEMPTS:-3}

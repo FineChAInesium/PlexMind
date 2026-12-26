@@ -53,7 +53,7 @@ The dashboard runs the jobs on schedule; the scripts can also be run directly.
 docker exec -e RUN_NOW=1 plexmind /app/transcribe.sh   # now, ignoring the window
 docker exec -e RUN_NOW=1 plexmind /app/translate.sh
 docker exec plexmind /app/stop-job.sh translate        # stops cleanly; resumes next run
-docker exec plexmind /app/maintenance.sh audit         # also: dedup, pgs-cleanup, ordering, all
+docker exec plexmind /app/maintenance.sh audit         # also: dedup, pgs-cleanup, ordering, human-first, all
 docker exec plexmind python3 /app/subtitle_retime.py video "/media/tv/Show/Episode.mkv"   # what re-timing would do; needs Whisper running; --apply writes it
 ```
 

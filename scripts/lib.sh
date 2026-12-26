@@ -290,6 +290,27 @@ extract_text_source() {
     python3 "$(script_helper subtitle_inventory.py)" extract "$2" "$1" "$3" 2>/dev/null
 }
 
+# --- A SUBTITLE PEOPLE MADE COMES FIRST ---
+# prefer_human_subtitles apply|list DIR...: PlexMind's own transcripts beside
+# videos that carry a full text subtitle in the same language are moved to
+# QUARANTINE_DIR/human-first (list: only named). See human_first.py. Sets
+# HUMAN_FIRST_MOVED; fails when a transcript could not be moved.
+prefer_human_subtitles() {
+    local mode="$1" line rc=1
+    shift
+    HUMAN_FIRST_MOVED=0
+    while IFS= read -r line; do
+        case "$line" in
+            TOTAL:*) HUMAN_FIRST_MOVED="${line#TOTAL:}" ;;
+            RC:*) rc="${line#RC:}" ;;
+            ?*) log "$line" ;;
+        esac
+    done < <(DATA_DIR="$DATA_DIR" HUMAN_FIRST_DIR="${HUMAN_FIRST_DIR:-${QUARANTINE_DIR}/human-first}" \
+        HUMAN_FIRST_LANGUAGE="${HUMAN_FIRST_LANGUAGE:-${TRANSCRIPTION_LANGUAGE:-en}}" PYTHONUNBUFFERED=1 \
+        python3 "$(script_helper human_first.py)" "$mode" --seconds "${HUMAN_FIRST_MAX_SECONDS:-600}" "$@" 2>&1 < /dev/null; echo "RC:$?")
+    [ "$rc" = "0" ]
+}
+
 # Prints the video a subtitle belongs to: DIR/BASE.<video extension>, any case.
 video_for_subtitle() {
     local dir="$1" base="$2" f
