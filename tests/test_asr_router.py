@@ -64,8 +64,8 @@ def test_every_routable_qwen_language_has_the_name_qwen_wants():
 class Stand:
     """A stand-in for an engine's process."""
 
-    def __init__(self, name, log, fail_calls=0):
-        self.name, self.log, self.up, self.fail_calls = name, log, True, fail_calls
+    def __init__(self, name, log, fail_calls=0, crowded=None):
+        self.name, self.log, self.up, self.fail_calls, self.crowded = name, log, True, fail_calls, crowded
         log.append(f"start {name}")
 
     def call(self, request):
@@ -73,6 +73,9 @@ class Stand:
             self.fail_calls -= 1
             self.up = False
             raise router.EngineFailed(f"{self.name} ended")
+        if self.crowded and self.crowded():
+            self.log.append(f"no memory {self.name}")
+            return {"ok": False, "error": "OutOfMemoryError: CUDA out of memory. Tried to allocate 1.20 GiB."}
         return {"ok": True, "engine": self.name, "request": request}
 
     def alive(self):
@@ -83,21 +86,37 @@ class Stand:
         self.log.append(f"stop {self.name}")
 
 
-def engines(budget, idle=600.0, fail=None, clock=None):
-    """FAIL maps an engine to "start" (it cannot start) or to the number of
-    times it is started only to die on its first request."""
-    log, fail = [], dict(fail or {})
+def engines(budget, idle=600.0, fail=None, clock=None, holds=None, card=12.0, said=None):
+    """FAIL maps an engine to "start" (it cannot start), to "beside" (it cannot
+    start while another engine is up), to "crowded" (its requests run out of
+    memory while another engine is up) or to the number of times it is started
+    only to die on its first request.
+    HOLDS is what each running engine really has of a CARD of that many GB;
+    given, the engines can ask the card what is free. SAID collects what the
+    engines log."""
+    log, fail, up = [], dict(fail or {}), []
+
+    def others(name):
+        return [stand for stand in up if stand.up and stand.name != name]
 
     def start(name):
-        if fail.get(name) == "start":
-            raise router.EngineFailed(f"{name} could not start")
-        dies = fail.get(name, 0)
+        if fail.get(name) == "start" or (fail.get(name) == "beside" and others(name)):
+            log.append(f"no start {name}")
+            raise router.EngineFailed(f"{name} could not start: CUDA failed with error out of memory")
+        dies = fail.get(name, 0) if isinstance(fail.get(name, 0), int) else 0
         if dies:
             fail[name] = dies - 1
-        return Stand(name, log, fail_calls=1 if dies else 0)
+        stand = Stand(name, log, fail_calls=1 if dies else 0,
+                      crowded=(lambda: bool(others(name))) if fail.get(name) == "crowded" else None)
+        up.append(stand)
+        return stand
 
     kwargs = {"clock": clock} if clock else {}
-    return router.Engines(start, budget=budget, idle_seconds=idle, log=lambda _m: None, **kwargs), log
+    if holds is not None:
+        kwargs["free"] = lambda: card - sum(holds.get(stand.name, 0.0) for stand in up if stand.up)
+    pool = router.Engines(start, budget=budget, idle_seconds=idle,
+                          log=(said.append if said is not None else lambda _m: None), **kwargs)
+    return pool, log
 
 
 def test_cohere_and_whisper_share_a_12_gb_card():
@@ -157,9 +176,107 @@ def test_an_engine_that_cannot_start_is_not_tried_twice():
     pool.run("whisper", {})
     with pytest.raises(router.EngineFailed):
         pool.run("qwen", {})
-    assert log == ["start whisper", "stop whisper"]
+    assert log == ["start whisper", "stop whisper", "no start qwen"]
     assert pool.run("whisper", {})["ok"]         # and Whisper can answer instead
     assert log[-1] == "start whisper"
+
+
+# --- an engine that holds more than its measured peak ---------------------------
+# Seen on the 12 GB card: Cohere, booked at 5.5 GB, sat on 7.5 GB after one
+# long file and on 8.4 to 9.5 GB after many, and Whisper (3.9 GB) then had no
+# room to start. Every language check of untagged audio got an error for
+# answer, for as long as Cohere stayed loaded.
+
+def test_the_card_is_asked_before_an_engine_is_started_beside_another():
+    said = []
+    pool, log = engines(budget=11.0, holds={"cohere": 9.5, "whisper": 3.9}, said=said)
+    pool.run("cohere", {})
+    pool.run("whisper", {})                      # 5.5 + 3.5 fits in 11; 2.5 GB free does not hold Whisper
+    assert log == ["start cohere", "stop cohere", "start whisper"]
+    assert pool.running() == ["whisper"]
+    assert "stopping cohere: the GPU has 2.5 GB free and whisper needs 4.0" in said
+    pool.run("cohere", {})                       # 8.1 GB free: Cohere starts beside Whisper
+    assert log[-1] == "start cohere" and pool.running() == ["cohere", "whisper"]
+
+
+def test_engines_that_keep_to_their_peak_still_share_the_card():
+    pool, log = engines(budget=11.0, holds={"cohere": 7.5, "whisper": 3.9})
+    pool.run("cohere", {})                       # as measured: 7.5 + 3.9 of 12
+    pool.run("whisper", {})
+    pool.run("cohere", {})
+    assert log == ["start cohere", "start whisper"]
+
+
+def test_only_as_many_engines_stop_as_the_card_needs():
+    ticks = iter(range(100))
+    pool, log = engines(budget=24.0, card=16.0, holds={"cohere": 5.0, "whisper": 3.9, "qwen": 8.9},
+                        clock=lambda: next(ticks))
+    pool.run("cohere", {})                       # used longest ago
+    pool.run("whisper", {})
+    pool.run("qwen", {})                         # 7.1 GB free, 8.9 wanted: Cohere goes, Whisper stays
+    assert log == ["start cohere", "start whisper", "stop cohere", "start qwen"]
+    assert pool.running() == ["qwen", "whisper"]
+
+
+def test_a_card_that_cannot_be_asked_changes_nothing():
+    log = []
+    pool = router.Engines(lambda name: Stand(name, log), budget=11.0, log=lambda _m: None, free=lambda: None)
+    pool.run("cohere", {})
+    pool.run("whisper", {})
+    assert log == ["start cohere", "start whisper"]
+
+
+def test_an_engine_that_cannot_start_beside_the_others_gets_the_card_to_itself():
+    said = []
+    pool, log = engines(budget=11.0, fail={"whisper": "beside"}, said=said)
+    pool.run("cohere", {})
+    assert pool.run("whisper", {})["ok"]
+    assert log == ["start cohere", "no start whisper", "stop cohere", "start whisper"]
+    assert pool.running() == ["whisper"]
+    assert any(line.startswith("whisper did not start: whisper could not start: CUDA failed") for line in said)
+    assert "starting whisper once more, with the GPU to itself" in said
+    assert pool.run("cohere", {})["ok"]          # and Cohere comes back when it is asked for
+    assert pool.running() == ["cohere", "whisper"]
+
+
+def test_an_engine_that_cannot_start_even_alone_is_tried_twice_and_no_more():
+    said = []
+    pool, log = engines(budget=11.0, fail={"whisper": "start"}, said=said)
+    pool.run("cohere", {})
+    with pytest.raises(router.EngineFailed):
+        pool.run("whisper", {})
+    assert log == ["start cohere", "no start whisper", "stop cohere", "no start whisper"]
+    assert pool.running() == []
+    assert sum(line.startswith("whisper did not start") for line in said) == 2
+
+
+def test_a_request_that_runs_out_of_memory_beside_another_engine_is_asked_again_alone():
+    pool, log = engines(budget=11.0, fail={"cohere": "crowded"})
+    pool.run("whisper", {})
+    answer = pool.run("cohere", {"n": 1})
+    assert answer["ok"] and answer["request"] == {"n": 1}
+    assert log == ["start whisper", "start cohere", "no memory cohere", "stop whisper"]
+    assert pool.running() == ["cohere"]
+
+
+def test_out_of_memory_with_the_card_to_itself_is_the_answer():
+    log = []
+    pool = router.Engines(lambda name: Stand(name, log, crowded=lambda: True), budget=11.0, log=lambda _m: None)
+    answer = pool.run("cohere", {})
+    assert answer["ok"] is False and "out of memory" in answer["error"]
+    assert log == ["start cohere", "no memory cohere"]      # asked once: nothing to stop, nothing to gain
+
+
+@pytest.mark.parametrize("answer,expected", [
+    ({"ok": False, "error": "OutOfMemoryError: CUDA out of memory. Tried to allocate 20.00 MiB."}, True),
+    ({"ok": False, "error": "RuntimeError: CUDA failed with error out of memory"}, True),
+    ({"ok": False, "error": "ValueError: the audio is empty"}, False),
+    ({"ok": True, "result": {"text": "we are out of memory, said the robot"}}, False),
+    ({"ok": False}, False),
+    (None, False),
+])
+def test_what_counts_as_running_out_of_memory(answer, expected):
+    assert router.out_of_memory(answer) is expected
 
 
 def test_an_engine_found_dead_is_replaced():

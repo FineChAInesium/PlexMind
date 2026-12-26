@@ -11,6 +11,8 @@ calls does, and picks the speech model by the language of the request.
 
 Each engine is a process of its own (worker.py), started when first needed
 and stopped when another engine needs its GPU memory or it has been idle.
+An engine keeps only its model between requests, and before one is started
+beside others the card is asked what it has free.
 
 Settings (environment):
   ASR_ROUTES                language=engine pairs, e.g. "en=cohere,zh=qwen"
@@ -161,9 +163,21 @@ def gpu_budget() -> float:
         return 0.0
 
 
+def gpu_free() -> Optional[float]:
+    """GB of the card's memory that nothing holds right now; None when the
+    card cannot be asked."""
+    try:
+        out = subprocess.run(["nvidia-smi", "--query-gpu=memory.free", "--format=csv,noheader,nounits"],
+                             capture_output=True, text=True, timeout=15).stdout
+        return float(out.strip().splitlines()[0]) / 1024.0
+    except (OSError, ValueError, IndexError, subprocess.SubprocessError):
+        return None
+
+
 ROUTES, ROUTE_NOTES = router.parse_routes(os.getenv("ASR_ROUTES"))
 GPU_BUDGET = gpu_budget()
-ENGINES = router.Engines(Process, budget=GPU_BUDGET, idle_seconds=float(os.getenv("ASR_IDLE_SECONDS") or "600"), log=log)
+ENGINES = router.Engines(Process, budget=GPU_BUDGET, idle_seconds=float(os.getenv("ASR_IDLE_SECONDS") or "600"), log=log,
+                         free=gpu_free)
 
 
 # --- audio ---------------------------------------------------------------------
@@ -384,7 +398,7 @@ def asr(
             os.remove(pcm)
     log(f"{engine}: {seconds:.0f} s of audio, task {task}, language {language or 'auto'}, "
         f"{len(result['segments'])} line(s), output {output}, {time.time() - began:.1f} s, "
-        f"GPU peak {answer.get('gpu_gb', 0)} GB")
+        f"GPU peak {answer.get('gpu_gb', 0)} GB" + (f", {answer['gpu_kept_gb']} GB kept" if answer.get("gpu_kept_gb") else ""))
     name = quote(audio_file.filename or "audio")
     return Response(lines.format_result(result, output), media_type=lines.MEDIA_TYPES[output],
                     headers={"Asr-Engine": engine, "Content-Disposition": f'attachment; filename="{name}.{output}"'})

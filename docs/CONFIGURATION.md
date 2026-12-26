@@ -207,7 +207,7 @@ Nothing is chosen per file by hand. PlexMind already knows the language before i
 
 What to know before switching it on:
 
-- **GPU memory.** Cohere needs about 5.5 GB, Whisper 4 GB and Qwen 8.4 GB. Each model is loaded when first needed and unloaded after ten idle minutes. Cohere and Whisper fit a 12 GB card together; Qwen takes it alone, so the router swaps models when Chinese follows another language: 7 to 12 seconds each time. To keep that rare, transcription takes waiting videos 25 at a time (`LISTEN_FIRST_BATCH`): Whisper first names the language of every audio track that has no tag, then the batch is transcribed one model at a time, Qwen last. Below 12 GB, route Chinese back to Whisper (`ASR_ROUTES=en=cohere`).
+- **GPU memory.** Cohere needs about 5.5 GB, Whisper 4 GB and Qwen 8.4 GB. Each model is loaded when first needed and unloaded after ten idle minutes. Cohere and Whisper fit a 12 GB card together; Qwen takes it alone, so the router swaps models when Chinese follows another language: 7 to 12 seconds each time. After every request a model gives back the working memory it no longer needs, so one that has just done a long film does not sit on memory the next model needs. Before a model is started beside another, the router asks the card how much is free and stops the other when that is not enough; a model that still cannot start gets the card to itself and one more try, and the log says why. To keep that rare, transcription takes waiting videos 25 at a time (`LISTEN_FIRST_BATCH`): Whisper first names the language of every audio track that has no tag, then the batch is transcribed one model at a time, Qwen last. Below 12 GB, route Chinese back to Whisper (`ASR_ROUTES=en=cohere`).
 - **Disk.** The image is about 9 GB (PyTorch and the CUDA libraries); the three models are about 10 GB.
 - **Names.** Cohere takes no prompt, so the name hints PlexMind gives Whisper (`WHISPER_CAST_PROMPT`) do nothing for English files while the router is on.
 - **Speed.** Cohere is several times faster than Whisper turbo (a 22-minute episode in 20 seconds against 76). Qwen is somewhat slower (a 47-minute episode in under 4 minutes against 3).
@@ -266,7 +266,7 @@ The router's own settings (environment of the `plexmind-asr` container):
 | `ASR_QWEN_BATCH` | `2` | Qwen's batch size. 2 keeps it inside 12 GB; larger is faster on a larger card. |
 | `ASR_WHISPER_MODEL` | `turbo` | The Whisper model, as in the Whisper service. Compose passes `WHISPER_MODEL`. |
 
-Every answer carries an `Asr-Engine` header naming the model that made it, and the router's log (`docker logs plexmind-asr`) has one line per request: the model, the language, the length of the audio, how long it took and the GPU memory in use.
+Every answer carries an `Asr-Engine` header naming the model that made it, and the router's log (`docker logs plexmind-asr`) has one line per request: the model, the language, the length of the audio, how long it took, the GPU memory in use and, where it is not zero, how much working memory the model kept afterwards.
 
 ## Every setting, with its default
 

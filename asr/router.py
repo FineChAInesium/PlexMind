@@ -31,6 +31,16 @@ ALIASES = {"eng": "en", "chi": "zh", "zho": "zh", "cmn": "zh", "zh-cn": "zh", "z
 # with a batch size of 2).
 DEFAULT_NEEDS = {"cohere": 5.5, "qwen": 8.4, "whisper": 3.5}
 
+# What an engine's process takes on top of that peak (its CUDA context): asked
+# of the card as well before an engine is started beside others.
+HEADROOM = 0.5
+
+
+def out_of_memory(answer) -> bool:
+    """True for an engine's answer that says the GPU ran out during the request."""
+    return (isinstance(answer, dict) and answer.get("ok") is False
+            and "out of memory" in str(answer.get("error") or "").lower())
+
 
 def base_language(language: str | None) -> str:
     code = (language or "").strip().lower()
@@ -75,16 +85,23 @@ class EngineFailed(RuntimeError):
 class Engines:
     """The running engines. One request at a time; an engine is started when
     first asked for, and others are stopped first when the GPU cannot hold
-    them together."""
+    them together.
+
+    The sums are made with each engine's measured peak, and an engine can hold
+    more than that (Cohere once sat on 9.5 GB, against 5.5). So the card is
+    asked too before a start; an engine that still cannot start beside the
+    others gets the card to itself and one more try; and so does a request
+    that runs out of memory beside them."""
 
     def __init__(self, start, needs: dict | None = None, budget: float = 0.0, idle_seconds: float = 600.0,
-                 clock=time.monotonic, log=print):
+                 clock=time.monotonic, log=print, free=None):
         self._start = start              # start(name) -> object with call(request), alive(), stop()
         self._needs = {**DEFAULT_NEEDS, **(needs or {})}
         self._budget = budget            # GB; 0 or less: one engine at a time
         self._idle = idle_seconds
         self._clock = clock
         self._log = log
+        self._free = free                # free() -> GB the card has free right now, or None when it cannot be asked
         self._lock = threading.Lock()
         self._workers: dict = {}
         self._used: dict = {}
@@ -106,6 +123,13 @@ class Engines:
         while others and (self._budget <= 0
                           or sum(self._needs[o] for o in others) + self._needs[name] > self._budget):
             self._drop(others.pop(0), f"the GPU cannot hold it together with {name}")
+        # The sums say there is room. Does the card?
+        wanted = self._needs[name] + HEADROOM
+        while others and self._free is not None:
+            free = self._free()
+            if free is None or free >= wanted:
+                break
+            self._drop(others.pop(0), f"the GPU has {free:.1f} GB free and {name} needs {wanted:.1f}")
 
     def _ready(self, name: str):
         worker = self._workers.get(name)
@@ -115,23 +139,47 @@ class Engines:
             self._drop(name, "it had ended")
         self._make_room(name)
         self._log(f"starting {name}")
-        worker = self._start(name)
+        try:
+            worker = self._start(name)
+        except EngineFailed as exc:
+            self._log(f"{name} did not start: {exc}")
+            if not self._workers:
+                raise                    # it had the card to itself: not tried twice
+            # Beside other engines the likeliest reason is room, whatever the
+            # sums and the card said. Without this a language that needs this
+            # engine got no answer for as long as the others stayed loaded.
+            for other in list(self._workers):
+                self._drop(other, f"{name} could not start beside it")
+            self._log(f"starting {name} once more, with the GPU to itself")
+            try:
+                worker = self._start(name)
+            except EngineFailed as again:
+                self._log(f"{name} did not start: {again}")
+                raise
         self._workers[name] = worker
         return worker
+
+    def _call(self, name: str, worker, request: dict) -> dict:
+        answer = worker.call(request)
+        if out_of_memory(answer) and len(self._workers) > 1:
+            for other in [n for n in self._workers if n != name]:
+                self._drop(other, f"{name} ran out of GPU memory beside it")
+            answer = worker.call(request)
+        return answer
 
     def run(self, name: str, request: dict) -> dict:
         if name not in ENGINES:
             raise EngineFailed(f"no engine named {name}")
         with self._lock:
-            worker = self._ready(name)       # an engine that cannot start is not tried twice
+            worker = self._ready(name)
             try:
-                answer = worker.call(request)
+                answer = self._call(name, worker, request)
             except EngineFailed as first:
                 # An engine that died mid-request gets one fresh start.
                 self._drop(name, f"it failed ({first})")
                 worker = self._ready(name)
                 try:
-                    answer = worker.call(request)
+                    answer = self._call(name, worker, request)
                 except EngineFailed as second:
                     self._drop(name, f"it failed again ({second})")
                     raise

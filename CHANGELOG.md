@@ -7,6 +7,11 @@
   - A video whose language an earlier run heard is not listened to again.
   - `LISTEN_FIRST_BATCH` sets the batch size; `1` takes one video at a time. Without the router that is the default, and nothing changes.
 - **A language check that gets no answer is no longer taken for English.** When the speech service answered a sample of untagged audio with an error (the router does while a model cannot start), the error counted as a sample in which English was heard, so a film in another language could get an English transcript. Only real answers count now. A video with fewer than half of its samples answered is left as it is, without a failure marker, for a later run; after two such videos in a row the check is not tried again in that run; the run ends "completed with errors" and says how many videos it left.
+- **Speech router: Whisper can start beside Cohere again.** After a long film Cohere's process kept several GB of working memory it no longer used (seen: 7.5 to 9.5 GB held where the model needs 5.5), and Whisper, asked next to name a language, then could not start; the router only said so in its answer, not in its log.
+  - A model gives its spare working memory back after every request.
+  - Before a model is started beside another, the router asks the card how much memory is free, and stops the other model when it is not enough.
+  - A model that cannot start beside another gets the card to itself and one more try. A request that runs out of GPU memory beside another model is run once more alone.
+  - The router's log now says why a model did not start, and how much working memory a model kept after a request.
 
 ## v1.0.21 - 2026-12-25
 

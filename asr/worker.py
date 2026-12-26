@@ -10,14 +10,17 @@ the model is loaded, then one answer for each request read from standard input.
 
   request  {"id", "pcm", "task", "language", "prompt", "word_timestamps", "detect"}
            pcm: a file of raw 16 kHz mono 16-bit audio
-  answer   {"id", "ok": true, "result": {...}, "seconds", "gpu_gb"}
-           or {"id", "ok": false, "error"}
+  answer   {"id", "ok": true, "result": {...}, "seconds", "gpu_gb", "gpu_kept_gb"}
+           or {"id", "ok": false, "error", "gpu_kept_gb"}
+           gpu_gb: the request's peak; gpu_kept_gb: what the engine still
+           holds once it has answered (nothing spare is kept between requests)
 
   result   whisper: {"language", "segments"}   (Whisper's own lines)
            cohere, qwen: {"language", "text", "words": [{"w", "s", "e"}]}
 """
 from __future__ import annotations
 
+import gc
 import json
 import os
 import sys
@@ -143,6 +146,19 @@ def load_qwen():
 LOADERS = {"whisper": load_whisper, "cohere": load_cohere, "qwen": load_qwen}
 
 
+def give_back(torch) -> float:
+    """Hand the GPU memory PyTorch keeps for the next request back to the card;
+    returns the GB still held (the model itself). PyTorch never gives that
+    spare memory back by itself, and it only grows: Cohere needs 5.5 GB at its
+    peak and sat on 7.5 to 9.5 GB after long files, which left Whisper no room
+    to start beside it."""
+    if not torch.cuda.is_available():
+        return 0.0
+    gc.collect()
+    torch.cuda.empty_cache()
+    return round(torch.cuda.memory_reserved() / 2 ** 30, 2)
+
+
 def main() -> int:
     if len(sys.argv) != 2 or sys.argv[1] not in LOADERS:
         print(__doc__, file=sys.stderr)
@@ -175,7 +191,7 @@ def main() -> int:
             return 0
         if not line.strip():
             continue
-        request, began = {}, time.time()
+        request, began, answer = {}, time.time(), None
         try:
             request = json.loads(line)
             audio = np.fromfile(request["pcm"], dtype=np.int16).astype(np.float32) / 32768.0
@@ -187,12 +203,15 @@ def main() -> int:
                 # Whisper's engine keeps its own memory: report what the card has in use.
                 free, total = torch.cuda.mem_get_info()
                 peak = (total - free) / 2 ** 30
-            say({"id": request.get("id"), "ok": True, "result": result,
-                 "seconds": round(time.time() - began, 2), "gpu_gb": round(peak, 2)})
+            answer = {"id": request.get("id"), "ok": True, "result": result,
+                      "seconds": round(time.time() - began, 2), "gpu_gb": round(peak, 2)}
         except Exception as exc:
-            say({"id": request.get("id"), "ok": False, "error": f"{type(exc).__name__}: {exc}"[:600]})
-            if torch.cuda.is_available():
-                torch.cuda.empty_cache()
+            answer = {"id": request.get("id"), "ok": False, "error": f"{type(exc).__name__}: {exc}"[:600]}
+        # Before the answer goes out, and with the error and what it held on
+        # to gone: the router may start another engine the moment it has it.
+        audio = None
+        answer["gpu_kept_gb"] = give_back(torch)
+        say(answer)
 
 
 if __name__ == "__main__":
