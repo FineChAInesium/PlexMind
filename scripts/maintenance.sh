@@ -1,7 +1,7 @@
 #!/bin/bash
 # ==============================================================================
 # maintenance.sh — Library Maintenance Utility
-# Version: 1.0.23 — PlexMind release line
+# Version: 1.0.24 — PlexMind release line
 #
 # Usage:
 #   ./maintenance.sh audit       — Full library audit report
