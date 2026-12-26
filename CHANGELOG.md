@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- **Transcription now runs at the same time as a translation that needs no GPU.** A translation sent to the agent or a cloud API leaves the GPU free, yet transcription and translation kept each other out: the nightly transcription paused a running translation, and a translation could not start while transcription ran. The two now share the library. Transcription starts beside such a translation without pausing it, and such a translation starts while transcription has the GPU busy.
+  - One job works on a video at a time. The job that finds a video taken writes a `BUSY` line to its log and takes the video on a later run; nothing is marked failed. This covers every place where one job could have changed a file under the other: a transcript replaced or moved away while it was being translated, a translation written while an older transcript was being made again, a subtitle re-timed by the sync check, and the check of a new translation's line order.
+  - A translation on the local model still takes turns with transcription, since both need the GPU. Watermark, maintenance and re-time still have the library to themselves.
+  - `SIDE_BY_SIDE_JOBS=0` goes back to one job at a time. See [Transcription beside translation](docs/CONFIGURATION.md#transcription-beside-translation).
+
 ## v1.0.24 - 2026-12-26
 
 - **A film in two languages no longer loses its lines halfway.** With the speech router, a Chinese film with English dialogue could get lines for its first part only, and the whole transcript was then thrown away. Qwen times a word without the marks inside it, so a word with a hyphen was not found in the text; after one long enough, no later word was found either. Words are now matched by their letters, and the place in the text is found again when a word is missed. The router's log says so when many timed words find no place.

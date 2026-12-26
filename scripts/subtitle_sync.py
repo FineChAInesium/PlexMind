@@ -49,6 +49,7 @@ import uuid
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import video_claims  # noqa: E402
 from subtitle_tidy import LEGACY_WATERMARK  # noqa: E402
 
 DATA_DIR = Path(os.getenv("DATA_DIR", "/app/data"))
@@ -451,6 +452,11 @@ def check_one(video: Path, sub: Path, lang: str, cues: list[dict], info: dict, v
             "method": "none"}
 
 
+# What act() answers for a subtitle it would have changed while a translation
+# was working on the video. scan() then checks that subtitle again next run.
+BUSY = "reported (its video is being translated right now; checked again on the next run)"
+
+
 def act(result: dict, video: Path, sub: Path, lang: str, cues: list[dict], info: dict,
         fix: bool, targets: set, retranscribe: list) -> str:
     v = result["verdict"]
@@ -471,25 +477,31 @@ def act(result: dict, video: Path, sub: Path, lang: str, cues: list[dict], info:
     languages = {s["lang"] for s in info["audio"] if s["lang"]}
     if v == "different_cut" and "does not match" in result.get("why", "") and len(languages) > 1:
         return "reported (the video has audio in several languages)"
-    if v in ("shifted", "stretched"):
-        a, b = result["a"], result["b"]
-        for path in [sub] + plexmind_translations(video, sub):
-            try:
-                own = parse_srt(path.read_text(encoding="utf-8", errors="replace"))
-            except OSError:
-                continue
-            quarantine_copy(path, "sync-backups", move=False)
-            write_srt(path, transform(own, a, b))
-        return "retimed"
-    # different_cut: only a subtitle PlexMind can make again is replaced.
-    if lang == "en" and audio_track(info, "en") is not None:
-        for path in [sub] + plexmind_translations(video, sub):
-            quarantine_copy(path, "sync-replaced", move=True)
-        retranscribe.append(str(video))
-        return "replaced"
-    if lang in targets:
-        quarantine_copy(sub, "sync-replaced", move=True)
-        return "removed; translation will redo it"
+    # Everything below rewrites or moves subtitles of this video, the
+    # translations PlexMind made among them. A translation that runs beside
+    # this job may be reading or replacing those very files.
+    with video_claims.claim(video.with_suffix("")) as mine:
+        if not mine:
+            return BUSY
+        if v in ("shifted", "stretched"):
+            a, b = result["a"], result["b"]
+            for path in [sub] + plexmind_translations(video, sub):
+                try:
+                    own = parse_srt(path.read_text(encoding="utf-8", errors="replace"))
+                except OSError:
+                    continue
+                quarantine_copy(path, "sync-backups", move=False)
+                write_srt(path, transform(own, a, b))
+            return "retimed"
+        # different_cut: only a subtitle PlexMind can make again is replaced.
+        if lang == "en" and audio_track(info, "en") is not None:
+            for path in [sub] + plexmind_translations(video, sub):
+                quarantine_copy(path, "sync-replaced", move=True)
+            retranscribe.append(str(video))
+            return "replaced"
+        if lang in targets:
+            quarantine_copy(sub, "sync-replaced", move=True)
+            return "removed; translation will redo it"
     return "reported (PlexMind cannot make this language)"
 
 
@@ -589,7 +601,8 @@ def scan(retranscribe_file: str | None, deadline: float | None) -> int:
             changed_videos.add(str(video))
         subs_state[str(sub)] = {
             # A retimed file keeps its old signature, so the next run checks the fix.
-            "sig": sig if action == "retimed" or not sub.exists() else signature(sub),
+            # One left alone for a translation has none: the next run checks it again.
+            "sig": None if action == BUSY else sig if action == "retimed" or not sub.exists() else signature(sub),
             "checked": time.time(), "lang": lang,
             "video": str(video), "flags": flags, "action": action,
             **{k: result[k] for k in ("verdict", "why", "offsets", "method", "matched_lines", "speech_lines") if k in result},

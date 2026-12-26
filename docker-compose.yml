@@ -175,6 +175,9 @@ services:
       # from them are noted for the agent's redo (local: the local model's; all).
       - TRANSCRIPT_REDO_PER_RUN=${TRANSCRIPT_REDO_PER_RUN:-150}
       - TRANSCRIPT_REDO_TRANSLATIONS=${TRANSCRIPT_REDO_TRANSLATIONS:-local}
+      # 1: transcription runs at the same time as a translation that needs no GPU
+      # (one sent to the agent or a cloud API). 0: one job at a time.
+      - SIDE_BY_SIDE_JOBS=${SIDE_BY_SIDE_JOBS:-1}
       - START_SIDECAR_CONTAINERS=${START_SIDECAR_CONTAINERS:-1}
       - STOP_SIDECAR_CONTAINERS=${STOP_SIDECAR_CONTAINERS:-1}
       - CHUNK_RETRY_ATTEMPTS=${CHUNK_RETRY_ATTEMPTS:-3}

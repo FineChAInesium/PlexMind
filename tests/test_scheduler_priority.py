@@ -1,6 +1,7 @@
 """Transcription and the monthly recommendation batch pause a long translation
 run instead of waiting behind it; translation resumes afterwards."""
 import asyncio
+import os
 import time
 from datetime import datetime
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -13,12 +14,16 @@ IDLE = {"vendor": "nvidia", "pct": 0, "probe_error": None}
 
 
 class ControlPlane:
-    """Fake scripts controller: translation holds the lock until stopped."""
+    """Fake scripts controller: a job holds its locks, as lib.sh takes them,
+    until it is stopped."""
 
     def __init__(self, translating=True):
         self.translating = translating
-        # A translation sent to the cloud API holds the media lock only.
+        # A translation sent to the agent or a cloud API holds no GPU lock.
         self.translation_on_cloud = False
+        # Set by a test for a transcription that is running; a launch alone
+        # does not, so a test decides when "transcription" has finished.
+        self.transcribing = False
         self.calls = []
 
     async def launch(self, job, *args):
@@ -34,25 +39,33 @@ class ControlPlane:
         return {"status": "stopping"}
 
     async def status(self, job):
-        return {"running": job == "translate" and self.translating}
+        return {"running": (job == "translate" and self.translating) or (job == "transcribe" and self.transcribing)}
 
-    def held_lock(self):
-        return "plexmind_media_mutation.lock" if self.translating else None
+    def lock_holders(self, name):
+        """How lib.sh's jobs hold the lock NAME: transcription and translation
+        take the library together unless SIDE_BY_SIDE_JOBS is off."""
+        if name == "plexmind_media_mutation.lock":
+            if not (self.translating or self.transcribing):
+                return None
+            return "shared" if scheduler.side_by_side() else "alone"
+        return "alone" if self.gpu_lock_held() else None
 
     def gpu_lock_held(self):
-        return self.translating and not self.translation_on_cloud
+        return self.transcribing or (self.translating and not self.translation_on_cloud)
 
 
 @pytest.fixture
-def plane(tmp_path):
+def plane(tmp_path, monkeypatch):
     control = ControlPlane()
+    monkeypatch.delenv("SIDE_BY_SIDE_JOBS", raising=False)
     with patch.object(scheduler, "SCHEDULE_STATE_PATH", tmp_path / "scheduler_state.json"), \
             patch.object(scheduler, "SENTINEL_PATH", str(tmp_path / "plexmind.running")), \
             patch.object(scheduler, "_SCRIPT_LAST_WINDOW", {}), \
             patch.object(scheduler, "_SCRIPT_LAUNCHER", control.launch), \
             patch.object(scheduler, "_SCRIPT_STOPPER", control.stop), \
             patch.object(scheduler, "_SCRIPT_STATUS", control.status), \
-            patch.object(scheduler, "_held_script_lock", control.held_lock), \
+            patch.object(scheduler, "_lock_holders", control.lock_holders), \
+            patch.object(scheduler, "_translation_needs_gpu", lambda: not control.translation_on_cloud), \
             patch.object(scheduler, "_gpu_lock_held", control.gpu_lock_held), \
             patch.object(scheduler, "_sustained_gpu_info", AsyncMock(return_value=IDLE)), \
             patch.object(scheduler, "TRANSCRIBE_START_HOUR", 0), \
@@ -224,3 +237,135 @@ def test_cloud_monthly_retry_does_not_wait_for_transcription(plane):
         asyncio.run(scheduler._monthly_retry_tick())
     launcher.assert_called_once_with("monthly_retry")
     assert plane.calls == []
+
+
+# --- Transcription beside a translation that needs no GPU (SIDE_BY_SIDE_JOBS) ---
+
+def test_transcription_starts_beside_a_translation_on_the_agent(plane):
+    # The translation holds the library lock shared and no GPU lock: nothing
+    # of it is in transcription's way, so it is not stopped.
+    plane.translation_on_cloud = True
+    transcribe_tick()
+    assert plane.calls == [("start", "transcribe")]
+    assert plane.translating is True
+    assert "translation_paused" not in scheduler._load_schedule_state()
+    plane.reap.assert_not_called()
+
+
+def test_with_the_switch_off_that_translation_is_paused_as_before(plane, monkeypatch):
+    monkeypatch.setenv("SIDE_BY_SIDE_JOBS", "0")
+    plane.translation_on_cloud = True
+    transcribe_tick()
+    assert plane.calls == [("stop", "translate"), ("start", "transcribe")]
+    assert scheduler._load_schedule_state()["translation_paused"]["for"] == "transcribe"
+
+
+def test_a_translation_on_the_agent_starts_while_transcription_has_the_gpu(plane):
+    plane.translating, plane.transcribing, plane.translation_on_cloud = False, True, True
+    gpu = AsyncMock(return_value={"vendor": "nvidia", "pct": 99, "probe_error": None})
+    with patch.object(scheduler, "_sustained_gpu_info", gpu):
+        translate_tick()
+    assert plane.calls == [("start", "translate")]
+    gpu.assert_not_called()  # a busy GPU says nothing about a job that does not use it
+
+
+def test_a_translation_on_the_local_model_waits_for_transcription(plane):
+    plane.translating, plane.transcribing = False, True
+    translate_tick()
+    assert plane.calls == []
+    assert "translate" not in scheduler._SCRIPT_LAST_WINDOW
+
+
+def test_a_paused_local_translation_is_not_resumed_into_a_running_transcription(plane):
+    transcribe_tick()                      # pauses the local translation, starts transcription
+    plane.transcribing = True
+    plane.calls.clear()
+    translate_tick()
+    assert plane.calls == []               # the GPU is transcription's
+    plane.transcribing = False
+    translate_tick()
+    assert plane.calls == [("start", "translate")]
+
+
+def maintenance_tick(job="maintenance-audit"):
+    schedules = {name: {"enabled": True, "weekday": 0, "hour": 0} for name in scheduler.MAINTENANCE_JOBS}
+    with patch.object(scheduler, "job_schedules", return_value=schedules), \
+            patch.object(scheduler, "_maintenance_window", side_effect=lambda now, s: "week" if s is schedules[job] else None):
+        asyncio.run(scheduler._maintenance_tick())
+
+
+def test_maintenance_still_pauses_a_translation_that_runs_alone(plane):
+    plane.translation_on_cloud = True
+    maintenance_tick()
+    assert plane.calls == [("stop", "translate"), ("start", "maintenance-audit")]
+
+
+def test_maintenance_waits_for_transcription_and_leaves_the_translation_beside_it(plane):
+    # Maintenance takes the library alone. Stopping the translation would not
+    # let it start while transcription runs, so the translation keeps working.
+    plane.translation_on_cloud = plane.transcribing = True
+    maintenance_tick()
+    assert plane.calls == []
+    assert "translation_paused" not in scheduler._load_schedule_state()
+
+
+def test_a_local_batch_does_not_stop_a_translation_that_runs_beside_transcription(plane):
+    # The GPU lock is transcription's then; the translation holds none.
+    plane.translation_on_cloud = plane.transcribing = True
+    launcher = MagicMock(return_value="job1")
+    with patch.object(scheduler, "_RECOMMENDATION_LAUNCHER", launcher):
+        asyncio.run(scheduler._scheduled_run())
+    launcher.assert_called_once_with("monthly_cron")
+    assert plane.calls == []
+    assert "translation_paused" not in scheduler._load_schedule_state()
+
+
+def test_the_monthly_retry_waits_while_transcription_runs_beside_a_translation(plane):
+    plane.translation_on_cloud = plane.transcribing = True
+    launcher = MagicMock(return_value="job1")
+    with patch.object(recommendation_jobs, "created_since", return_value=[job("monthly_cron", "skipped", 1)]), \
+            patch.object(scheduler, "_RECOMMENDATION_LAUNCHER", launcher):
+        asyncio.run(scheduler._monthly_retry_tick())
+    launcher.assert_not_called()
+    assert plane.calls == []
+
+
+def test_which_lock_keeps_which_job_out(plane):
+    plane.translating = False
+    assert scheduler._held_script_lock("transcribe") is None
+    plane.translating = plane.translation_on_cloud = True       # a translation on the agent
+    assert scheduler._held_script_lock("transcribe") is None
+    assert scheduler._held_script_lock("maintenance-audit") == "plexmind_media_mutation.lock"
+    assert scheduler._held_script_lock() == "plexmind_media_mutation.lock"
+    plane.translation_on_cloud = False                          # the same on the local model
+    assert scheduler._held_script_lock("transcribe") == "plexmind_gpu.lock"
+    plane.translating, plane.transcribing = False, True         # transcription
+    assert scheduler._held_script_lock("translate") == "plexmind_gpu.lock"
+    plane.translation_on_cloud = True
+    assert scheduler._held_script_lock("translate") is None
+    assert scheduler._held_script_lock("retime") == "plexmind_media_mutation.lock"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="fcntl is a no-op shim on Windows")
+def test_real_locks_are_told_apart(tmp_path, monkeypatch):
+    monkeypatch.delenv("SIDE_BY_SIDE_JOBS", raising=False)
+    library = tmp_path / "plexmind_media_mutation.lock"
+    with patch.object(scheduler, "DATA_DIR", tmp_path), \
+            patch.object(scheduler, "_translation_needs_gpu", lambda: False):
+        assert scheduler._lock_holders("plexmind_media_mutation.lock") is None   # no file yet
+        assert not library.exists()                                             # and none made
+        with library.open("w") as one, library.open("r") as two:
+            scheduler.fcntl.flock(one, scheduler.fcntl.LOCK_SH | scheduler.fcntl.LOCK_NB)
+            scheduler.fcntl.flock(two, scheduler.fcntl.LOCK_SH | scheduler.fcntl.LOCK_NB)
+            assert scheduler._lock_holders("plexmind_media_mutation.lock") == "shared"
+            assert scheduler._held_script_lock("transcribe") is None
+            assert scheduler._held_script_lock("translate") is None
+            assert scheduler._held_script_lock("maintenance-dupes") == "plexmind_media_mutation.lock"
+            monkeypatch.setenv("SIDE_BY_SIDE_JOBS", "0")
+            assert scheduler._held_script_lock("transcribe") == "plexmind_media_mutation.lock"
+            monkeypatch.delenv("SIDE_BY_SIDE_JOBS")
+        with library.open("w") as alone:
+            scheduler.fcntl.flock(alone, scheduler.fcntl.LOCK_EX | scheduler.fcntl.LOCK_NB)
+            assert scheduler._lock_holders("plexmind_media_mutation.lock") == "alone"
+            assert scheduler._held_script_lock("transcribe") == "plexmind_media_mutation.lock"
+        assert scheduler._lock_holders("plexmind_media_mutation.lock") is None

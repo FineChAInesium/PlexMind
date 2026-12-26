@@ -50,7 +50,8 @@ landing in their lists. A user's picks are kept while they are under
 ## Scheduling
 
 - Recommendations: monthly, on the 1st at 03:00 UTC (editable on the dashboard).
-- Transcription: daily window 05:00-12:00. A running translation pauses for it.
+- Transcription: daily window 05:00-12:00. A translation on the local model pauses
+  for it; one on the agent or a cloud API keeps running beside it.
 - Translation: nightly window 23:00-03:00. A run keeps going through its backlog
   after the window closes unless `MAX_RUNTIME_MINUTES` caps it.
 

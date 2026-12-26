@@ -65,7 +65,11 @@ source "${SCRIPT_DIR}/lib.sh" || { echo "FATAL: Cannot load lib.sh"; exit 1; }
 mkdir -p "$(dirname "$LOG_FILE")"
 prepare_log_file
 acquire_lock "/tmp/translation_backfill.lock"
-acquire_lock "${DATA_DIR}/plexmind_media_mutation.lock"
+# Shared with a transcription run (SIDE_BY_SIDE_JOBS): a translation sent to
+# the agent or a cloud API needs no GPU and works beside it. A video is then
+# worked on by the one that claims it first (claim_video). A run on the local
+# model is still kept out, and keeps transcription out, by the GPU lock below.
+acquire_lock "${DATA_DIR}/plexmind_media_mutation.lock" "$(library_lock_mode)"
 
 # --- WHERE TRANSLATION IS SENT ---
 # llama.cpp, or a cloud API when Settings (Cloud AI) or LLM_API_KEY sends
@@ -160,6 +164,10 @@ export TOTAL_FILES_SCANNED=0 TRANSLATIONS_PROCESSED=0 SKIPPED_EXISTING=0 SKIPPED
 export SESSION_PROCESSING_SECONDS=0
 FILES_SINCE_HEALTH_CHECK=0
 TRANSLATED_FILES=()
+# The video each of them belongs to (DIR/Title), and the translations left
+# for a later run because transcription was working on their video.
+TRANSLATED_BASES=()
+SKIPPED_BUSY=0
 # Videos with a translation and no source file beside them: a redo looks at these too.
 REDO_SOURCE_VIDEOS=()
 # Set when the count finds nothing new to translate and a redo is still to run.
@@ -289,6 +297,7 @@ EOF
     echo ""
     log "========================================================="
     log "Translation Session: Scanned:${TOTAL_FILES_SCANNED} Done:${TRANSLATIONS_PROCESSED} Skip-Exist:${SKIPPED_EXISTING} Skip-Plex:${SKIPPED_PLEX} New-Fail:${FAILED_THIS_RUN} Deferred-Fail:${SKIPPED_FAILED}"
+    [ "$SKIPPED_BUSY" -eq 0 ] || log "Left for a later run: ${SKIPPED_BUSY} translation(s) of videos that were being transcribed."
     log "Lifetime Total: ${LIFETIME_PROCESSED}"
     log "========================================================="
     rm -f "$TEMP_JSON_PAYLOAD" "${TEMP_JSON_PAYLOAD}.cloud" "$TEMP_RESPONSE_FILE" "$LLM_AUTH_FILE" /tmp/translation_backfill.pid 2>/dev/null
@@ -886,6 +895,21 @@ process_subtitle() {
         log "WAIT: ${SOURCE_FILE##*/} [${TARGET_LANG}] is translated once its transcript has been made again."
         return
     fi
+    # From here on the video is this run's, until the work loop lets go of it
+    # (SIDE_BY_SIDE_JOBS): the source is read now and once more when the
+    # translation is whole, and a transcription that runs beside this job may
+    # be about to replace it or move it away. One it is working on right now
+    # waits for a later run: no failure marker, nothing failed.
+    if ! claim_video "${DIR_PATH}/${BASENAME_NO_EXT}"; then
+        log "BUSY: ${SOURCE_FILE##*/} [${TARGET_LANG}]: its video is being transcribed right now; it is translated on a later run."
+        SKIPPED_BUSY=$((SKIPPED_BUSY+1)); return
+    fi
+    # What that transcription did before it let go.
+    if [ ! -e "$SOURCE_FILE" ]; then
+        log "SKIP: ${SOURCE_FILE##*/} [${TARGET_LANG}] has moved or gone since the queue was made."
+        return
+    fi
+    if [ "$REDO" -eq 0 ] && translation_exists "$DIR_PATH" "$BASENAME_NO_EXT" "$TARGET_LANG"; then SKIPPED_EXISTING=$((SKIPPED_EXISTING+1)); return; fi
     # So does a subtitle in this language Plex can already show: a track
     # inside the video, or one Plex lists (including ones Plex downloaded).
     local VIDEO_FILE=""
@@ -1157,6 +1181,7 @@ PYEOF
             fi
             rm -f "$CHECKPOINT_FILE" "$FAILED_MARKER_FILE"
             TRANSLATED_FILES+=("$FINAL_OUTPUT_FILE")
+            TRANSLATED_BASES+=("${DIR_PATH}/${BASENAME_NO_EXT}")
             # What made it: a later redo leaves the agent's and a cloud model's alone.
             local made_by="local" made_with="$CHAT_MODEL" noted=1
             if [ "$LLM_AGENT" -eq 1 ]; then made_by="agent"; made_with="$AGENT_MODEL"; elif [ "$LLM_CLOUD" -eq 1 ]; then made_by="cloud"; fi
@@ -1248,6 +1273,13 @@ redo_one() {
     # Not from a transcript that is about to be made again: the translation
     # would be of the old text, and would then count as done.
     ! transcript_redo_waiting "$source" || return 0
+    # Before the look at the two files: a transcript that transcription has
+    # just made again, and has not yet looked at, would make its translation
+    # read as "not made from this source", and that is written down.
+    if ! claim_video "$3/$4"; then
+        log "BUSY: ${translation##*/}: its video is being transcribed right now; it is looked at on a later run."
+        SKIPPED_BUSY=$((SKIPPED_BUSY+1)); return 0
+    fi
     python3 "${SCRIPT_DIR}/translation_redo.py" wanted "$source" "$translation" >/dev/null 2>&1 || return 0
     if ! reason=$(python3 "${SCRIPT_DIR}/translation_redo.py" budget 2>/dev/null); then
         log "REDO: stopping for now: ${reason:-the allowance of the agent could not be read}."
@@ -1309,8 +1341,10 @@ redo_older_translations() {
                 ;;
             *) redo_from_existing_source "$item" ;;
         esac
+        release_video
         [ "$AGENT_STOPPED" -eq 0 ] && [ "$REDO_PAUSED" -eq 0 ] || break
     done
+    release_video
     REDO=0
     if [ "$AGENT_STOPPED" -eq 0 ] && [ "$REDO_PAUSED" -eq 0 ]; then
         log "REDO: ${REDO_DONE} translation(s) made again; none is left to make again."
@@ -1414,8 +1448,10 @@ for WORK_ITEM in "${WORK_QUEUE[@]}"; do
             ;;
         *) translate_from_existing_source "$WORK_ITEM" ;;
     esac
+    release_video
     [ "$AGENT_STOPPED" -eq 0 ] || break
 done
+release_video
 
 # Everything new is done (or waits for the agent): older translations next.
 if [ "$LLM_AGENT" -eq 1 ] && [ "$AGENT_REDO" != "off" ] && [ "$AGENT_STOPPED" -eq 0 ]; then
@@ -1427,7 +1463,35 @@ fi
 if [ "${#TRANSLATED_FILES[@]}" -gt 0 ] && [ -f "${SCRIPT_DIR}/fix_srt_ordering.py" ]; then
     log "Running SRT timestamp ordering fix on ${#TRANSLATED_FILES[@]} new translation(s)..."
     # This run already holds the media mutation lock the fixer would take.
-    PLEXMIND_MEDIA_LOCK_HELD=1 python3 "${SCRIPT_DIR}/fix_srt_ordering.py" "${TRANSLATED_FILES[@]}" 2>&1 | while IFS= read -r line; do log "$line"; done
+    if ! side_by_side; then
+        PLEXMIND_MEDIA_LOCK_HELD=1 python3 "${SCRIPT_DIR}/fix_srt_ordering.py" "${TRANSLATED_FILES[@]}" 2>&1 | while IFS= read -r line; do log "$line"; done
+    else
+        # A transcription may run beside this job: the files of one video at
+        # a time, while this run has that video. One that is being transcribed
+        # is waited for a minute, then left to `maintenance.sh ordering`.
+        ORDER_FIXED=0; ORDER_OK=0; ORDER_ERRORS=0; ORDER_AT=0
+        while [ "$ORDER_AT" -lt "${#TRANSLATED_FILES[@]}" ]; do
+            ORDER_BASE="${TRANSLATED_BASES[$ORDER_AT]}"
+            ORDER_GROUP=()
+            while [ "$ORDER_AT" -lt "${#TRANSLATED_FILES[@]}" ] && [ "${TRANSLATED_BASES[$ORDER_AT]}" = "$ORDER_BASE" ]; do
+                ORDER_GROUP+=("${TRANSLATED_FILES[$ORDER_AT]}")
+                ORDER_AT=$((ORDER_AT+1))
+            done
+            if ! claim_video "$ORDER_BASE" 60; then
+                log "  LEFT: ${ORDER_BASE##*/} is being transcribed; the order of its ${#ORDER_GROUP[@]} new translation(s) is not checked in this run."
+                continue
+            fi
+            while IFS= read -r line; do
+                if [[ "$line" =~ ^Done\.\ Fixed:\ ([0-9]+)\ \|\ Already\ OK:\ ([0-9]+)\ \|\ Errors:\ ([0-9]+) ]]; then
+                    ORDER_FIXED=$((ORDER_FIXED + BASH_REMATCH[1])); ORDER_OK=$((ORDER_OK + BASH_REMATCH[2])); ORDER_ERRORS=$((ORDER_ERRORS + BASH_REMATCH[3]))
+                else
+                    log "$line"
+                fi
+            done < <(PLEXMIND_MEDIA_LOCK_HELD=1 python3 "${SCRIPT_DIR}/fix_srt_ordering.py" "${ORDER_GROUP[@]}" 2>&1)
+        done
+        release_video
+        log "Done. Fixed: ${ORDER_FIXED} | Already OK: ${ORDER_OK} | Errors: ${ORDER_ERRORS}"
+    fi
     log "SRT ordering fix complete."
 fi
 

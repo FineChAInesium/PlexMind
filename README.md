@@ -59,6 +59,7 @@ No tokens to copy, no API keys to make. Everything else is set from the dashboar
 
 - Health tiles and a **Tasks** table: every job's schedule, last run and state, with buttons to start it, stop it or open its log.
 - One GPU job at a time, and jobs hold while the server runs hot or short of memory (**Throttle**).
+- Transcription and a translation on the agent or a cloud API run at the same time. [How →](docs/CONFIGURATION.md#transcription-beside-translation)
 - Files that failed are listed with the reason and when they are tried again.
 - A weekly library audit, with clean-up of duplicate and image subtitles you can turn on.
 

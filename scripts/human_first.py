@@ -65,6 +65,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import subtitle_inventory as inventory  # noqa: E402
 import translation_redo as redo  # noqa: E402
+import video_claims  # noqa: E402
 
 VIDEO_EXTENSIONS = (".mkv", ".mp4", ".avi", ".mov", ".wmv", ".m4v")
 LEGACY_WATERMARK = re.compile(r"fine\s*chainesium", re.I)
@@ -95,6 +96,7 @@ TOO_SHORT = "the subtitle inside the video is not a full one"
 THIN = "the transcript has too few lines to compare"
 PUT_BACK = "put back by hand"
 UNREADABLE = "could not be read"
+BUSY = "being translated right now (looked at again on the next run)"
 
 
 def data_dir() -> Path:
@@ -400,13 +402,20 @@ def sweep(roots, apply: bool, seconds: float = DEFAULT_SECONDS, run=subprocess.r
                     moved += 1
                     out(f"HUMAN FIRST: would move {transcript} ({detail})")
                     continue
-                try:
-                    noted = note_translations(transcript, base, lang)
-                    target = move_away(transcript, root)
-                except OSError as exc:
-                    failed += 1
-                    out(f"HUMAN FIRST: could not move {transcript}: {type(exc).__name__}: {exc}")
-                    continue
+                # A translation that runs beside this job reads its source a
+                # second time when it is done; one moved away meanwhile would
+                # make it throw its work away. The video waits for the next run.
+                with video_claims.claim(transcript.parent / base) as mine:
+                    if not mine:
+                        kept[BUSY] = kept.get(BUSY, 0) + 1
+                        continue
+                    try:
+                        noted = note_translations(transcript, base, lang)
+                        target = move_away(transcript, root)
+                    except OSError as exc:
+                        failed += 1
+                        out(f"HUMAN FIRST: could not move {transcript}: {type(exc).__name__}: {exc}")
+                        continue
                 moved += 1
                 extra = f"; {noted} translation(s) made from it noted for the redo" if noted else ""
                 out(f"HUMAN FIRST: {transcript} -> {target} ({detail}{extra})")

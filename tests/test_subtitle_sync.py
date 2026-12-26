@@ -2,6 +2,7 @@ import importlib.util
 import json
 import os
 import tempfile
+from contextlib import contextmanager
 from pathlib import Path
 from unittest.mock import patch
 
@@ -138,7 +139,8 @@ def library(tmp_path):
             patch.object(sync, "SETTINGS_FILE", data / "subtitle_sync_settings.json"), \
             patch.object(sync, "QUARANTINE", data / "quarantine"), \
             patch.dict(os.environ, {"MOVIE_DIR": str(tmp_path / "movies"), "TV_DIR": str(media),
-                                    "TARGET_LANGUAGES": "zh,es-MX", "SUBTITLE_SYNC": "fix"}), \
+                                    "TARGET_LANGUAGES": "zh,es-MX", "SUBTITLE_SYNC": "fix",
+                                    "VIDEO_CLAIM_DIR": str(tmp_path / "claims"), "SIDE_BY_SIDE_JOBS": "1"}), \
             patch.object(sync, "refresh_plex", lambda changed: None):
         (tmp_path / "movies").mkdir()
         yield media, data
@@ -196,6 +198,58 @@ def test_scan_replaces_another_cut_and_sends_it_for_transcription(library):
     assert (media / "Show - S01E02.fr.srt").exists()              # PlexMind cannot make French: kept
     assert (data / "list").read_text().strip() == str(video)
     assert len(list((data / "quarantine" / "sync-replaced").rglob("*.srt"))) == 2
+
+
+def test_a_subtitle_of_a_video_that_is_being_translated_is_left_and_checked_again(library):
+    media, data = library
+    cues = episode()
+    video = media / "Show - S01E09.mkv"; video.write_bytes(b"v")
+    en, zh = media / "Show - S01E09.en.srt", media / "Show - S01E09.zh.srt"
+    write(en, cues)
+    write(zh, [{**c, "text": "中文字幕 PlexMind"} for c in cues])
+    before = en.read_text(encoding="utf-8"), zh.read_text(encoding="utf-8")
+    info, transcribe = fake_audio(cues, lambda t: 12.0)
+    translating, asked = [True], []
+
+    @contextmanager
+    def claim(base):
+        asked.append(Path(base))
+        yield not translating[0]
+
+    with patch.object(sync, "probe", lambda v: info), patch.object(sync, "transcribe_window", transcribe), \
+            patch.object(sync.video_claims, "claim", claim):
+        assert sync.scan(str(data / "list"), None) == 0
+        assert asked == [video.with_suffix("")]
+        assert (en.read_text(encoding="utf-8"), zh.read_text(encoding="utf-8")) == before
+        assert not (data / "quarantine").exists()
+        entry = json.loads((data / "subtitle_sync.json").read_text())["subtitles"][str(en)]
+        assert entry["action"] == sync.BUSY and entry["sig"] is None and entry["verdict"] == "shifted"
+        # The translation is done with the video: the next run checks the subtitle again and fixes it.
+        translating[0] = False
+        assert sync.scan(str(data / "list"), None) == 0
+    after = {c["text"]: c["start"] for c in sync.parse_srt(en.read_text(encoding="utf-8"))}
+    assert abs(after[cues[10]["text"]] - (cues[10]["start"] - 12.0)) < 0.5
+    assert json.loads((data / "subtitle_sync.json").read_text())["subtitles"][str(en)]["action"] == "retimed"
+    assert len(list((data / "quarantine" / "sync-backups").rglob("*.srt"))) == 2
+
+
+def test_a_report_asks_for_no_video(library):
+    media, data = library
+    (data / "subtitle_sync_settings.json").write_text('{"mode": "report"}')
+    cues = episode()
+    (media / "Show - S01E10.mkv").write_bytes(b"v")
+    write(media / "Show - S01E10.en.srt", cues)
+    info, transcribe = fake_audio(cues, lambda t: 20.0)
+
+    @contextmanager
+    def claim(base):
+        raise AssertionError("a report changes no file, so it needs no claim")
+        yield
+
+    with patch.object(sync, "probe", lambda v: info), patch.object(sync, "transcribe_window", transcribe), \
+            patch.object(sync.video_claims, "claim", claim):
+        sync.scan(None, None)
+    assert sync.summary()["problems"][0]["action"] == "reported"
 
 
 def test_report_mode_changes_no_files(library):

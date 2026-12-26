@@ -92,8 +92,9 @@ Values shown are the defaults.
 | `ALLOW_EMPTY_MEDIA_ROOTS` | Permit intentionally empty media roots. Leave disabled in production. | `0` |
 | `LOG_RETENTION_DAYS` | Retain dated script logs under `/app/data/logs`. | `7` |
 | `MAX_RUNTIME_MINUTES` | Optional per-run cap for scripts. `0` means no cap. | `0` |
-| `TRANSCRIBE_START_HOUR` / `TRANSCRIBE_END_HOUR` | Window in which PlexMind starts transcription. A running translation is paused for it and resumes afterwards. | `5` / `12` |
-| `TRANSLATE_START_HOUR` / `TRANSLATE_END_HOUR` | Window in which PlexMind starts translation. A run keeps going through the backlog after the window closes (set `MAX_RUNTIME_MINUTES` to cap it), pausing for transcription and the monthly recommendation batch. | `23` / `3` |
+| `TRANSCRIBE_START_HOUR` / `TRANSCRIBE_END_HOUR` | Window in which PlexMind starts transcription. A running translation on the local model is paused for it and resumes afterwards; one on the agent or a cloud API keeps running beside it. | `5` / `12` |
+| `TRANSLATE_START_HOUR` / `TRANSLATE_END_HOUR` | Window in which PlexMind starts translation. A run keeps going through the backlog after the window closes (set `MAX_RUNTIME_MINUTES` to cap it). On the local model it pauses for transcription and the monthly recommendation batch. | `23` / `3` |
+| `SIDE_BY_SIDE_JOBS` | Transcription runs at the same time as a translation that needs no GPU (one sent to the agent or a cloud API). `0`: one job at a time. See [Transcription beside translation](#transcription-beside-translation). | `1` |
 | `MONTHLY_RETRY_HOURS` / `MONTHLY_RETRY_LIMIT` | A monthly recommendation batch that was skipped or failed is retried hourly, up to this many times within this many hours. | `72` / `12` |
 | `TZ` | Timezone used by the PlexMind script scheduler and logs. Unraid sets it to the server's timezone. | `UTC` |
 
@@ -195,6 +196,18 @@ How it behaves:
 - New episodes come first. The redo pauses while less than the share kept free plus `AGENT_REDO_MARGIN_PCT` (20 points) of the 5-hour or weekly allowance is left: with 25% kept free, it works down to 45% and leaves the rest for new episodes and for you. Set the margin in PlexMind's environment.
 - A redo that fails leaves the translation that is there. It is tried again after `FAILED_RETRY_HOURS`, and its marker is kept under `data/translation_redo/`, not in the library.
 - Without Plex, "what people watch next" is not known and nothing is redone; the whole-library choice then works in name order.
+
+## Transcription beside translation
+
+Transcription needs the GPU. A translation sent to the [agent](#agent) or a [cloud API](#cloud-ai) does not, so the two run at the same time. Nothing needs setting up.
+
+- Transcription starts in its window while such a translation runs, and no longer pauses it. Such a translation starts while transcription has the GPU busy.
+- One job works on a video at a time. The job that finds a video taken writes a `BUSY` line to its log and takes the video on a later run. Nothing is marked failed.
+- A translation on the local model takes turns with transcription as before, since both need the GPU: transcription pauses it, and it resumes afterwards.
+- Watermark, maintenance and re-time still have the library to themselves. The weekly maintenance pauses a translation as before, and waits while transcription runs.
+- The agent still translates one file at a time. This adds no second translation.
+
+`SIDE_BY_SIDE_JOBS=0` in PlexMind's environment goes back to one job at a time.
 
 ## Speech router
 

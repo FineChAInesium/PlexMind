@@ -268,26 +268,70 @@ def _script_window_key(now: datetime, start_hour: int, end_hour: int) -> str | N
 # Media jobs hold these (lib.sh acquire_lock) for their whole run, and a job
 # that finds one held exits 75 at once. Launching then would only spend the
 # window's receipt on a run that did nothing.
-_SCRIPT_LOCK_NAMES = ("plexmind_media_mutation.lock", "plexmind_gpu.lock")
+_LIBRARY_LOCK = "plexmind_media_mutation.lock"
+_GPU_LOCK = "plexmind_gpu.lock"
+_SCRIPT_LOCK_NAMES = (_LIBRARY_LOCK, _GPU_LOCK)
+# Transcription and translation take the library lock together (lib.sh
+# library_lock_mode) while SIDE_BY_SIDE_JOBS is on; every other job takes it alone.
+_SIDE_BY_SIDE = ("transcribe", "translate")
 
 
-def _held_script_lock() -> str | None:
-    """Name of a media/GPU lock that another job holds, else None. Never
-    creates a lock file."""
-    for name in _SCRIPT_LOCK_NAMES:
-        try:
-            fd = os.open(DATA_DIR / name, os.O_RDONLY)
-        except OSError:
-            continue  # missing means free; unreadable cannot be told, so let the job decide
+def side_by_side() -> bool:
+    """Whether transcription may run beside a translation that needs no GPU
+    (SIDE_BY_SIDE_JOBS, on unless set to 0). Read as lib.sh reads it."""
+    return "".join(os.getenv("SIDE_BY_SIDE_JOBS", "1").split()).lower() not in ("0", "false", "no", "off")
+
+
+def _translation_needs_gpu() -> bool:
+    """Whether a translation started now would run on the local model, as the
+    settings stand. One sent to the agent or a cloud API takes no GPU lock."""
+    try:
+        return llm_client.where().get("translation", "local") == "local"
+    except Exception as exc:
+        log.warning("Could not read where translation is sent (%s); taking it for the local model.", exc)
+        return True
+
+
+def _lock_holders(name: str) -> str | None:
+    """How the lock NAME is held: None (free), "shared" (by jobs that take it
+    together) or "alone". Never creates a lock file."""
+    try:
+        fd = os.open(DATA_DIR / name, os.O_RDONLY)
+    except OSError:
+        return None  # missing means free; unreadable cannot be told, so let the job decide
+    try:
         try:
             # Any other open of the file conflicts: a script's flock, or the
             # recommendation worker's run_all_users while it waits for the GPU.
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
             fcntl.flock(fd, fcntl.LOCK_UN)
+            return None
         except BlockingIOError:
-            return name
-        finally:
-            os.close(fd)
+            pass
+        try:
+            fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            fcntl.flock(fd, fcntl.LOCK_UN)
+            return "shared"
+        except BlockingIOError:
+            return "alone"
+    finally:
+        os.close(fd)
+
+
+def _held_script_lock(job: str | None = None) -> str | None:
+    """Name of a media/GPU lock that keeps JOB from starting, else None.
+    Without JOB (or for a job that takes the library alone): any lock that
+    another job holds at all."""
+    together = job in _SIDE_BY_SIDE and side_by_side()
+    for name in _SCRIPT_LOCK_NAMES:
+        held = _lock_holders(name)
+        if held is None:
+            continue
+        if together and name == _LIBRARY_LOCK and held == "shared":
+            continue  # the other of the two has it, and takes it shared as JOB will
+        if together and name == _GPU_LOCK and job == "translate" and not _translation_needs_gpu():
+            continue  # this translation asks nothing of the GPU
+        return name
     return None
 
 
@@ -418,6 +462,13 @@ def alerts() -> dict:
     return dict(_load_schedule_state().get("alerts") or {})
 
 
+def _load_matters(job: str) -> bool:
+    """Whether JOB waits for a quiet GPU. A translation sent to the agent or a
+    cloud API does not use it: with SIDE_BY_SIDE_JOBS it starts while
+    transcription has the GPU busy, which is the point of running both."""
+    return not (job == "translate" and side_by_side() and not _translation_needs_gpu())
+
+
 async def _gpu_free(job: str, title: str) -> bool:
     """Whether the GPU is free enough to launch JOB; defers (and says why) if not."""
     info = await _sustained_gpu_info()
@@ -538,7 +589,8 @@ async def _pause_translation(reason: dict) -> bool:
         _record_pause(None)
         return False
     deadline = time.monotonic() + PAUSE_TIMEOUT_SECONDS
-    while _held_script_lock():
+    # Until the locks that keep the pausing job out are free.
+    while _held_script_lock(reason.get("for")):
         if time.monotonic() > deadline:
             log.warning("Translation was asked to pause for %s but still holds its lock after %d s.",
                         reason["for"], PAUSE_TIMEOUT_SECONDS)
@@ -574,9 +626,9 @@ async def _resume_paused_translation() -> bool:
         return False
     if not _pause_over(paused, datetime.now(_script_schedule_timezone())):
         return True
-    if batch_marker_active() or _held_script_lock():
+    if batch_marker_active() or _held_script_lock("translate"):
         return True
-    if not await _gpu_free("translate", "Paused translation"):
+    if _load_matters("translate") and not await _gpu_free("translate", "Paused translation"):
         return True
     try:
         result = await _launch("translate", job_schedules()["translate"]["max_runtime"])
@@ -618,15 +670,18 @@ async def _script_window_tick(job: str, title: str, start_hour: int | None = Non
         return
 
     # Before the GPU check: a running translation's own load would defer us.
-    if pauses_translation and _held_script_lock() and await _pause_translation({"for": job, "window": window_key}):
+    # Only a translation that is in JOB's way is paused: one on the agent or a
+    # cloud API shares the library with transcription (SIDE_BY_SIDE_JOBS) and
+    # holds no GPU lock, so it keeps running beside it.
+    if pauses_translation and _held_script_lock(job) and await _pause_translation({"for": job, "window": window_key}):
         # Whisper needs the GPU memory an idle llama.cpp still holds.
         await asyncio.to_thread(llama_lifecycle.reap_if_idle, None, 0)
 
-    if not await _gpu_free(job, title):
+    if _load_matters(job) and not await _gpu_free(job, title):
         return
 
     # Right before the launch, so a lock taken during the GPU sampling counts.
-    held = _held_script_lock()
+    held = _held_script_lock(job)
     if held:
         log.info("%s scheduled launch deferred — %s is held by another job.", title, held)
         return
@@ -686,6 +741,12 @@ async def _maintenance_tick() -> None:
             return
         # Maintenance moves files, so it needs the media lock a long
         # translation holds: pause translation, which resumes afterwards.
+        # Not while transcription runs beside that translation: maintenance
+        # has to wait for transcription anyway, and translation can go on
+        # working until then.
+        if _held_script_lock() and await _translation_running() and await _job_running("transcribe"):
+            log.info("%s deferred — transcription is running.", job)
+            return
         if _held_script_lock() and not await _pause_translation({"for": job, "window": key}):
             log.info("%s deferred — %s is held by another job.", job, _held_script_lock())
             return
@@ -1163,7 +1224,10 @@ async def _scheduled_run(triggered_by: str = "monthly_cron") -> None:
     # The batch needs the GPU lock, which a translation on llama.cpp holds.
     # With a cloud API the batch needs no GPU, and a translation that is itself
     # sent to the cloud API holds no GPU lock: either way they run side by side.
-    if not llm_client.cloud() and _gpu_lock_held():
+    # While transcription runs, the GPU lock is transcription's, and a
+    # translation running beside it is one that holds none: stopping it would
+    # free nothing.
+    if not llm_client.cloud() and _gpu_lock_held() and not await _job_running("transcribe"):
         await _pause_translation({"for": "recommendations"})
     job_id = _RECOMMENDATION_LAUNCHER(triggered_by)
     # Translation resumes once this job is done, even if the pause timed out.
@@ -1194,8 +1258,11 @@ async def _monthly_retry_tick() -> None:
     # Transcription or maintenance holds the locks: wait for the next hour
     # rather than spend a retry on a batch that would skip again. A batch
     # that uses a cloud API takes none of those locks and need not wait.
+    # A translation alone is no reason to wait (the batch pauses it); one that
+    # runs beside transcription is, because the GPU is transcription's then.
     if not llm_client.cloud() and (
-            batch_marker_active() or (_held_script_lock() and not await _translation_running())):
+            batch_marker_active()
+            or (_held_script_lock() and (not await _translation_running() or await _job_running("transcribe")))):
         return
     log.info("Monthly recommendation batch was skipped or failed; queueing a retry.")
     await _scheduled_run("monthly_retry")

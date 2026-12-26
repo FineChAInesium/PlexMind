@@ -2,6 +2,7 @@
 import importlib.util
 import json
 import os
+from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -63,9 +64,10 @@ class Tools:
 @pytest.fixture
 def library(tmp_path, monkeypatch):
     for name in ("HUMAN_FIRST_DIR", "HUMAN_FIRST_LANGUAGE", "HUMAN_FIRST_MIN_SHARE", "TRANSCRIPTION_LANGUAGE",
-                 "WATERMARK_SEARCH", "TRANSLATION_REDO_KEEP_DIR"):
+                 "WATERMARK_SEARCH", "TRANSLATION_REDO_KEEP_DIR", "SIDE_BY_SIDE_JOBS"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setenv("VIDEO_CLAIM_DIR", str(tmp_path / "claims"))
     (tmp_path / "tv").mkdir()
     (tmp_path / "movies").mkdir()
     return tmp_path
@@ -382,6 +384,50 @@ def test_listing_notes_no_translation(library):
     local.write_text(srt(400, watermark=True, text="一句台词"), encoding="utf-8")
     run(library, Tools({"Show - S01E01.mkv": [track(frames=380)]}), apply=False)
     assert hf.redo.made_by(str(local)) is None
+
+
+# --- beside a translation (SIDE_BY_SIDE_JOBS) -------------------------------------------
+
+def test_a_video_that_is_being_translated_waits_for_the_next_run(library, monkeypatch):
+    busy = episode(library, "Show - S01E01", srt(400, watermark=True))
+    free = episode(library, "Show - S01E02", srt(400, watermark=True))
+    local = busy.parent / "Show - S01E01.zh.srt"            # made from the transcript, and being made again right now
+    local.write_text(srt(400, watermark=True, text="一句台词"), encoding="utf-8")
+    tools = Tools({"Show - S01E01.mkv": [track(frames=380)], "Show - S01E02.mkv": [track(frames=380)]})
+    translating, asked = {"Show - S01E01"}, []
+
+    @contextmanager
+    def claim(base):
+        asked.append(Path(base))
+        yield Path(base).name not in translating
+
+    monkeypatch.setattr(hf.video_claims, "claim", claim)
+    # Listing moves nothing, so it asks for no video.
+    assert run(library, tools, apply=False)[0] == 2 and asked == []
+    moved, failed, said = run(library, tools)
+    assert (moved, failed) == (1, 0) and busy.exists() and not free.exists()
+    assert asked == [busy.parent / "Show - S01E01", free.parent / "Show - S01E02"]
+    assert "1 being translated right now (looked at again on the next run)" in said[-1]
+    assert not any(str(busy) in line for line in said[:-1])
+    assert hf.redo.made_by(str(local)) is None              # nothing is noted for a transcript that stayed
+    assert str(busy) not in away(library, "moved.log").read_text(encoding="utf-8")
+    # The translation is done with it.
+    translating.clear()
+    moved, failed, said = run(library, tools)
+    assert (moved, failed) == (1, 0) and not busy.exists()
+    assert hf.redo.known_local(str(local))
+
+
+@pytest.mark.skipif(os.name != "posix", reason="claims are file locks of the container the jobs run in")
+def test_the_claim_another_job_holds_is_the_one_that_is_asked_for(library):
+    transcript = episode(library, "Show - S01E01", srt(400, watermark=True))
+    tools = Tools({"Show - S01E01.mkv": [track(frames=380)]})
+    with hf.video_claims.claim(str(transcript.parent / "Show - S01E01")) as theirs:
+        assert theirs
+        moved, failed, said = run(library, tools)
+        assert (moved, failed) == (0, 0) and transcript.exists()
+        assert "1 being translated right now" in said[-1]
+    assert run(library, tools)[0] == 1 and not transcript.exists()
 
 
 # --- putting them back ---------------------------------------------------------------

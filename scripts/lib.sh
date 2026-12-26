@@ -347,8 +347,10 @@ transcript_redo_pending() {
 }
 
 # True when FILE is a transcript that waits to be made again. The queue is
-# read once for a run (a job holds the media lock, so it does not change under
-# it), and not at all while there is none.
+# read once for a run, and not at all while there is none. Nothing is put on
+# it under a running job (maintenance.sh takes the library alone). A
+# transcription that runs beside a translation takes transcripts off it, and
+# one this run still takes for waiting is then translated a run later.
 declare -gA TRANSCRIPT_REDO_WAITING=()
 TRANSCRIPT_REDO_READ=0
 transcript_redo_waiting() {
@@ -462,21 +464,111 @@ prepare_log_file() {
 # Acquire a lock file. Call early in the sourcing script. A held lock exits 75
 # (EX_TEMPFAIL) before any work is done, so a launcher can tell "busy, retry
 # later" apart from a failed run.
-# Usage: acquire_lock "/tmp/my_script.lock"
+# Usage: acquire_lock "/tmp/my_script.lock" [shared]
+# "shared": other jobs that take the lock shared may hold it too; a job that
+# takes it alone (the default) still keeps this one out, and is kept out by it.
 acquire_lock() {
-    local LOCK="$1"
+    local LOCK="$1" MODE="${2:-}"
     local lock_fd
     mkdir -p "$(dirname "$LOCK")"
     exec {lock_fd}>"$LOCK"
     # The file stays empty. umask 077 would make it unreadable to the API's
     # scheduler (another user), which probes the shared locks before a launch.
     chmod 644 "$LOCK" 2>/dev/null || true
-    if ! flock -n "$lock_fd"; then
+    if ! flock -n ${MODE:+-s} "$lock_fd"; then
         log "Another job already holds ${LOCK}. Exiting without doing any work."
         exit 75
     fi
     PLEXMIND_LOCK_FDS="${PLEXMIND_LOCK_FDS:-} ${lock_fd}"
     echo "$$" > "${LOCK%.lock}.pid"
+}
+
+# ==============================================================================
+# TWO JOBS SIDE BY SIDE
+# ==============================================================================
+# Transcription needs the GPU; a translation sent to the agent or a cloud API
+# does not. With SIDE_BY_SIDE_JOBS (on unless set to 0) those two hold the
+# library lock together instead of each keeping the other out. Everything else
+# stays as it was: a job that rewrites many files (watermark, maintenance,
+# re-time) takes the library lock alone, and two jobs that both need the GPU
+# are still kept apart by the GPU lock.
+#
+# What keeps the two from working on the same video is a claim (below).
+side_by_side() {
+    case "$(printf '%s' "${SIDE_BY_SIDE_JOBS:-1}" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')" in
+        0|false|no|off) return 1 ;;
+    esac
+    return 0
+}
+
+# How transcription and translation take the library lock: "shared" with
+# SIDE_BY_SIDE_JOBS, otherwise nothing (alone, as every other job does).
+library_lock_mode() {
+    if side_by_side; then printf 'shared'; fi
+}
+
+# A claim on one video: a lock on an empty file named after the video, held
+# while a job writes, moves or replaces a subtitle of that video. The one that
+# finds a video claimed leaves it for a later run. A claim ends with the
+# process that holds it, so a job that is killed leaves none behind. The files
+# are never deleted (deleting a lock file while another process has it open
+# would let two jobs hold "it"). They live in /tmp: both jobs run in one
+# container, and a new container starts without them. video_claims.py takes
+# the same claims for the helpers written in Python.
+VIDEO_CLAIM_DIR="${VIDEO_CLAIM_DIR:-/tmp/plexmind_video_claims}"
+VIDEO_CLAIM_FD=""
+VIDEO_CLAIM_BASE=""
+VIDEO_CLAIM_WARNED=0
+
+# claim_video BASE [SECONDS]: BASE is the video's path without its extension
+# (DIR/Title), which is also what its subtitles' names start with. 0 when
+# this job has the video now (until release_video, or a claim on another
+# video); 1 when another job is working on it, after waiting up to SECONDS.
+# Without SIDE_BY_SIDE_JOBS no other job runs, and every claim is granted.
+claim_video() {
+    local base="$1" wait="${2:-0}" file fd deadline
+    [ "$base" != "$VIDEO_CLAIM_BASE" ] || return 0
+    release_video
+    side_by_side || return 0
+    # However the path is written: a media folder given with a slash at its
+    # end makes paths with two, and video_claims.py must name the same file.
+    file="${VIDEO_CLAIM_DIR}/$(printf '%s' "$base" | tr -s '/' | sha1sum | cut -c1-40)"
+    if [ ! -d "$VIDEO_CLAIM_DIR" ]; then
+        mkdir -p "$VIDEO_CLAIM_DIR" 2>/dev/null && chmod 1777 "$VIDEO_CLAIM_DIR" 2>/dev/null
+    fi
+    if ! { exec {fd}>>"$file"; } 2>/dev/null; then
+        # Not a reason to stop working: the job then goes on as jobs did
+        # before there were claims. Said once, so it can be put right.
+        if [ "$VIDEO_CLAIM_WARNED" -eq 0 ]; then
+            log "WARNING: ${VIDEO_CLAIM_DIR} cannot be written, so this run cannot tell which videos another job is working on. Set SIDE_BY_SIDE_JOBS=0 if this stays."
+            VIDEO_CLAIM_WARNED=1
+        fi
+        return 0
+    fi
+    # Both jobs run as one user; were they not, the other must still open it.
+    chmod 666 "$file" 2>/dev/null || true
+    # In steps: the flock of the image (BusyBox) has no "wait this long".
+    deadline=$(( $(date +%s) + wait ))
+    until flock -n "$fd"; do
+        if [ "$(date +%s)" -ge "$deadline" ]; then
+            exec {fd}>&-
+            return 1
+        fi
+        sleep 2
+    done
+    VIDEO_CLAIM_FD="$fd"
+    VIDEO_CLAIM_BASE="$base"
+    return 0
+}
+
+release_video() {
+    [ -n "$VIDEO_CLAIM_FD" ] || return 0
+    # Unlocked, not only closed: a child that is still running holds a copy
+    # of the descriptor and would keep the claim after this job let go.
+    flock -u "$VIDEO_CLAIM_FD" 2>/dev/null || true
+    exec {VIDEO_CLAIM_FD}>&-
+    VIDEO_CLAIM_FD=""
+    VIDEO_CLAIM_BASE=""
 }
 
 check_dependencies() {
@@ -1268,6 +1360,11 @@ resume_partial() {
             if [[ "$BASENAME" =~ ^(.+)\.ai-([A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})?)\.srt$ ]]; then
                 FINAL_PATH="${DIR_PATH}/${BASH_REMATCH[1]}.${BASH_REMATCH[2]}.srt"
                 log "RESUME: Found finished transcript: ${BASENAME}"
+                # Its name may be the one a translation is being written to.
+                if ! claim_video "${DIR_PATH}/${BASH_REMATCH[1]}"; then
+                    log "  RESUME: Another job is working on its video; keeping it for the next run."
+                    continue
+                fi
                 if [ -e "$FINAL_PATH" ]; then
                     log "  RESUME: ${FINAL_PATH##*/} already exists."
                 elif ! validate_srt "$TEMP_FILE"; then
@@ -1288,6 +1385,7 @@ resume_partial() {
             quarantine_media_file "$TEMP_FILE" "$DIR" partials && QUARANTINED=$((QUARANTINED + 1))
         done < <(find "$DIR" -type f \( -name "*.ai.srt*" -o -name "*.ai-*.srt" -o -name "*.translate_tmp.srt*" \) -print0 2>/dev/null)
     done
+    release_video
 
     log "RESUME: Recovered ${RECOVERED}, quarantined ${QUARANTINED} partial file(s)."
     echo "$RECOVERED"

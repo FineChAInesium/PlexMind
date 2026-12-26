@@ -55,7 +55,11 @@ source "${SCRIPT_DIR}/lib.sh" || { echo "FATAL: Cannot load lib.sh"; exit 1; }
 mkdir -p "$(dirname "$LOG_FILE")"
 prepare_log_file
 acquire_lock "/tmp/transcription_backfill.lock"
-acquire_lock "${DATA_DIR}/plexmind_media_mutation.lock"
+# Shared with a translation run (SIDE_BY_SIDE_JOBS): one sent to the agent or
+# a cloud API needs no GPU and works beside this run. A video is then worked
+# on by the one that claims it first (claim_video). A translation on the local
+# model is still kept out, and keeps this run out, by the GPU lock.
+acquire_lock "${DATA_DIR}/plexmind_media_mutation.lock" "$(library_lock_mode)"
 acquire_lock "${DATA_DIR}/plexmind_gpu.lock"
 
 TEMP_AUDIO_FILE="/tmp/transcribe_temp_audio.${TRANSCRIBE_AUDIO_EXT}"
@@ -66,6 +70,8 @@ export SESSION_PROCESSING_SECONDS=0
 FILES_SINCE_HEALTH_CHECK=0
 # 1 while queued older transcripts are made again (OLDER TRANSCRIPTS below).
 REDO_PASS=0 REDO_MADE=0 REDO_NOT_MADE=0
+# Videos left for a later run because a translation was working on them.
+SKIPPED_BUSY=0
 # Videos left alone because they failed on an earlier run; empty until the
 # library has been counted, so a run that dies first keeps the last count.
 HELD_BACK=""
@@ -114,6 +120,7 @@ EOF
     log "========================================================="
     log "Session Finished! Scanned:${TOTAL_SCANNED} EN:${ENGLISH_PROCESSED} FGN:${FOREIGN_PROCESSED} VIP:${VIP_PROCESSED}"
     log "Hallucinations:${HALLUCINATIONS_CLEANED} Skip-Exist:${SKIPPED_EXISTING} New-Fail:${FAILED_THIS_RUN} Deferred-Fail:${SKIPPED_FAILED} Skip-Size:${SKIPPED_SIZE}"
+    [ "$SKIPPED_BUSY" -eq 0 ] || log "Left for a later run: ${SKIPPED_BUSY} video(s) a translation was working on."
     log "========================================================="
 
     rm -f "$TEMP_AUDIO_FILE" "${WATERMARK_TMP_FILE:-}" /tmp/transcription_backfill.pid \
@@ -216,17 +223,23 @@ run_subtitle_sync() {
     log "Transcribing again ${count} video(s) whose subtitle was for another release..."
     # Read the list first: something in process_video reads stdin, which
     # swallowed the rest of a list fed to the loop on stdin.
-    local -a videos=()
+    local -a videos=() waiting=()
+    local busy
     mapfile -t videos < "$list"
     SYNC_RETRANSCRIBE=1
     for video in "${videos[@]}"; do
         [ -n "$video" ] || continue
         check_runtime
         TOTAL_SCANNED=$((TOTAL_SCANNED+1))
+        busy="$SKIPPED_BUSY"
         process_video "$video" < /dev/null
+        release_video
+        [ "$SKIPPED_BUSY" -eq "$busy" ] || waiting+=("$video")
     done
     SYNC_RETRANSCRIBE=0
     rm -f "$list"
+    # A video a translation was working on stays listed for the next run.
+    [ "${#waiting[@]}" -eq 0 ] || printf '%s\n' "${waiting[@]}" > "$list"
 }
 
 extract_audio() {
@@ -611,6 +624,17 @@ process_video() {
     # below) is here because it has one.
     if [ "$REDO_PASS" != 1 ]; then
         video_needs_nothing "$VIDEO_FILE" && return
+        # From here on the video is this run's (transcribe_video lets go of
+        # it). One a translation is working on right now waits for a later
+        # run: no failure marker, it did not fail.
+        if ! claim_video "${DIR_PATH}/${BASENAME_NO_EXT}"; then
+            log "BUSY: ${BASENAME_WITH_EXT} is being translated right now; it is transcribed on a later run."
+            SKIPPED_BUSY=$((SKIPPED_BUSY+1)); return
+        fi
+        # What a translation finished a moment ago may have settled it.
+        if [ "${SYNC_RETRANSCRIBE:-0}" != "1" ] && transcript_settled "$VIDEO_FILE" "${DIR_PATH}/${BASENAME_NO_EXT}"; then
+            SKIPPED_EXISTING=$((SKIPPED_EXISTING+1)); return
+        fi
     fi
 
     # --- HEALTH CHECK ---
@@ -1130,10 +1154,21 @@ transcribe_video() {
     local video="$1" line
     if [ "$REDO_PASS" != 1 ]; then
         process_video "$video"
+        release_video
+        return
+    fi
+    # Held from before the old transcript is copied aside until the look at
+    # what came out: that look goes by which subtitles of the video changed
+    # meanwhile, and a translation written in between would be taken for the
+    # new transcript. The video stays on the queue.
+    if ! claim_video "${video%.*}"; then
+        log "TRANSCRIPT REDO: ${video##*/} is being translated right now; it stays on the queue for a later run."
+        SKIPPED_BUSY=$((SKIPPED_BUSY+1))
         return
     fi
     if ! line=$(transcript_redo_py begin "$video" 2>&1 < /dev/null); then
         log "TRANSCRIPT REDO: ${video##*/} is left as it is: ${line##*$'\n'}"
+        release_video
         return
     fi
     local failed="$FAILED_THIS_RUN"
@@ -1147,6 +1182,7 @@ transcribe_video() {
         rm -f "${video%.*}.ai.failed"
         FAILED_THIS_RUN="$failed"
     fi
+    release_video
     log "TRANSCRIPT REDO: ${video##*/}: ${line##*$'\n'}"
 }
 
