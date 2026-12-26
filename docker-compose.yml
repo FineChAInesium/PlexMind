@@ -1,4 +1,4 @@
-# PlexMind release line: v1.0.21
+# PlexMind release line: v1.0.22
 services:
   # ---------------------------------------------------------------------------
   # llama.cpp — Local LLM server (recommendations + translation)
@@ -76,7 +76,7 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
-    image: plexmind:1.0.21
+    image: plexmind:1.0.22
     container_name: plexmind
     restart: unless-stopped
     # Must exceed supervisor.py's 25 s drain plus 5 s for the broker, so the
@@ -259,7 +259,7 @@ services:
     build:
       context: .
       dockerfile: Dockerfile.agent
-    image: plexmind-agent:1.0.21
+    image: plexmind-agent:1.0.22
     container_name: plexmind-agent
     restart: unless-stopped
     # Root only long enough to hand /work and the home to PUID:PGID. KILL lets
@@ -297,7 +297,7 @@ services:
     build:
       context: .
       dockerfile: Dockerfile.asr
-    image: plexmind-asr:1.0.21
+    image: plexmind-asr:1.0.22
     container_name: plexmind-asr
     restart: "no"
     mem_limit: ${ASR_MEM_LIMIT:-14g}

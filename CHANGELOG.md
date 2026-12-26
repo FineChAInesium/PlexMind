@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v1.0.22 - 2026-12-26
 
 - **With the speech router, the speech models are no longer swapped for every video.** A video whose audio track has no language tag needs two models: Whisper to name the language, then the model for that language. Qwen takes a 12 GB card alone, so each untagged Chinese video cost two swaps (seen on one run: 30 swaps for 15 episodes, six to seven minutes of an hour). Transcription now takes waiting videos 25 at a time: it checks the language of every untagged track first, then transcribes the batch one model at a time, Qwen last.
   - It is a batch and not the whole library, so a long backlog in one language cannot hold the others back, and a run that is cut short has not spent its time listening to videos it never reaches.

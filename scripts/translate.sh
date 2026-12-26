@@ -1,7 +1,7 @@
 #!/bin/bash
 # ==============================================================================
 # translate.sh — SRT Translation Backfill via llama.cpp LLM
-# Version: 1.0.21 — PlexMind release line
+# Version: 1.0.22 — PlexMind release line
 #
 # Finds .en.srt files, translates to target languages using llama.cpp's OpenAI-compatible chat API,
 # or a cloud API with the same protocol when Settings sends translation there (llm_route.py),
@@ -1314,7 +1314,7 @@ redo_older_translations() {
 # MAIN
 # ==============================================================================
 log "========================================================="
-log "Translation Backfill v1.0.21 (containerized)"
+log "Translation Backfill v1.0.22 (containerized)"
 log "Schedule: launched by PlexMind; max runtime: ${MAX_RUNTIME_MINUTES:-0}m; retention: ${LOG_RETENTION_DAYS}d; RUN_NOW=${RUN_NOW}"
 log "========================================================="
 check_dependencies curl jq python3
