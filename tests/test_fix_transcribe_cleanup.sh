@@ -53,6 +53,7 @@ case "$url" in
   *output=json*)
     printf 'profile %s\n' "$args" >> "$MOCK_CURL_LOG"
     printf '{"language": "ja", "text": "konnichiwa"}' > "$out"
+    [ -z "$status" ] || printf '200'
     exit 0
     ;;
 esac

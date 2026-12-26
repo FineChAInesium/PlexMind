@@ -435,11 +435,13 @@ vip_kind() {
 # What is spoken in an audio track that has no language tag: five 30-second
 # samples across the video go to the speech service with no language named,
 # and the language it reports for each one is a vote.
-# Sets PROFILE_LANG to "en", to another language code, or to nothing for a
-# video too short to sample, and PROFILE_ANSWERS to the samples answered.
+# Sets PROFILE_LANG to "en", to another language code, to nothing for a video
+# too short to sample, or to "?" when the speech service answered too few of
+# the samples to tell; PROFILE_SENT to the samples sent and PROFILE_ANSWERS to
+# those it answered.
 profile_audio_language() {
     local VIDEO_FILE="$1" AUDIO_MAP="$2" DURATION
-    PROFILE_LANG=""; PROFILE_ANSWERS=0
+    PROFILE_LANG=""; PROFILE_ANSWERS=0; PROFILE_SENT=0
     DURATION=$(ffprobe -v error -show_entries format=duration \
         -of default=noprint_wrappers=1:nokey=1 "${VIDEO_FILE}" | awk '{print int($1)}')
     if ! { [ -n "$DURATION" ] && [ "$DURATION" -gt 300 ]; }; then
@@ -456,9 +458,16 @@ profile_audio_language() {
         ffmpeg -nostdin -ss "$ST" -i "${VIDEO_FILE}" \
             -map "$AUDIO_MAP" -t 30 -vn -acodec pcm_s16le -ar 16000 -ac 1 \
             -y "$TS" -loglevel quiet
-        local DL
-        [ -s "$TS" ] && curl -s --connect-timeout 30 --max-time 300 -X POST -F "audio_file=@${TS}" \
-            "${WHISPER_API_URL}?task=transcribe&output=json" -o "$JSON_FILE"
+        local DL CODE=""
+        if [ -s "$TS" ]; then
+            PROFILE_SENT=$((PROFILE_SENT+1))
+            CODE=$(curl -s -w '%{http_code}' --connect-timeout 30 --max-time 300 -X POST -F "audio_file=@${TS}" \
+                "${WHISPER_API_URL}?task=transcribe&output=json" -o "$JSON_FILE")
+        fi
+        # Only an answer to the sample is a vote. An error is not: the router's
+        # "that model could not start" is JSON too, with no words in it, and
+        # used to be read as a sample in which English was heard.
+        [ "$CODE" = "200" ] || rm -f "$JSON_FILE"
         DL=$(python3 - "$JSON_FILE" <<'PYEOF'
 import json, sys, unicodedata
 path = sys.argv[1]
@@ -501,11 +510,40 @@ PYEOF
         fi
     done
     PROFILE_ANSWERS=$((FOREIGN_VOTES + ENGLISH_VOTES))
-    if [ "$FOREIGN_VOTES" -ge 2 ] && [ "$FOREIGN_VOTES" -gt "$ENGLISH_VOTES" ]; then
+    if [ "$PROFILE_SENT" -gt 0 ] && [ "$PROFILE_ANSWERS" -lt $(( (PROFILE_SENT + 1) / 2 )) ]; then
+        # Fewer than half of the samples came back: that says something about
+        # the speech service, nothing about the video. No verdict, and above
+        # all not "English" (which this used to be).
+        PROFILE_LANG="?"
+    elif [ "$FOREIGN_VOTES" -ge 2 ] && [ "$FOREIGN_VOTES" -gt "$ENGLISH_VOTES" ]; then
         PROFILE_LANG="$FIRST_FOREIGN"
     else
         PROFILE_LANG="en"
     fi
+}
+
+# --- A LANGUAGE CHECK THAT GOT NO ANSWER ---
+# The video is left as it is, with no failure marker, and waits for a later
+# run: guessing English here would put an English transcript on, say, a Chinese
+# film. After two such videos in a row the check is not tried again in this
+# run (each try costs five requests that may each wait for a model to load).
+UNHEARD=0
+UNHEARD_IN_A_ROW=0
+language_check_down() { [ "$UNHEARD_IN_A_ROW" -ge 2 ]; }
+leave_unheard() {
+    local VIDEO_FILE="$1"
+    UNHEARD=$((UNHEARD+1)); UNHEARD_IN_A_ROW=$((UNHEARD_IN_A_ROW+1))
+    log "WARNING: the speech service answered ${PROFILE_ANSWERS} of ${PROFILE_SENT} language samples of ${VIDEO_FILE##*/}. It is left for a later run, not taken for English."
+    if [ "$UNHEARD_IN_A_ROW" -eq 2 ]; then
+        log "WARNING: two language checks in a row got no answer; videos with untagged audio are left for a later run from here on."
+    fi
+    # If the service is down altogether, stop rather than go on to time out
+    # on every video after this one.
+    health_check_api || { log "FATAL: API unrecoverable."; exit 1; }
+}
+skip_unheard() {
+    UNHEARD=$((UNHEARD+1))
+    log "Left for a later run (the language check is not answering): ${1##*/}"
 }
 
 # --- THE CHECKS THAT NEED NO SPEECH MODEL ---
@@ -622,8 +660,15 @@ process_video() {
             elif [ -n "$HEARD" ]; then
                 log "Step 1/5: Audio track ${AUDIO_INDEX:-a:0} has no language tag; [${HEARD}] was heard in it."
             else
+                if language_check_down; then
+                    skip_unheard "$VIDEO_FILE"; return
+                fi
                 log "Step 1/5: AI Language Profiler..."
                 profile_audio_language "$VIDEO_FILE" "$AUDIO_MAP"
+                if [ "$PROFILE_LANG" = "?" ]; then
+                    leave_unheard "$VIDEO_FILE"; return
+                fi
+                [ "$PROFILE_ANSWERS" -eq 0 ] || UNHEARD_IN_A_ROW=0
                 HEARD="$PROFILE_LANG"
             fi
             if [ -n "$HEARD" ] && [ "$HEARD" != "en" ]; then
@@ -969,22 +1014,24 @@ out_of_time() {
 
 # Listens to one video of the batch. A language other than English is
 # remembered for later runs too (audio_languages.tsv). English is kept for
-# this run only: a listen that got no answer also comes out as English, and
-# that must not stick.
+# this run only: a video too short to sample, or one no sample could be cut
+# from, also comes out as English, and that must not stick. A video the speech
+# service did not answer for ("?") is not transcribed in this run at all.
 listen_to() {
     local video="$1" index
     read -r index _ <<< "$(pick_audio_track "$video" < /dev/null)"
     log "Listening: ${video##*/}"
     profile_audio_language "$video" "0:${index:-a:0}"
-    if [ -z "$PROFILE_LANG" ]; then
+    if [ "$PROFILE_LANG" = "?" ]; then
+        LISTENED["$video"]="?"
+        leave_unheard "$video"
+    elif [ -z "$PROFILE_LANG" ]; then
         LISTENED["$video"]="-"
     elif [ "$PROFILE_ANSWERS" -eq 0 ]; then
         LISTENED["$video"]="-"
-        log "  No sample was answered. Default: English."
-        # If the service is down, stop here rather than time out on every
-        # video of the batch.
-        health_check_api || { log "FATAL: API unrecoverable."; exit 1; }
+        log "  No sample could be cut from the audio. Default: English."
     else
+        UNHEARD_IN_A_ROW=0
         LISTENED["$video"]="$PROFILE_LANG"
         log "  Heard: [${PROFILE_LANG}]"
         if [ "$PROFILE_LANG" != "en" ]; then
@@ -1014,17 +1061,28 @@ run_batch() {
         for i in "${!videos[@]}"; do
             [ "${langs[$i]}" = "?" ] || continue
             if [ "$(runtime_left "$SYNC_RESERVE")" -le 0 ]; then out_of_time; return 0; fi
+            if language_check_down; then
+                skip_unheard "${videos[$i]}"
+                TOTAL_SCANNED=$((TOTAL_SCANNED+1))
+                continue
+            fi
             throttle_if_needed
             listen_to "${videos[$i]}"
             langs[i]="${LISTENED["${videos[$i]}"]:-en}"
             [ "${langs[$i]}" != "-" ] || langs[i]="en"
+            [ "${langs[$i]}" != "?" ] || TOTAL_SCANNED=$((TOTAL_SCANNED+1))
         done
     fi
 
+    # A video whose language check got no answer ("?") takes no further part.
     for i in "${!videos[@]}"; do
-        keys[i]=$(batch_key "${langs[$i]}")
+        if [ "${langs[$i]}" = "?" ]; then
+            keys[i]="-"
+        else
+            keys[i]=$(batch_key "${langs[$i]}")
+        fi
     done
-    mapfile -t order < <(printf '%s\n' "${keys[@]}" | sort -u)
+    mapfile -t order < <(printf '%s\n' "${keys[@]}" | grep -vx -- '-' | sort -u)
     if [ "${#order[@]}" -gt 1 ]; then
         for key in "${order[@]}"; do
             count=0
@@ -1113,8 +1171,12 @@ run_subtitle_sync
 
 # Only a failure of this run makes it end "with errors". A video held back
 # by an earlier failure was reported then and is counted for the dashboard.
-if [ "$FAILED_THIS_RUN" -gt 0 ]; then
-    log "COMPLETED_WITH_ERRORS: ${FAILED_THIS_RUN} new failure(s), ${SKIPPED_FAILED} held back from earlier runs."
+# A language check the speech service did not answer is a failure of this run:
+# those videos got no failure marker and wait, but somebody should look.
+if [ "$FAILED_THIS_RUN" -gt 0 ] || [ "$UNHEARD" -gt 0 ]; then
+    UNHEARD_NOTE=""
+    [ "$UNHEARD" -eq 0 ] || UNHEARD_NOTE="; ${UNHEARD} video(s) with untagged audio left for a later run because the language check got no answer"
+    log "COMPLETED_WITH_ERRORS: ${FAILED_THIS_RUN} new failure(s), ${SKIPPED_FAILED} held back from earlier runs${UNHEARD_NOTE}."
     exit 2
 fi
 [ "$SKIPPED_FAILED" -gt 0 ] && log "COMPLETED: no new failures; ${SKIPPED_FAILED} video(s) held back from earlier runs."

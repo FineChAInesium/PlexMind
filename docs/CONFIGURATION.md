@@ -203,7 +203,7 @@ Transcription runs on Whisper. The speech router is an optional container that t
 | Chinese | Qwen3-ASR 1.7B, with its aligner for the timing | On 5 episodes of a Chinese drama, 12.3% of its characters were wrong against 22.9% for Whisper turbo. |
 | Any other language, speech translated into English, and naming the language of an untagged track | Whisper | As before: the same engine (faster-whisper), model and settings as the Whisper service's defaults, so these come out as they did. |
 
-Nothing is chosen per file by hand. PlexMind already knows the language before it transcribes (from the audio track's tag, or by having Whisper listen to five samples when there is none) and sends it with every request; the router picks from that. The sync check and re-time use the same address, so they follow the same table.
+Nothing is chosen per file by hand. PlexMind already knows the language before it transcribes (from the audio track's tag, or by having Whisper listen to five samples when there is none) and sends it with every request; the router picks from that. If fewer than half of those samples get an answer, the video is left for a later run rather than taken for English, and the run ends "completed with errors". The sync check and re-time use the same address, so they follow the same table.
 
 What to know before switching it on:
 

@@ -6,6 +6,7 @@
   - It is a batch and not the whole library, so a long backlog in one language cannot hold the others back, and a run that is cut short has not spent its time listening to videos it never reaches.
   - A video whose language an earlier run heard is not listened to again.
   - `LISTEN_FIRST_BATCH` sets the batch size; `1` takes one video at a time. Without the router that is the default, and nothing changes.
+- **A language check that gets no answer is no longer taken for English.** When the speech service answered a sample of untagged audio with an error (the router does while a model cannot start), the error counted as a sample in which English was heard, so a film in another language could get an English transcript. Only real answers count now. A video with fewer than half of its samples answered is left as it is, without a failure marker, for a later run; after two such videos in a row the check is not tried again in that run; the run ends "completed with errors" and says how many videos it left.
 
 ## v1.0.21 - 2026-12-25
 

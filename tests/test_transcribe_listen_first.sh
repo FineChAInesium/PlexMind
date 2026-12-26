@@ -90,7 +90,24 @@ case "$url" in
     case "$video" in *Mandarin*) heard=zh ;; *Japanese*) heard=ja ;; *) heard=en ;; esac
     printf 'listen %s - %s\n' "$model" "$video" >> "$MOCK_REQUESTS"
     [ -z "${MOCK_LISTEN_SECONDS:-}" ] || "$REAL_SLEEP" "$MOCK_LISTEN_SECONDS"
+    # MOCK_LISTEN_DOWN: Whisper cannot start, whatever the video. "Unanswered"
+    # videos get no answer at all, "Patchy" ones for three samples of the five,
+    # "Mostly" ones for two.
+    answered=1
+    [ -z "${MOCK_LISTEN_DOWN:-}" ] || answered=""
+    case "$video" in
+      *Unanswered*) answered="" ;;
+      *Patchy*) case "$audio" in */sample_15_*|*/sample_30_*) ;; *) answered="" ;; esac ;;
+      *Mostly*) case "$audio" in */sample_15_*|*/sample_30_*) answered="" ;; esac ;;
+    esac
+    if [ -z "$answered" ]; then
+      # What the router says while a model cannot start: JSON, with no words.
+      printf '{"detail": "whisper could not start: no reason given"}' > "$out"
+      [ -z "$status" ] || printf '503'
+      exit 0
+    fi
     printf '{"language": "%s", "text": "words"}' "$heard" > "$out"
+    [ -z "$status" ] || printf '200'
     exit 0 ;;
 esac
 case "$audio" in */confidence_sample_*) kind=confirm ;; *) kind=transcribe ;; esac
@@ -288,5 +305,61 @@ run_transcribe LISTEN_FIRST_BATCH=25 MAX_RUNTIME_MINUTES=10 MOCK_LISTEN_SECONDS=
 [ "$(count transcribe)" = 0 ] || fail "out of time: a video was still transcribed"
 [ "$(heard)" = "zh=1" ] || fail "out of time: what was heard was not kept: $(heard)"
 [ "$(logged "Leaving the rest of the run's time for the subtitle sync check.")" = 1 ] || fail "out of time: not said once in the log"
+
+# --- A language check the speech service does not answer ---
+# While Whisper cannot load beside another model, the router answers each
+# sample with "that model could not start": HTTP 503 and JSON with no words in
+# it. That used to count as five samples of English, and a Chinese film got an
+# English transcript. Now such a video is left as it is and waits; after two of
+# them in a row the check is not tried again in the run; the run ends "with
+# errors"; the videos whose language is known are transcribed all the same.
+unheard_files() { find "$RUN/movies" -path "*$1*" \( -name '*.srt' -o -name '*.ai.failed' \) | sort | tr '\n' ' '; }
+library down "Mandarin One" "Mandarin Two" "Mandarin Three" "Tagged-en One" "Tagged-zh One"
+run_transcribe LISTEN_FIRST_BATCH=25 MOCK_LISTEN_DOWN=1
+[ "$rc" -eq 2 ] || fail "a run whose language checks got no answer exited $rc, not 2"
+[ "$(count listen)" = 10 ] || fail "the unanswered language check was tried with $(count listen) samples, not with two videos' ten"
+[ -z "$(unheard_files Mandarin)" ] || fail "a video whose language nobody heard got a transcript or a failure marker: $(unheard_files Mandarin)"
+[ -f "$(sub "Tagged-en One" en)" ] && [ -f "$(sub "Tagged-zh One" zh)" ] || fail "the tagged videos of the batch were not transcribed"
+[ "$(count transcribe)" = 2 ] || fail "expected the two tagged videos to be transcribed, got $(count transcribe) transcriptions"
+[ ! -s "$RUN/data/audio_languages.tsv" ] || fail "a language nobody heard was remembered: $(heard)"
+[ "$(logged 'answered 0 of 5 language samples')" = 2 ] || fail "the unanswered checks were not each logged"
+[ "$(logged 'two language checks in a row got no answer')" = 1 ] || fail "giving up on the language check was not logged once"
+[ "$(logged 'Left for a later run (the language check is not answering)')" = 1 ] || fail "the video after the two was not left alone"
+[ "$(logged 'Verdict: ENGLISH')" = 1 ] || fail "only the video tagged English may get that verdict: $(grep -F 'Verdict' "$RUN/run.log")"
+[ "$(logged '; 3 video(s) with untagged audio left for a later run because the language check got no answer.')" = 1 ] \
+    || fail "the end of the run does not say what was left: $(grep -F 'COMPLETED' "$RUN/run.log")"
+[ "$(logged 'Scanned:5 ')" = 1 ] || fail "the five videos were not each counted once: $(grep -F 'Session Finished' "$RUN/run.log")"
+# The next run, with the check answering again, takes them.
+run_transcribe LISTEN_FIRST_BATCH=25
+[ "$rc" -eq 0 ] || fail "the run after the language check came back exited $rc"
+[ "$(count listen)" = 15 ] && [ "$(count transcribe)" = 3 ] || fail "after the check came back: $(count listen) checks, $(count transcribe) transcriptions"
+[ "$(heard)" = "zh=3" ] || fail "after the check came back, remembered: $(heard)"
+# The same with one video at a time.
+library downsingle "Mandarin One" "Mandarin Two" "Mandarin Three" "Tagged-en One"
+run_transcribe LISTEN_FIRST_BATCH=1 MOCK_LISTEN_DOWN=1
+[ "$rc" -eq 2 ] || fail "one at a time: a run whose language checks got no answer exited $rc, not 2"
+[ "$(count listen)" = 10 ] || fail "one at a time: the unanswered check was tried with $(count listen) samples"
+[ -z "$(unheard_files Mandarin)" ] || fail "one at a time: a video nobody heard got a transcript or a marker: $(unheard_files Mandarin)"
+[ -f "$(sub "Tagged-en One" en)" ] || fail "one at a time: the tagged video was not transcribed"
+[ "$(logged '; 3 video(s) with untagged audio left for a later run')" = 1 ] || fail "one at a time: the end of the run does not say what was left"
+
+# One video without an answer, between two that get one: only that one waits.
+library oneout "Mandarin One" "Unanswered Mandarin" "Mandarin Two"
+run_transcribe LISTEN_FIRST_BATCH=25
+[ "$rc" -eq 2 ] || fail "a run with one unanswered language check exited $rc, not 2"
+[ "$(count listen)" = 15 ] || fail "one unanswered check stopped the others: $(count listen) samples"
+[ -f "$(sub "Mandarin One" zh)" ] && [ -f "$(sub "Mandarin Two" zh)" ] || fail "the videos that were heard were not transcribed"
+[ -z "$(unheard_files Unanswered)" ] || fail "the unanswered video got a transcript or a marker: $(unheard_files Unanswered)"
+[ "$(logged 'two language checks in a row')" = 0 ] || fail "one unanswered check was taken for the service being down"
+[ "$(logged '; 1 video(s) with untagged audio left for a later run')" = 1 ] || fail "the end of the run does not say that one video was left"
+
+# Fewer than half of the samples answered is no verdict; three of five are one.
+library patchy "Patchy Mandarin" "Mostly Mandarin"
+run_transcribe LISTEN_FIRST_BATCH=25
+[ "$rc" -eq 2 ] || fail "a run with a mostly unanswered language check exited $rc, not 2"
+[ "$(logged 'answered 2 of 5 language samples of Patchy Mandarin.mkv')" = 1 ] || fail "two answers of five were taken for a verdict"
+[ -z "$(unheard_files Patchy)" ] || fail "a video with two answers of five got a transcript or a marker: $(unheard_files Patchy)"
+[ -f "$(sub "Mostly Mandarin" zh)" ] || fail "three answers of five were not enough for a verdict"
+[ "$(heard)" = "zh=1" ] || fail "with three answers of five, remembered: $(heard)"
 
 echo "transcribe listen-first tests passed"
