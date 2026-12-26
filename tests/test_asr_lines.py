@@ -68,6 +68,95 @@ def test_bad_times_are_left_out_and_times_never_run_backwards():
     assert [p["s"] for p in pieces] == [2.0, 2.0]
 
 
+def aligned(text, start=0.0, each=0.25, gap=0.05):
+    """The timed words Qwen's aligner returns for TEXT: each stretch between
+    spaces without its marks (an apostrophe stays), every Chinese character on
+    its own, Latin letters and digits in runs."""
+    words, at = [], start
+    for stretch in text.split():
+        run = ""
+        for ch in [c for c in stretch if c.isalnum() or c == "'"] + [None]:
+            chinese = ch is not None and "一" <= ch <= "鿿"
+            if (ch is None or chinese) and run:
+                words.append(run)
+                run = ""
+            if chinese:
+                words.append(ch)
+            elif ch is not None:
+                run += ch
+    out = []
+    for word in words:
+        out.append({"w": word, "s": round(at, 3), "e": round(at + each, 3)})
+        at += each + gap
+    return out
+
+
+def test_a_word_is_found_without_the_marks_inside_it():
+    text = "他在U.S.住了3.5年，peut-être更久。"
+    words = aligned(text)
+    assert [w["w"] for w in words] == ["他", "在", "US", "住", "了", "35", "年", "peutêtre", "更", "久"]
+    pieces = lines.attach(text, words, "zh")
+    assert [p["text"] for p in pieces] == ["他", "在", "U.S.", "住", "了", "3.5", "年，", "peut-être", "更", "久。"]
+    assert [p["s"] for p in pieces] == [w["s"] for w in words]
+
+
+SAID = "今天天气很好，我们一起去公园走走吧。回来以后再吃晚饭，好不好？"
+
+
+def test_marks_inside_words_do_not_cost_the_rest_of_the_text():
+    """Names with hyphens, longer than the window for Chinese (in the film
+    this was found on, one English word of 21 characters was enough). The
+    aligner times them without their hyphens, so they were not found as they
+    are written, and every later word was looked for in the wrong place: the
+    lines stopped, and the rest of the film's text ended up on the last word
+    that had been found."""
+    text = "我们到了。Saint-Germain-des-Prés，rendez-vous！" + SAID * 6
+    words = aligned(text)
+    pieces = lines.attach(text, words, "zh")
+    assert len(pieces) == len(words)                        # every word has its place
+    assert "".join(p["text"] for p in pieces) == text       # and no text is lost or moved
+    # The two names have only a comma between them, so the aligner times them as one word.
+    assert max(len(p["text"]) for p in pieces) == len("Saint-Germain-des-Prés，rendez-vous！")
+    out = lines.build_lines(text, words, "zh", words[-1]["e"] + 1)
+    assert all(len(s["text"]) <= 22 for s in out if "Saint" not in s["text"])
+    assert out[-1]["start"] > words[-12]["s"]               # lines to the end
+    assert "".join(s["text"] for s in out).count("公园") == 6
+
+
+def test_the_place_is_found_again_after_text_that_has_no_times():
+    before, untimed, after = "第一句说完了。", "这一段很长的话没有任何时间，因为对齐的时候把它整个漏掉了，一个字都没有。", "后面的话还在继续，直到结束为止。"
+    words = chars(before) + chars(after, start=60.0)
+    pieces = lines.attach(before + untimed + after, words, "zh")
+    assert len(pieces) == len(words)
+    count = len(chars(after))
+    assert "".join(p["text"] for p in pieces[-count:]) == after
+    assert [p["s"] for p in pieces[-count:]] == [w["s"] for w in words[-count:]]
+    assert pieces[-count - 1]["text"] == "了。" + untimed      # the text nobody timed stays, on the word before it
+
+
+def test_a_short_word_alone_is_not_believed_far_away():
+    """One character is somewhere in any long text. A place far from where a
+    word is expected is believed only for a row of words."""
+    text = "好。" + "这一段很长的话没有任何时间，因为对齐的时候把它整个漏掉了，" + "吗"
+    pieces = lines.attach(text, [{"w": "好", "s": 1.0, "e": 1.2}, {"w": "呢", "s": 2.0, "e": 2.2}, {"w": "吗", "s": 3.0, "e": 3.4}], "zh")
+    assert len(pieces) == 1 and pieces[0]["e"] == 3.4 and pieces[0]["text"] == text
+
+
+def test_words_with_no_place_in_the_text_are_counted():
+    words = [{"w": "Good", "s": 1.0, "e": 1.2}, {"w": "uh", "s": 1.3, "e": 1.9}, {"w": "morning", "s": 2.0, "e": 2.4}]
+    assert lines.unplaced("Good morning.", words, "en") == (1, 3)
+    assert lines.unplaced("", words, "en") == (0, 3)            # words without a text are lines of their own
+    text = "我们到了。Saint-Germain-des-Prés，rendez-vous！" + SAID * 6
+    assert lines.unplaced(text, aligned(text), "zh") == (0, len(aligned(text)))
+
+
+def test_marks_timed_as_words_and_marks_a_word_begins_with():
+    pieces = lines.attach("Wait — no. Not now, 'cause I said so.",
+                          [{"w": w, "s": float(n), "e": n + 0.5} for n, w in enumerate(
+                              ["Wait", "—", "no", "Not", "now", "'cause", "I", "said", "so"])], "en")
+    assert [p["text"] for p in pieces] == ["Wait ", "— ", "no. ", "Not ", "now, ", "'cause ", "I ", "said ", "so."]
+
+
 # --- where a line ends ---------------------------------------------------------
 
 def test_one_sentence_a_line():

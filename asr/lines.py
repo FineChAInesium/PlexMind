@@ -77,17 +77,37 @@ def spaced(language: str) -> bool:
 
 # --- words and the text they belong to ----------------------------------------
 
-def attach(text: str, words: list[dict], language: str = "en") -> list[dict]:
-    """The timed WORDS as stretches of TEXT, in order, so that each keeps the
-    punctuation the model wrote around it. A word that is not in TEXT where it
-    is expected gives its time to the word before it; the text is never
-    changed. Returns [{"text", "s", "e"}]."""
-    text = text or ""
-    lowered = text.lower()
-    if len(lowered) != len(text):
-        lowered = None
-    window = RULES[spaced(language)]["window"]
-    found, pos = [], 0
+FAR = 4000        # letters looked through for a word that is not where it is expected
+SURE = 8          # letters that have to agree in a row before a place that far away is believed
+
+
+def _low(ch: str) -> str:
+    small = ch.lower()
+    return small if len(small) == 1 else ch
+
+
+def _letters(piece: str) -> str:
+    """The letters and digits of PIECE, in lower case. An aligner times a word
+    without the marks inside it: "U.S." comes back as "US", "peut-être" as
+    "peutêtre". The letters are what a timed word and the text have in common."""
+    return "".join(_low(ch) for ch in piece if ch.isalnum())
+
+
+def _further(letters: str, timed: list[tuple], n: int, at: int) -> int:
+    """Where word N stands in LETTERS when it is not where it is expected:
+    the place, up to FAR letters on, where it and the words after it stand in
+    a row, SURE letters of them at least. One short word would be found in
+    the wrong place; -1 when the row is found nowhere."""
+    row, k = "", n
+    while k < len(timed) and len(row) < SURE and k < n + 8:
+        row += timed[k][1]
+        k += 1
+    return letters.find(row, at, at + FAR) if len(row) >= SURE else -1
+
+
+def _timed(words: list[dict]) -> list[tuple]:
+    """(the word, its letters, start, end) for every word that has a time."""
+    out = []
     for word in words or []:
         raw = str(word.get("w") or "").strip()
         try:
@@ -95,21 +115,68 @@ def attach(text: str, words: list[dict], language: str = "en") -> list[dict]:
             end = max(start, float(word.get("e", start)))
         except (KeyError, TypeError, ValueError):
             continue
-        if not raw:
-            continue
+        if raw:
+            out.append((raw, _letters(raw), start, end))
+    return out
+
+
+def unplaced(text: str, words: list[dict], language: str = "en") -> tuple[int, int]:
+    """(timed words that found no place in TEXT, timed words in all). A few
+    are usual; many say the text and the times do not belong together."""
+    total = len(_timed(words))
+    if not (text or "").strip() or not total:
+        return 0, total
+    return max(0, total - len(attach(text, words, language))), total
+
+
+def attach(text: str, words: list[dict], language: str = "en") -> list[dict]:
+    """The timed WORDS as stretches of TEXT, in order, so that each keeps the
+    punctuation the model wrote around it. A word is looked for by its letters
+    and digits (see _letters), so the marks inside it do not hide it. A word
+    that is not in TEXT where it is expected gives its time to the word before
+    it; the text is never changed. Returns [{"text", "s", "e"}].
+
+    A word that is missed must not cost the words after it: the place in the
+    text is found again further on (see _further). Before, a word with a
+    hyphen that was longer than the window (timed without its hyphen, so not
+    found as it is written) left every later word looked for in the wrong
+    place. In a film in Chinese and English the lines stopped after 37
+    minutes, and the rest of the film's text ended up on the last word that
+    was found."""
+    text = text or ""
+    spots = [i for i, ch in enumerate(text) if ch.isalnum()]     # where the text's letters and digits are
+    letters = "".join(_low(text[i]) for i in spots)
+    window = RULES[spaced(language)]["window"]
+    timed = _timed(words)
+    found, at = [], 0                     # AT counts the text's letters
+    for n, (raw, kept, start, end) in enumerate(timed):
         if found:
             start = max(start, found[-1]["s"])
             end = max(end, start)
-        limit = pos + window + len(raw)
-        at = text.find(raw, pos, limit)
-        if at < 0 and lowered is not None:
-            at = lowered.find(raw.lower(), pos, limit)
-        if at < 0:
+        here = spots[at] if at < len(spots) else len(text)       # the next letter of the text
+        spot = -1
+        if kept:
+            where = letters.find(kept, at, at + window + len(kept))
+            if where < 0:
+                where = _further(letters, timed, n, at)
+            if where >= 0:
+                spot, at = spots[where], where + len(kept)
+                lead = len(raw) - len(raw.lstrip("".join(ch for ch in raw if not ch.isalnum())))
+                if (lead and text[max(0, spot - lead):spot] == raw[:lead]
+                        and (not found or spot - lead > found[-1]["at"])):
+                    spot -= lead          # a mark the word itself begins with: 'cause
+        else:
+            # A mark timed as a word of its own: its place is among the marks
+            # between the last letter that was found and the next one.
+            behind = spots[at - 1] + 1 if at else 0
+            if found:
+                behind = max(behind, found[-1]["at"] + 1)
+            spot = text.find(raw, behind, here)
+        if spot < 0:
             if found:
                 found[-1]["e"] = max(found[-1]["e"], end)
             continue
-        found.append({"at": at, "s": start, "e": end})
-        pos = at + len(raw)
+        found.append({"at": spot, "s": start, "e": end})
     if not found:
         # Times without a text to put them in: the words are all there is.
         joiner = " " if spaced(language) else ""

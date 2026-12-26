@@ -319,6 +319,9 @@ def transcribe(pcm: str, seconds: float, task: str, language: str, prompt: Optio
             result = answer["result"]
             text, words = result.get("text") or "", result.get("words") or []
             segments = lines.build_lines(text, words, code, seconds)
+            lost, timed = lines.unplaced(text, words, code)
+            if lost > max(5, timed // 50):
+                log(f"{lost} of {timed} timed words were not found in the text; their times went to the words before them")
             speech = None
             # The voice detector is asked once, and only for audio that can
             # need it: a short sample has no long gap, and its lines are not

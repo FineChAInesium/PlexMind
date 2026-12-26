@@ -17,6 +17,8 @@ umask 077
 #   WATERMARK_TEXT      — subtitle watermark string
 #   WATERMARK_SEARCH    — grep search string for dupe detection
 #   MIN_CUE_COUNT       MAX_AVG_CUE_DURATION   MAX_AVG_CUE_CHARS
+#   MAX_TEXT_AT_ONCE    — most characters a transcript may show within ten
+#                         seconds (default: 1000)
 #   HALLUCINATION_REPEAT_THRESHOLD
 #   MAX_RETRIES_SOFT
 #   QUARANTINE_DIR      — quarantine log plus moved-aside subtitles (pgs/,
@@ -34,6 +36,7 @@ WATERMARK_SEARCH="${WATERMARK_SEARCH:-PlexMind}"
 MIN_CUE_COUNT="${MIN_CUE_COUNT:-5}"
 MAX_AVG_CUE_DURATION="${MAX_AVG_CUE_DURATION:-15}"
 MAX_AVG_CUE_CHARS="${MAX_AVG_CUE_CHARS:-150}"
+MAX_TEXT_AT_ONCE="${MAX_TEXT_AT_ONCE:-1000}"
 HALLUCINATION_REPEAT_THRESHOLD="${HALLUCINATION_REPEAT_THRESHOLD:-3}"
 MAX_RETRIES_SOFT="${MAX_RETRIES_SOFT:-3}"
 RUN_NOW="${RUN_NOW:-0}"
@@ -807,9 +810,11 @@ validate_srt() {
     local SRT_FILE="$1"
     local VALIDATION_MODE="${2:-quality}"
     local RESULT STATUS REASON CUE_COUNT AVG_DUR AVG_CHARS
-    RESULT=$(python3 - "$SRT_FILE" "$MIN_CUE_COUNT" "$MAX_AVG_CUE_DURATION" "$MAX_AVG_CUE_CHARS" "$VALIDATION_MODE" <<'PYEOF'
+    RESULT=$(python3 - "$SRT_FILE" "$MIN_CUE_COUNT" "$MAX_AVG_CUE_DURATION" "$MAX_AVG_CUE_CHARS" "$VALIDATION_MODE" "$MAX_TEXT_AT_ONCE" <<'PYEOF'
 import os, re, sys
 path, min_cues, max_avg_duration, max_avg_chars, mode = sys.argv[1], int(sys.argv[2]), float(sys.argv[3]), float(sys.argv[4]), sys.argv[5]
+max_at_once = float(sys.argv[6]) if len(sys.argv) > 6 and sys.argv[6] else 1000.0
+AT_ONCE = 10.0      # seconds
 try:
     size = os.path.getsize(path)
     text = open(path, encoding="utf-8", errors="replace").read().replace("\r\n", "\n").replace("\r", "\n")
@@ -837,11 +842,27 @@ if cue_count < min_cues:
     print(f"fail|too_few_cues:{cue_count}:{min_cues}|{cue_count}|0|0"); raise SystemExit
 blocks=[block for block in re.split(r"\n{2,}", text.strip()) if any(stamp.match(line) for line in block.splitlines())]
 dialogue=[]
+shown=[]            # (start, characters) of each cue
 for block in blocks:
     lines=block.splitlines()
     timestamp_index=next((i for i,line in enumerate(lines) if stamp.match(line)), None)
     if timestamp_index is not None:
-        dialogue.extend(line for line in lines[timestamp_index+1:] if line.strip())
+        rows=[line for line in lines[timestamp_index+1:] if line.strip()]
+        dialogue.extend(rows)
+        values=list(map(int, stamp.match(lines[timestamp_index]).groups()))
+        shown.append((values[0]*3600+values[1]*60+values[2]+values[3]/1000, sum(len("".join(row.split())) for row in rows)))
+# More text than anybody can say or read. A transcript whose words lost their
+# times shows minutes of speech within seconds, while every single line of it
+# looks in order. In 418 real transcripts the busiest ten seconds held 609
+# characters at most; the film this was written for had 8,000.
+shown.sort()
+oldest=at_once=0
+for start, size in shown:
+    at_once += size
+    while shown[oldest][0] <= start - AT_ONCE:
+        at_once -= shown[oldest][1]; oldest += 1
+    if at_once > max_at_once:
+        print(f"fail|too_much_text_at_once:{at_once}:{max_at_once:g}|{cue_count}|0|0"); raise SystemExit
 avg_duration=sum(durations)/cue_count
 avg_chars=sum(map(len, dialogue))/len(dialogue) if dialogue else 0
 if avg_duration > max_avg_duration:
@@ -963,12 +984,18 @@ def ts_to_sec(ts):
     return int(h) * 3600 + int(m) * 60 + float(s)
 
 
+LEAST = 0.05      # seconds a subtitle is shown at the very least
+
+
+def ms(value):
+    """VALUE as it is written: in whole milliseconds. Two times a hair apart
+    are written as the same one, so times are compared as they are written."""
+    return max(0, int(round(value * 1000)))
+
+
 def sec_to_ts(value):
-    value = max(0.0, value)
-    h = int(value // 3600)
-    m = int((value % 3600) // 60)
-    s = value % 60
-    return f"{h:02d}:{m:02d}:{s:06.3f}".replace('.', ',')
+    whole = ms(value)
+    return f"{whole // 3600000:02d}:{whole // 60000 % 60:02d}:{whole // 1000 % 60:02d},{whole % 1000:03d}"
 
 
 def parse_srt(content):
@@ -1066,21 +1093,28 @@ for cue in source:
     total = sum(weights)
     cursor = cue['start']
     for idx, group in enumerate(groups):
-        if idx == len(groups) - 1:
+        left = len(groups) - idx - 1          # parts still to come
+        if left == 0:
             end = cue['end']
         else:
             end = cursor + duration * (weights[idx] / total)
-            end = min(end, cue['end'] - min_gap * (len(groups) - idx - 1))
-        if end <= cursor:
-            end = min(cue['end'], cursor + 0.05)
+            # Each part still to come keeps its gap and a moment on screen.
+            end = min(end, cue['end'] - (min_gap + LEAST) * left)
+        if ms(end) - ms(cursor) < ms(LEAST):
+            # A subtitle too short for its parts (much text in a fraction of
+            # a second: the times were wrong before they came here). Each
+            # part is still shown for a moment, and the last run past its end.
+            end = cursor + LEAST
         expanded.append({'start': cursor, 'end': end, 'text': ' '.join(group), 'lines': group})
-        cursor = min(cue['end'], end + min_gap)
+        cursor = end + min_gap
 
 # Keep timing stable. This pass is intentionally conservative: it fixes
 # visually overloaded captions without trying to retime rapid-fire dialogue.
+# It is the last to write the file, so no line leaves it ending at or before
+# its start, whichever step made it so: one such line fails the whole file.
 for cue in expanded:
-    if cue['end'] <= cue['start']:
-        cue['end'] = cue['start'] + 0.05
+    if ms(cue['end']) <= ms(cue['start']):
+        cue['end'] = cue['start'] + LEAST
         changes += 1
 
 out_lines = []
@@ -1310,12 +1344,13 @@ def ts_to_sec(ts):
     h, m, s = ts.split(':')
     return float(h)*3600 + float(m)*60 + float(s)
 
+def ms(s):
+    """S as it is written: in whole milliseconds."""
+    return max(0, int(round(s * 1000)))
+
 def sec_to_ts(s):
-    if s < 0: s = 0
-    h = int(s // 3600)
-    m = int((s % 3600) // 60)
-    sec = s % 60
-    return f"{h:02d}:{m:02d}:{sec:06.3f}".replace('.', ',')
+    whole = ms(s)
+    return f"{whole // 3600000:02d}:{whole // 60000 % 60:02d}:{whole // 1000 % 60:02d},{whole % 1000:03d}"
 
 def parse_srt(content):
     content = content.replace('\r\n', '\n').replace('\r', '\n')
@@ -1359,11 +1394,15 @@ for c in clean:
         c['end'] = c['start'] + MIN_DURATION
         fixes += 1
 
-# Pass 3: fix overlaps
+# Pass 3: fix overlaps. A cue cut back to where the next one starts can be
+# left with no time at all (the next starts a millisecond after it). The
+# times are compared as they are written, in whole milliseconds: as fractions
+# of a second such a cue can seem to keep a hair of time that is gone once
+# it is written.
 for i in range(len(clean) - 1):
     if clean[i]['end'] > clean[i+1]['start']:
         clean[i]['end'] = clean[i+1]['start'] - 0.001
-        if clean[i]['end'] <= clean[i]['start']:
+        if ms(clean[i]['end']) <= ms(clean[i]['start']):
             clean[i]['end'] = clean[i]['start'] + MIN_DURATION
         fixes += 1
 
