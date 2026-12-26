@@ -1,7 +1,7 @@
 #!/bin/bash
 # ==============================================================================
 # retime.sh — Subtitle re-time
-# Version: 1.0.22 — PlexMind release line
+# Version: 1.0.23 — PlexMind release line
 #
 # Works through the re-time queue (subtitle_retime.py): listens to each queued
 # video with Whisper and moves the subtitles beside it that are out of step
@@ -42,7 +42,7 @@ cleanup() {
 trap cleanup EXIT
 
 log "========================================================="
-log "Subtitle re-time v1.0.22 (containerized)"
+log "Subtitle re-time v1.0.23 (containerized)"
 log "========================================================="
 check_dependencies curl ffmpeg ffprobe python3
 

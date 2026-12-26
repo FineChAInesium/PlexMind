@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v1.0.23 - 2026-12-26
 
 - **Older transcripts can be made again with the speech model in use now.** A transcript stays as it was made, so every transcript from before the speech router keeps Whisper's mistakes and its timing. On 31 videos of one library, set against the subtitles people made for them, the new models' transcripts differed in 10.1% of the words where the old ones differed in 16.3% (median video), and 5% of their lines started more than half a second off where 46% did. `maintenance.sh redo-transcripts 2026-12-25` queues PlexMind's own transcripts last written before that day (UTC: the day the better model was switched on). Each transcription run then makes some of them again: after the videos that have no subtitle, while the run has time left, up to `TRANSCRIPT_REDO_PER_RUN` (150).
   - Only a transcript of PlexMind's own is queued, judged as for "a subtitle people made comes first". A subtitle that took a queued transcript's place since is not written over.
