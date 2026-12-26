@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v1.0.25 - 2026-12-26
 
 - **Transcription now runs at the same time as a translation that needs no GPU.** A translation sent to the agent or a cloud API leaves the GPU free, yet transcription and translation kept each other out: the nightly transcription paused a running translation, and a translation could not start while transcription ran. The two now share the library. Transcription starts beside such a translation without pausing it, and such a translation starts while transcription has the GPU busy.
   - One job works on a video at a time. The job that finds a video taken writes a `BUSY` line to its log and takes the video on a later run; nothing is marked failed. This covers every place where one job could have changed a file under the other: a transcript replaced or moved away while it was being translated, a translation written while an older transcript was being made again, a subtitle re-timed by the sync check, and the check of a new translation's line order.
