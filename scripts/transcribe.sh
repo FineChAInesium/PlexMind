@@ -29,6 +29,20 @@ TRANSCRIBE_AUDIO_CODEC="${TRANSCRIBE_AUDIO_CODEC:-libmp3lame}"
 TRANSCRIBE_AUDIO_BITRATE="${TRANSCRIBE_AUDIO_BITRATE:-64k}"
 WHISPER_UPLOAD_SPLIT_MB="${WHISPER_UPLOAD_SPLIT_MB:-50}"
 WHISPER_SEGMENT_SECONDS="${WHISPER_SEGMENT_SECONDS:-600}"
+# How many waiting videos are taken together (see LISTEN FIRST below): the
+# language of every audio track without a tag is checked first, then the batch
+# is transcribed one speech model at a time. 1 = one video at a time. Not set:
+# 25 with the speech router, which loads a model per language, 1 without it.
+LISTEN_FIRST_BATCH="${LISTEN_FIRST_BATCH:-}"
+if [[ "$LISTEN_FIRST_BATCH" =~ ^[0-9]{1,4}$ ]]; then
+    LISTEN_FIRST_BATCH=$((10#$LISTEN_FIRST_BATCH))
+    [ "$LISTEN_FIRST_BATCH" -ge 1 ] || LISTEN_FIRST_BATCH=1
+else
+    case "$(printf '%s' "${ASR_ROUTER:-}" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')" in
+        1|true|yes|on) LISTEN_FIRST_BATCH=25 ;;
+        *) LISTEN_FIRST_BATCH=1 ;;
+    esac
+fi
 
 # Bilingual / reality VIP lists (comma-separated env vars → arrays)
 IFS=',' read -ra KNOWN_BILINGUAL_TITLES <<< "${KNOWN_BILINGUAL_TITLES:-90 Day Fiancé,Shogun,Shōgun,Squid Game}"
@@ -404,117 +418,48 @@ unwrite_failed_marker() {
     FAILED_THIS_RUN=$((FAILED_THIS_RUN > 0 ? FAILED_THIS_RUN - 1 : 0))
 }
 
-# --- PROCESS VIDEO ---
-process_video() {
-    local VIDEO_FILE="$1"
-    [ ! -f "$VIDEO_FILE" ] && return
-
-    local BASENAME_WITH_EXT DIR_PATH BASENAME_NO_EXT LANG_TAG
-    BASENAME_WITH_EXT="${VIDEO_FILE##*/}"
-    DIR_PATH="${VIDEO_FILE%/*}"
-    BASENAME_NO_EXT="${BASENAME_WITH_EXT%.*}"
-    LANG_TAG="${TRANSCRIPTION_LANGUAGE}"
-
-    local FINAL_OUTPUT_FILE="${DIR_PATH}/${BASENAME_NO_EXT}.${LANG_TAG}.srt"
-    local TEMP_OUTPUT_FILE="${DIR_PATH}/${BASENAME_NO_EXT}.ai.srt"
-    local FAILED_MARKER_FILE="${DIR_PATH}/${BASENAME_NO_EXT}.ai.failed"
-
-    # --- EXISTING SUBS CHECK ---
-    # A subtitle (from an earlier run, or from Bazarr) settles the video, so
-    # a failure marker left beside it is stale.
-    if transcript_settled "$VIDEO_FILE" "${DIR_PATH}/${BASENAME_NO_EXT}"; then
-        rm -f "$FAILED_MARKER_FILE"
-        SKIPPED_EXISTING=$((SKIPPED_EXISTING+1)); return
-    fi
-    # So does a subtitle in this language Plex can already show: a track
-    # inside the file, or one Plex lists (including ones Plex downloaded).
-    local SUB_SOURCE
-    # After the sync check moved a subtitle away, Plex can still list it for a
-    # while; only a track inside the file counts then.
-    if SUB_SOURCE=$(existing_subtitle_source "$VIDEO_FILE" "$LANG_TAG") \
-            && ! { [ "${SYNC_RETRANSCRIBE:-0}" = "1" ] && [ "$SUB_SOURCE" = "Plex" ]; }; then
-        log "SKIP: ${BASENAME_WITH_EXT} already has a ${LANG_TAG} subtitle (${SUB_SOURCE})."
-        rm -f "$FAILED_MARKER_FILE"
-        SKIPPED_EXISTING=$((SKIPPED_EXISTING+1)); return
-    fi
-
-    # --- RETRY CHECK ---
-    # A failure is quarantined once, when it is recorded, not on every skip.
-    if [ -f "$FAILED_MARKER_FILE" ] && ! retry_failed "$FAILED_MARKER_FILE"; then
-        SKIPPED_FAILED=$((SKIPPED_FAILED+1))
-        return
-    fi
-
-    # --- HEALTH CHECK ---
-    FILES_SINCE_HEALTH_CHECK=$((FILES_SINCE_HEALTH_CHECK + 1))
-    if [ "$FILES_SINCE_HEALTH_CHECK" -ge "$HEALTH_CHECK_INTERVAL" ]; then
-        health_check_api || { log "FATAL: API unrecoverable."; exit 1; }
-        FILES_SINCE_HEALTH_CHECK=0
-    fi
-
-    throttle_if_needed
-    log "--------------------------------------------------------"
-    log "Processing: ${BASENAME_WITH_EXT}"
-    local START_JOB_TIME PROCESSING_MODE DETECTED_FOREIGN_LANG
-    START_JOB_TIME=$(date +%s)
-    PROCESSING_MODE="ENGLISH"
-    DETECTED_FOREIGN_LANG=""
-
-    # --- VIP CHECK ---
-    local IS_BIL=false IS_REAL=false
+# --- TITLE LISTS ---
+# Prints bilingual or reality for a file name on one of the two title lists,
+# which decide the language without a look at the audio; else nothing.
+vip_kind() {
+    local name="$1" t
     for t in "${KNOWN_BILINGUAL_TITLES[@]}"; do
-        [[ "$BASENAME_WITH_EXT" == *"$t"* ]] && { IS_BIL=true; break; }
+        [[ "$name" == *"$t"* ]] && { echo bilingual; return; }
     done
-    if [ "$IS_BIL" = false ]; then
-        for t in "${KNOWN_ENGLISH_REALITY_TITLES[@]}"; do
-            [[ "$BASENAME_WITH_EXT" == *"$t"* ]] && { IS_REAL=true; break; }
-        done
+    for t in "${KNOWN_ENGLISH_REALITY_TITLES[@]}"; do
+        [[ "$name" == *"$t"* ]] && { echo reality; return; }
+    done
+}
+
+# --- LANGUAGE PROFILER ---
+# What is spoken in an audio track that has no language tag: five 30-second
+# samples across the video go to the speech service with no language named,
+# and the language it reports for each one is a vote.
+# Sets PROFILE_LANG to "en", to another language code, or to nothing for a
+# video too short to sample, and PROFILE_ANSWERS to the samples answered.
+profile_audio_language() {
+    local VIDEO_FILE="$1" AUDIO_MAP="$2" DURATION
+    PROFILE_LANG=""; PROFILE_ANSWERS=0
+    DURATION=$(ffprobe -v error -show_entries format=duration \
+        -of default=noprint_wrappers=1:nokey=1 "${VIDEO_FILE}" | awk '{print int($1)}')
+    if ! { [ -n "$DURATION" ] && [ "$DURATION" -gt 300 ]; }; then
+        log "Too short for profiling. Default: English."
+        return 0
     fi
-
-    # The track every step below uses (global: score_confidence samples it too).
-    local AUDIO_INDEX AUDIO_TAG
-    read -r AUDIO_INDEX AUDIO_TAG <<< "$(pick_audio_track "${VIDEO_FILE}")"
-    AUDIO_MAP="0:${AUDIO_INDEX:-a:0}"
-    [ "${AUDIO_TAG:--}" = "-" ] && AUDIO_TAG=""
-
-    if [ "$IS_BIL" = true ]; then
-        log "Step 1/5: Bilingual VIP!"; PROCESSING_MODE="BILINGUAL_VIP"
-    elif [ "$IS_REAL" = true ]; then
-        log "Step 1/5: English Reality VIP!"
-    else
-        # --- LANGUAGE PROFILER ---
-        local PRIMARY_AUDIO_LANG
-        PRIMARY_AUDIO_LANG=$(normalize_lang_code "$AUDIO_TAG")
-
-        if [ "$PRIMARY_AUDIO_LANG" = "en" ]; then
-            log "Step 1/5: Audio track ${AUDIO_INDEX} tagged [en]"
-            log "Verdict: ENGLISH"
-        elif [ -n "$PRIMARY_AUDIO_LANG" ]; then
-            log "Step 1/5: Audio metadata language [${PRIMARY_AUDIO_LANG}]"
-            log "Verdict: FOREIGN [${PRIMARY_AUDIO_LANG}]"
-            PROCESSING_MODE="FOREIGN"
-            DETECTED_FOREIGN_LANG="$PRIMARY_AUDIO_LANG"
-        else
-            log "Step 1/5: AI Language Profiler..."
-            local DURATION
-            DURATION=$(ffprobe -v error -show_entries format=duration \
-                -of default=noprint_wrappers=1:nokey=1 "${VIDEO_FILE}" | awk '{print int($1)}')
-
-            if [ -n "$DURATION" ] && [ "$DURATION" -gt 300 ]; then
-                # Each sample votes; a sample that could not be transcribed
-                # does not. A song or one foreign scene must not decide the file.
-                local FOREIGN_VOTES=0 ENGLISH_VOTES=0
-                for PERCENT in 15 30 50 70 85; do
-                    local ST=$(( DURATION * PERCENT / 100 ))
-                    local TS="/tmp/sample_${PERCENT}_$$.wav"
-                    local JSON_FILE="/tmp/profile_${PERCENT}_$$.json"
-                    ffmpeg -nostdin -ss "$ST" -i "${VIDEO_FILE}" \
-                        -map "$AUDIO_MAP" -t 30 -vn -acodec pcm_s16le -ar 16000 -ac 1 \
-                        -y "$TS" -loglevel quiet
-                    local DL
-                    [ -s "$TS" ] && curl -s --connect-timeout 30 --max-time 300 -X POST -F "audio_file=@${TS}" \
-                        "${WHISPER_API_URL}?task=transcribe&output=json" -o "$JSON_FILE"
-                    DL=$(python3 - "$JSON_FILE" <<'PYEOF'
+    # Each sample votes; a sample that could not be transcribed does not. A
+    # song or one foreign scene must not decide the file.
+    local FOREIGN_VOTES=0 ENGLISH_VOTES=0 FIRST_FOREIGN="" PERCENT
+    for PERCENT in 15 30 50 70 85; do
+        local ST=$(( DURATION * PERCENT / 100 ))
+        local TS="/tmp/sample_${PERCENT}_$$.wav"
+        local JSON_FILE="/tmp/profile_${PERCENT}_$$.json"
+        ffmpeg -nostdin -ss "$ST" -i "${VIDEO_FILE}" \
+            -map "$AUDIO_MAP" -t 30 -vn -acodec pcm_s16le -ar 16000 -ac 1 \
+            -y "$TS" -loglevel quiet
+        local DL
+        [ -s "$TS" ] && curl -s --connect-timeout 30 --max-time 300 -X POST -F "audio_file=@${TS}" \
+            "${WHISPER_API_URL}?task=transcribe&output=json" -o "$JSON_FILE"
+        DL=$(python3 - "$JSON_FILE" <<'PYEOF'
 import json, sys, unicodedata
 path = sys.argv[1]
 try:
@@ -541,38 +486,162 @@ elif arabic >= max(hangul, kana, cjk): print('ar')
 elif cjk: print('zh')
 else: print('en')
 PYEOF
-                    )
-                    DL=$(normalize_lang_code "$DL")
-                    rm -f "$TS" "$JSON_FILE"
-                    if [ -z "$DL" ]; then
-                        log "  -> ${PERCENT}%: [no answer]"
-                    elif [ "$DL" != "en" ]; then
-                        log "  -> ${PERCENT}%: [${DL}]"
-                        FOREIGN_VOTES=$((FOREIGN_VOTES+1))
-                        [ -z "$DETECTED_FOREIGN_LANG" ] && DETECTED_FOREIGN_LANG="$DL"
-                    else
-                        log "  -> ${PERCENT}%: [en]"
-                        ENGLISH_VOTES=$((ENGLISH_VOTES+1))
-                    fi
-                done
-                if [ "$FOREIGN_VOTES" -ge 2 ] && [ "$FOREIGN_VOTES" -gt "$ENGLISH_VOTES" ]; then
-                    log "Verdict: FOREIGN [${DETECTED_FOREIGN_LANG}]"; PROCESSING_MODE="FOREIGN"
-                    # The track has no tag, so only listening tells what is
-                    # spoken. Remember it: a subtitle in that language then
-                    # settles the video, on this run and on every later one.
-                    # (It used to be transcribed again each night, over the
-                    # subtitle that was already there.)
-                    remember_audio_language "$VIDEO_FILE" "$DETECTED_FOREIGN_LANG"
-                    if has_subtitle_in "${DIR_PATH}/${BASENAME_NO_EXT}" "$DETECTED_FOREIGN_LANG"; then
-                        log "SKIP: ${BASENAME_WITH_EXT} already has a ${DETECTED_FOREIGN_LANG} subtitle beside it; its untagged audio is ${DETECTED_FOREIGN_LANG}, remembered for later runs."
-                        rm -f "$FAILED_MARKER_FILE"
-                        SKIPPED_EXISTING=$((SKIPPED_EXISTING+1)); return
-                    fi
-                else
-                    log "Verdict: ENGLISH"
-                fi
+        )
+        DL=$(normalize_lang_code "$DL")
+        rm -f "$TS" "$JSON_FILE"
+        if [ -z "$DL" ]; then
+            log "  -> ${PERCENT}%: [no answer]"
+        elif [ "$DL" != "en" ]; then
+            log "  -> ${PERCENT}%: [${DL}]"
+            FOREIGN_VOTES=$((FOREIGN_VOTES+1))
+            [ -z "$FIRST_FOREIGN" ] && FIRST_FOREIGN="$DL"
+        else
+            log "  -> ${PERCENT}%: [en]"
+            ENGLISH_VOTES=$((ENGLISH_VOTES+1))
+        fi
+    done
+    PROFILE_ANSWERS=$((FOREIGN_VOTES + ENGLISH_VOTES))
+    if [ "$FOREIGN_VOTES" -ge 2 ] && [ "$FOREIGN_VOTES" -gt "$ENGLISH_VOTES" ]; then
+        PROFILE_LANG="$FIRST_FOREIGN"
+    else
+        PROFILE_LANG="en"
+    fi
+}
+
+# --- THE CHECKS THAT NEED NO SPEECH MODEL ---
+# True when VIDEO needs nothing more: a subtitle settles it, or a failure of an
+# earlier run holds it back. Counts and tidies up as it goes. With "peek" a
+# retry that is due is not announced yet: the video then waits for its batch,
+# and process_video announces the retry when its turn comes.
+video_needs_nothing() {
+    local VIDEO_FILE="$1" PEEK="${2:-}"
+    [ -f "$VIDEO_FILE" ] || return 0
+    local BASENAME_WITH_EXT="${VIDEO_FILE##*/}" DIR_PATH="${VIDEO_FILE%/*}"
+    local BASE="${DIR_PATH}/${BASENAME_WITH_EXT%.*}" LANG_TAG="${TRANSCRIPTION_LANGUAGE}"
+    local FAILED_MARKER_FILE="${BASE}.ai.failed" SUB_SOURCE MARKER_REASON MARKER_COUNT
+
+    # A subtitle (from an earlier run, or from Bazarr) settles the video, so
+    # a failure marker left beside it is stale.
+    if transcript_settled "$VIDEO_FILE" "$BASE"; then
+        rm -f "$FAILED_MARKER_FILE"
+        SKIPPED_EXISTING=$((SKIPPED_EXISTING+1)); return 0
+    fi
+    # So does a subtitle in this language Plex can already show: a track
+    # inside the file, or one Plex lists (including ones Plex downloaded).
+    # After the sync check moved a subtitle away, Plex can still list it for a
+    # while; only a track inside the file counts then.
+    if SUB_SOURCE=$(existing_subtitle_source "$VIDEO_FILE" "$LANG_TAG") \
+            && ! { [ "${SYNC_RETRANSCRIBE:-0}" = "1" ] && [ "$SUB_SOURCE" = "Plex" ]; }; then
+        log "SKIP: ${BASENAME_WITH_EXT} already has a ${LANG_TAG} subtitle (${SUB_SOURCE})."
+        rm -f "$FAILED_MARKER_FILE"
+        SKIPPED_EXISTING=$((SKIPPED_EXISTING+1)); return 0
+    fi
+
+    # A failure is quarantined once, when it is recorded, not on every skip.
+    if [ -f "$FAILED_MARKER_FILE" ]; then
+        [ "$PEEK" = "peek" ] && failed_marker_retryable "$FAILED_MARKER_FILE" && return 1
+        if ! retry_failed "$FAILED_MARKER_FILE"; then
+            SKIPPED_FAILED=$((SKIPPED_FAILED+1)); return 0
+        fi
+    fi
+    return 1
+}
+
+# --- PROCESS VIDEO ---
+process_video() {
+    local VIDEO_FILE="$1"
+    [ ! -f "$VIDEO_FILE" ] && return
+
+    local BASENAME_WITH_EXT DIR_PATH BASENAME_NO_EXT LANG_TAG
+    BASENAME_WITH_EXT="${VIDEO_FILE##*/}"
+    DIR_PATH="${VIDEO_FILE%/*}"
+    BASENAME_NO_EXT="${BASENAME_WITH_EXT%.*}"
+    LANG_TAG="${TRANSCRIPTION_LANGUAGE}"
+
+    local FINAL_OUTPUT_FILE="${DIR_PATH}/${BASENAME_NO_EXT}.${LANG_TAG}.srt"
+    local TEMP_OUTPUT_FILE="${DIR_PATH}/${BASENAME_NO_EXT}.ai.srt"
+    local FAILED_MARKER_FILE="${DIR_PATH}/${BASENAME_NO_EXT}.ai.failed"
+
+    # --- EXISTING SUBS AND RETRY CHECK ---
+    video_needs_nothing "$VIDEO_FILE" && return
+
+    # --- HEALTH CHECK ---
+    FILES_SINCE_HEALTH_CHECK=$((FILES_SINCE_HEALTH_CHECK + 1))
+    if [ "$FILES_SINCE_HEALTH_CHECK" -ge "$HEALTH_CHECK_INTERVAL" ]; then
+        health_check_api || { log "FATAL: API unrecoverable."; exit 1; }
+        FILES_SINCE_HEALTH_CHECK=0
+    fi
+
+    throttle_if_needed
+    log "--------------------------------------------------------"
+    log "Processing: ${BASENAME_WITH_EXT}"
+    local START_JOB_TIME PROCESSING_MODE DETECTED_FOREIGN_LANG
+    START_JOB_TIME=$(date +%s)
+    PROCESSING_MODE="ENGLISH"
+    DETECTED_FOREIGN_LANG=""
+
+    # --- VIP CHECK ---
+    local IS_BIL=false IS_REAL=false
+    case "$(vip_kind "$BASENAME_WITH_EXT")" in
+        bilingual) IS_BIL=true ;;
+        reality) IS_REAL=true ;;
+    esac
+
+    # The track every step below uses (global: score_confidence samples it too).
+    local AUDIO_INDEX AUDIO_TAG
+    read -r AUDIO_INDEX AUDIO_TAG <<< "$(pick_audio_track "${VIDEO_FILE}")"
+    AUDIO_MAP="0:${AUDIO_INDEX:-a:0}"
+    [ "${AUDIO_TAG:--}" = "-" ] && AUDIO_TAG=""
+
+    if [ "$IS_BIL" = true ]; then
+        log "Step 1/5: Bilingual VIP!"; PROCESSING_MODE="BILINGUAL_VIP"
+    elif [ "$IS_REAL" = true ]; then
+        log "Step 1/5: English Reality VIP!"
+    else
+        # --- LANGUAGE PROFILER ---
+        local PRIMARY_AUDIO_LANG
+        PRIMARY_AUDIO_LANG=$(normalize_lang_code "$AUDIO_TAG")
+
+        if [ "$PRIMARY_AUDIO_LANG" = "en" ]; then
+            log "Step 1/5: Audio track ${AUDIO_INDEX} tagged [en]"
+            log "Verdict: ENGLISH"
+        elif [ -n "$PRIMARY_AUDIO_LANG" ]; then
+            log "Step 1/5: Audio metadata language [${PRIMARY_AUDIO_LANG}]"
+            log "Verdict: FOREIGN [${PRIMARY_AUDIO_LANG}]"
+            PROCESSING_MODE="FOREIGN"
+            DETECTED_FOREIGN_LANG="$PRIMARY_AUDIO_LANG"
+        else
+            # No usable tag. What was heard in the track stands in for one:
+            # by this run's listening (LISTEN FIRST below), or by an earlier
+            # run. Nothing heard yet: listen now.
+            local HEARD="${LISTENED["$VIDEO_FILE"]:-}"
+            [ -n "$HEARD" ] || HEARD=$(normalize_lang_code "$(heard_audio_language "$VIDEO_FILE")")
+            if [ "$HEARD" = "-" ]; then
+                log "Step 1/5: No language was heard in the untagged audio (see the listening above). Default: English."
+                HEARD=""
+            elif [ -n "$HEARD" ]; then
+                log "Step 1/5: Audio track ${AUDIO_INDEX:-a:0} has no language tag; [${HEARD}] was heard in it."
             else
-                log "Too short for profiling. Default: English."
+                log "Step 1/5: AI Language Profiler..."
+                profile_audio_language "$VIDEO_FILE" "$AUDIO_MAP"
+                HEARD="$PROFILE_LANG"
+            fi
+            if [ -n "$HEARD" ] && [ "$HEARD" != "en" ]; then
+                log "Verdict: FOREIGN [${HEARD}]"; PROCESSING_MODE="FOREIGN"
+                DETECTED_FOREIGN_LANG="$HEARD"
+                # The track has no tag, so only listening tells what is
+                # spoken. Remember it: a subtitle in that language then
+                # settles the video, on this run and on every later one.
+                # (It used to be transcribed again each night, over the
+                # subtitle that was already there.)
+                remember_audio_language "$VIDEO_FILE" "$HEARD"
+                if has_subtitle_in "${DIR_PATH}/${BASENAME_NO_EXT}" "$HEARD"; then
+                    log "SKIP: ${BASENAME_WITH_EXT} already has a ${HEARD} subtitle beside it; its untagged audio is ${HEARD}, remembered for later runs."
+                    rm -f "$FAILED_MARKER_FILE"
+                    SKIPPED_EXISTING=$((SKIPPED_EXISTING+1)); return
+                fi
+            elif [ -n "$HEARD" ]; then
+                log "Verdict: ENGLISH"
             fi
         fi
     fi
@@ -821,6 +890,162 @@ PYEOF
 }
 
 # ==============================================================================
+# LISTEN FIRST
+# ==============================================================================
+# The speech router loads a model for the language of each request, and a
+# 12 GB card holds its Chinese model only alone. A video whose audio track has
+# no language tag needs two models: Whisper to name the language, then the
+# model for that language. Taken one at a time, such videos make the router
+# swap models twice for every video.
+# With LISTEN_FIRST_BATCH above 1, waiting videos are taken that many
+# together: the language check for all of them first, then the transcriptions
+# one model at a time. A batch and not the whole library, so that a long
+# backlog in one language cannot hold the others back for weeks, and a run
+# that is cut short has not spent its time listening to videos it never
+# reaches.
+declare -A LISTENED=()   # video -> what this run heard in it: a language ("en" too), or "-" for none
+BATCH=()
+OUT_OF_TIME=0
+ASR_ROUTE_LIST=""        # "en=cohere zh=qwen": the router's own account of its routes
+
+# Asks the router which model each language goes to. A plain Whisper service,
+# with one model for everything, has no such answer.
+read_asr_routes() {
+    ASR_ROUTE_LIST=$(curl -s --connect-timeout 5 --max-time 20 "${WHISPER_API_URL%/asr}/health" 2>/dev/null \
+        | python3 -c '
+import json, re, sys
+try:
+    routes = json.load(sys.stdin).get("routes")
+except Exception:
+    routes = None
+if isinstance(routes, dict):
+    print(" ".join(f"{language}={model}" for language, model in sorted(routes.items())
+                   if re.fullmatch(r"[a-z]{2,3}", str(language)) and re.fullmatch(r"[a-z][a-z0-9_-]{0,19}", str(model))))
+' 2>/dev/null) || ASR_ROUTE_LIST=""
+}
+
+# Prints the language VIDEO will be transcribed in, as far as that is known
+# without listening: "auto" for a bilingual title, "en", another language
+# code, or "?" for a track with no usable tag in which nothing was heard yet.
+planned_language() {
+    local video="$1" tag lang
+    case "$(vip_kind "${video##*/}")" in
+        bilingual) echo auto; return ;;
+        reality)   echo en; return ;;
+    esac
+    read -r _ tag <<< "$(pick_audio_track "$video" < /dev/null)"
+    [ "${tag:--}" = "-" ] && tag=""
+    lang=$(normalize_lang_code "$tag")
+    if [ -z "$lang" ]; then
+        lang="${LISTENED["$video"]:-}"
+        [ -n "$lang" ] || lang=$(normalize_lang_code "$(heard_audio_language "$video")")
+        [ "$lang" = "-" ] && lang="en"
+    fi
+    echo "${lang:-?}"
+}
+
+# Prints the place of a video in its batch, by the language it will be
+# transcribed in. Whisper's videos come first: Whisper is loaded from the
+# listening, and it shares a 12 GB card with Cohere, whose videos follow.
+# Qwen takes the card alone and comes last. Without routes: by language.
+batch_key() {
+    local lang="$1" pair model="whisper"
+    [ -n "$ASR_ROUTE_LIST" ] || { echo "5 ${lang}"; return; }
+    for pair in $ASR_ROUTE_LIST; do
+        [ "${pair%%=*}" = "$lang" ] && model="${pair#*=}"
+    done
+    case "$model" in
+        whisper) echo "0 whisper" ;;
+        cohere)  echo "1 cohere" ;;
+        qwen)    echo "3 qwen" ;;
+        *)       echo "2 ${model}" ;;
+    esac
+}
+
+out_of_time() {
+    [ "$OUT_OF_TIME" = 1 ] || log "Leaving the rest of the run's time for the subtitle sync check."
+    OUT_OF_TIME=1
+}
+
+# Listens to one video of the batch. A language other than English is
+# remembered for later runs too (audio_languages.tsv). English is kept for
+# this run only: a listen that got no answer also comes out as English, and
+# that must not stick.
+listen_to() {
+    local video="$1" index
+    read -r index _ <<< "$(pick_audio_track "$video" < /dev/null)"
+    log "Listening: ${video##*/}"
+    profile_audio_language "$video" "0:${index:-a:0}"
+    if [ -z "$PROFILE_LANG" ]; then
+        LISTENED["$video"]="-"
+    elif [ "$PROFILE_ANSWERS" -eq 0 ]; then
+        LISTENED["$video"]="-"
+        log "  No sample was answered. Default: English."
+        # If the service is down, stop here rather than time out on every
+        # video of the batch.
+        health_check_api || { log "FATAL: API unrecoverable."; exit 1; }
+    else
+        LISTENED["$video"]="$PROFILE_LANG"
+        log "  Heard: [${PROFILE_LANG}]"
+        if [ "$PROFILE_LANG" != "en" ]; then
+            remember_audio_language "$video" "$PROFILE_LANG"
+            if has_subtitle_in "${video%.*}" "$PROFILE_LANG"; then
+                log "SKIP: ${video##*/} already has a ${PROFILE_LANG} subtitle beside it; its untagged audio is ${PROFILE_LANG}, remembered for later runs."
+            fi
+        fi
+    fi
+}
+
+# Takes the waiting videos collected in BATCH: listens to those whose language
+# is not known, then transcribes them all, one speech model at a time.
+run_batch() {
+    local -a videos=("${BATCH[@]}") langs=() keys=() order=()
+    local i key count shown="" need=0
+    BATCH=()
+    [ "${#videos[@]}" -gt 0 ] || return 0
+
+    for i in "${!videos[@]}"; do
+        langs[i]=$(planned_language "${videos[$i]}")
+        [ "${langs[$i]}" != "?" ] || need=$((need+1))
+    done
+    if [ "$need" -gt 0 ]; then
+        log "--------------------------------------------------------"
+        log "Listening first: ${need} of ${#videos[@]} waiting video(s) have audio with no language tag."
+        for i in "${!videos[@]}"; do
+            [ "${langs[$i]}" = "?" ] || continue
+            if [ "$(runtime_left "$SYNC_RESERVE")" -le 0 ]; then out_of_time; return 0; fi
+            throttle_if_needed
+            listen_to "${videos[$i]}"
+            langs[i]="${LISTENED["${videos[$i]}"]:-en}"
+            [ "${langs[$i]}" != "-" ] || langs[i]="en"
+        done
+    fi
+
+    for i in "${!videos[@]}"; do
+        keys[i]=$(batch_key "${langs[$i]}")
+    done
+    mapfile -t order < <(printf '%s\n' "${keys[@]}" | sort -u)
+    if [ "${#order[@]}" -gt 1 ]; then
+        for key in "${order[@]}"; do
+            count=0
+            for i in "${!videos[@]}"; do
+                [ "${keys[$i]}" != "$key" ] || count=$((count+1))
+            done
+            shown="${shown:+${shown}, }${count} for ${key#* }"
+        done
+        log "Batch of ${#videos[@]} video(s), in this order: ${shown}."
+    fi
+    for key in "${order[@]}"; do
+        for i in "${!videos[@]}"; do
+            [ "${keys[$i]}" = "$key" ] || continue
+            if [ "$(runtime_left "$SYNC_RESERVE")" -le 0 ]; then out_of_time; return 0; fi
+            TOTAL_SCANNED=$((TOTAL_SCANNED+1))
+            process_video "${videos[$i]}" < /dev/null
+        done
+    done
+}
+
+# ==============================================================================
 # MAIN
 # ==============================================================================
 log "========================================================="
@@ -856,14 +1081,33 @@ if [ "${MAX_RUNTIME_MINUTES:-0}" -gt 0 ] 2>/dev/null; then
     SYNC_RESERVE=$(( MAX_RUNTIME_MINUTES * 9 ))   # 15% of the cap, in seconds
     [ "$SYNC_RESERVE" -gt 1800 ] && SYNC_RESERVE=1800
 fi
+if [ "$LISTEN_FIRST_BATCH" -gt 1 ]; then
+    read_asr_routes
+    log "Listen first: waiting videos are taken ${LISTEN_FIRST_BATCH} together; the language of untagged audio is checked first, then each batch is transcribed one speech model at a time.${ASR_ROUTE_LIST:+ Models by language: ${ASR_ROUTE_LIST}; Whisper for the rest.}"
+fi
 while IFS= read -r -d '' VIDEO_FILE; do
     if [ "$(runtime_left "$SYNC_RESERVE")" -le 0 ]; then
-        log "Leaving the rest of the run's time for the subtitle sync check."
+        out_of_time
         break
     fi
-    TOTAL_SCANNED=$((TOTAL_SCANNED+1))
-    process_video "$VIDEO_FILE" < /dev/null
+    if [ "$LISTEN_FIRST_BATCH" -le 1 ]; then
+        TOTAL_SCANNED=$((TOTAL_SCANNED+1))
+        process_video "$VIDEO_FILE" < /dev/null
+        continue
+    fi
+    # Most videos are dealt with by the checks that need no speech model. The
+    # rest wait until there are enough of them for a batch.
+    if video_needs_nothing "$VIDEO_FILE" peek < /dev/null; then
+        TOTAL_SCANNED=$((TOTAL_SCANNED+1))
+        continue
+    fi
+    BATCH+=("$VIDEO_FILE")
+    if [ "${#BATCH[@]}" -ge "$LISTEN_FIRST_BATCH" ]; then
+        run_batch < /dev/null
+        [ "$OUT_OF_TIME" != 1 ] || break
+    fi
 done < <(find "${ALL_MEDIA_DIRS[@]}" -type f \( -iname "*.mkv" -o -iname "*.mp4" -o -iname "*.avi" -o -iname "*.mov" -o -iname "*.wmv" -o -iname "*.m4v" \) -print0 2>/dev/null)
+[ "$OUT_OF_TIME" = 1 ] || run_batch < /dev/null
 
 run_subtitle_sync
 

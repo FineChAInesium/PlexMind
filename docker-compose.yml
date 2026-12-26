@@ -165,6 +165,8 @@ services:
       - ASR_ROUTER=${ASR_ROUTER:-0}
       - ASR_ROUTER_URL=${ASR_ROUTER_URL:-}
       - ASR_CONTAINER_NAME=${ASR_CONTAINER_NAME:-plexmind-asr}
+      # Waiting videos transcribed as one batch; blank: 25 with the router, 1 without.
+      - LISTEN_FIRST_BATCH=${LISTEN_FIRST_BATCH:-}
       - START_SIDECAR_CONTAINERS=${START_SIDECAR_CONTAINERS:-1}
       - STOP_SIDECAR_CONTAINERS=${STOP_SIDECAR_CONTAINERS:-1}
       - CHUNK_RETRY_ATTEMPTS=${CHUNK_RETRY_ATTEMPTS:-3}

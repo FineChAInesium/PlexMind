@@ -81,6 +81,7 @@ Values shown are the defaults.
 | `WHISPER_CONTAINER_NAME` | Exact dedicated Whisper container to manage. | `whisper-asr-webservice` in Compose |
 | `ASR_ROUTER` | `1` sends everything PlexMind asks of Whisper (transcription, the sync check, re-time) to the optional [speech router](#speech-router), which picks the speech model by the language of the audio. | `0` |
 | `ASR_CONTAINER_NAME` / `ASR_ROUTER_URL` | The router's container, which jobs then start and stop in place of Whisper's, and its `/asr` address. Set the address when the two containers are not on one Docker network. | `plexmind-asr` / `http://<container>:9000/asr` |
+| `LISTEN_FIRST_BATCH` | Transcription takes this many waiting videos together: it first checks the language of every audio track that has no language tag, then transcribes the batch one speech model at a time. With the speech router that is a model swap or two for the batch in place of two for every untagged video. `1` takes one video at a time. | `25` with `ASR_ROUTER=1`, otherwise `1` |
 | `LLAMA_CPP_CONTAINER_NAME` | Exact llama.cpp container identity when lifecycle management is enabled. | `llama-cpp` |
 | `MANAGE_LLAMA_CPP_CONTAINER` | Manage llama.cpp per translation job. Keep `0` for the shared recommendation service. | `0` |
 | `START_SIDECAR_CONTAINERS` | Start AI sidecars before script jobs. | `1` |
@@ -206,7 +207,7 @@ Nothing is chosen per file by hand. PlexMind already knows the language before i
 
 What to know before switching it on:
 
-- **GPU memory.** Cohere needs about 5.5 GB, Whisper 4 GB and Qwen 8.4 GB. Each model is loaded when first needed and unloaded after ten idle minutes. Cohere and Whisper fit a 12 GB card together; Qwen takes it alone, so the router swaps models when Chinese follows another language or a file needs both (Whisper names the language of an untagged track first): 7 to 12 seconds each time. Below 12 GB, route Chinese back to Whisper (`ASR_ROUTES=en=cohere`).
+- **GPU memory.** Cohere needs about 5.5 GB, Whisper 4 GB and Qwen 8.4 GB. Each model is loaded when first needed and unloaded after ten idle minutes. Cohere and Whisper fit a 12 GB card together; Qwen takes it alone, so the router swaps models when Chinese follows another language: 7 to 12 seconds each time. To keep that rare, transcription takes waiting videos 25 at a time (`LISTEN_FIRST_BATCH`): Whisper first names the language of every audio track that has no tag, then the batch is transcribed one model at a time, Qwen last. Below 12 GB, route Chinese back to Whisper (`ASR_ROUTES=en=cohere`).
 - **Disk.** The image is about 9 GB (PyTorch and the CUDA libraries); the three models are about 10 GB.
 - **Names.** Cohere takes no prompt, so the name hints PlexMind gives Whisper (`WHISPER_CAST_PROMPT`) do nothing for English files while the router is on.
 - **Speed.** Cohere is several times faster than Whisper turbo (a 22-minute episode in 20 seconds against 76). Qwen is somewhat slower (a 47-minute episode in under 4 minutes against 3).

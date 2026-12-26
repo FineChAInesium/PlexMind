@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- **With the speech router, the speech models are no longer swapped for every video.** A video whose audio track has no language tag needs two models: Whisper to name the language, then the model for that language. Qwen takes a 12 GB card alone, so each untagged Chinese video cost two swaps (seen on one run: 30 swaps for 15 episodes, six to seven minutes of an hour). Transcription now takes waiting videos 25 at a time: it checks the language of every untagged track first, then transcribes the batch one model at a time, Qwen last.
+  - It is a batch and not the whole library, so a long backlog in one language cannot hold the others back, and a run that is cut short has not spent its time listening to videos it never reaches.
+  - A video whose language an earlier run heard is not listened to again.
+  - `LISTEN_FIRST_BATCH` sets the batch size; `1` takes one video at a time. Without the router that is the default, and nothing changes.
+
 ## v1.0.21 - 2026-12-25
 
 - **A foreign-language video whose audio track has no language tag is no longer transcribed again every night.** Nothing in such a file says what is spoken, so a transcript in the language PlexMind heard never counted as done: the video came back on every run and was transcribed over the subtitle already there (seen on one library: the same 15 Chinese episodes each night, about an hour of GPU time). PlexMind now remembers what it heard (`data/audio_languages.tsv`, one line per video), and a subtitle in that language settles the video.
