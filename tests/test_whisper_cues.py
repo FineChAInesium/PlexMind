@@ -91,3 +91,61 @@ def test_styled_lines_like_the_watermark_stand_alone():
             "2\n00:00:00,300 --> 00:00:03,000\nHey. How's he doing?\n")
     cues, _ = wc.resegment(wc.parse(text))
     assert [c["text"] for c in cues] == ["{\\an8}<i>Brought to you by PlexMind</i>", "Hey.", "How's he doing?"]
+
+
+# --- the same line over and over ----------------------------------------------
+
+def _srt(rows):
+    """rows: (start in seconds, end in seconds, text)"""
+    return "".join(f"{n}\n{wc._stamp(a)} --> {wc._stamp(b)}\n{text}\n\n" for n, (a, b, text) in enumerate(rows, 1))
+
+
+def test_one_line_written_for_a_whole_episode_is_stuck():
+    # What Whisper gave for a Japanese episode that begins with two minutes of
+    # music: its stock closing line, once for every 30 seconds it listened to.
+    rows = [(i * 30.0, i * 30.0 + 30.0, "ご視聴ありがとうございました") for i in range(19)]
+    assert wc.stuck_seconds(wc.parse(_srt(rows))) == 570.0
+
+
+def test_people_who_repeat_themselves_are_not_stuck():
+    rows = [(1, 2, "No!"), (2.2, 3, "No!"), (3.2, 4, "No!"), (4.2, 5, "No, no, no."), (60, 62, "Yes."), (300, 301, "Yes.")]
+    assert wc.stuck_seconds(wc.parse(_srt(rows))) == 0.0
+    # Twice, far apart, is a line said twice.
+    assert wc.stuck_seconds(wc.parse(_srt([(0, 2, "Okay."), (400, 402, "Okay.")]))) == 0.0
+
+
+def test_a_stuck_stretch_inside_a_good_transcript_is_found():
+    good = [(i * 4.0, i * 4.0 + 3.0, f"Line number {i} of the talk.") for i in range(20)]
+    stuck = [(100.0 + i * 20.0, 118.0 + i * 20.0, "Thank you.") for i in range(12)]   # 100 s to 338 s
+    more = [(400.0 + i * 4.0, 403.0 + i * 4.0, f"And line {i} after it.") for i in range(10)]
+    assert wc.stuck_seconds(wc.parse(_srt(good + stuck + more))) == 238.0
+
+
+def test_case_spaces_and_punctuation_do_not_hide_a_repeat():
+    said = ["Thank you.", "thank you", "Thank  you!", "THANK YOU…"]
+    rows = [(i * 50.0, i * 50.0 + 20.0, text) for i, text in enumerate(said)]
+    assert wc.stuck_seconds(wc.parse(_srt(rows))) == 170.0
+
+
+def test_rows_of_music_notes_are_not_a_stuck_line():
+    rows = [(i * 30.0, i * 30.0 + 25.0, "♪♪") for i in range(10)]
+    assert wc.stuck_seconds(wc.parse(_srt(rows))) == 0.0
+
+
+def test_the_command_prints_whole_seconds_and_takes_a_limit_of_its_own(tmp_path, capsys):
+    path = tmp_path / "a.srt"
+    path.write_text(_srt([(i * 20.0, i * 20.0 + 10.0, "Bye.") for i in range(4)]), encoding="utf-8")   # 0 s to 70 s
+    assert wc.main(["whisper_cues.py", "stuck", str(path)]) == 0
+    assert capsys.readouterr().out.strip() == "0"
+    assert wc.main(["whisper_cues.py", "stuck", str(path), "60"]) == 0
+    assert capsys.readouterr().out.strip() == "70"
+    assert wc.main(["whisper_cues.py", "stuck", str(path), "soon"]) == 2
+    assert path.read_text(encoding="utf-8").count("Bye.") == 4      # the check changes nothing
+
+
+def test_a_stuck_answer_is_asked_again_while_the_audio_is_still_there():
+    script = (ROOT / "scripts" / "transcribe.sh").read_text(encoding="utf-8")
+    ask = script.index('ask_again_if_stuck "${TEMP_AUDIO_FILE}"')
+    assert script.index('upload_whisper_audio "${TEMP_AUDIO_FILE}" "${TEMP_OUTPUT_FILE}"') < ask
+    assert ask < script.index('[ "$PROCESSING_MODE" != "BILINGUAL_VIP" ] && rm -f "$TEMP_AUDIO_FILE"')
+    assert ask < script.index('clean_hallucinations "$TEMP_OUTPUT_FILE"')

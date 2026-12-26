@@ -8,8 +8,9 @@ usage: worker.py cohere|qwen|whisper
 Speaks one JSON object per line on its standard output: {"ready": true} once
 the model is loaded, then one answer for each request read from standard input.
 
-  request  {"id", "pcm", "task", "language", "prompt", "word_timestamps", "detect"}
+  request  {"id", "pcm", "task", "language", "prompt", "word_timestamps", "vad_filter", "detect"}
            pcm: a file of raw 16 kHz mono 16-bit audio
+           prompt, word_timestamps, vad_filter: Whisper only
   answer   {"id", "ok": true, "result": {...}, "seconds", "gpu_gb", "gpu_kept_gb"}
            or {"id", "ok": false, "error", "gpu_kept_gb"}
            gpu_gb: the request's peak; gpu_kept_gb: what the engine still
@@ -76,6 +77,13 @@ def load_whisper():
             options["initial_prompt"] = request["prompt"]
         if request.get("word_timestamps"):
             options["word_timestamps"] = True
+        if request.get("vad_filter"):
+            # The engine's own voice filter, as the Whisper service switches it
+            # on: Whisper is not given the stretches without a voice. PlexMind
+            # asks for it when the first answer is one line over and over
+            # (music where the file begins, and a made-up line for it that
+            # Whisper then repeats to the end).
+            options["vad_filter"] = True
         found, info = model.transcribe(audio, beam_size=beam, **options)
         segments = [dataclasses.asdict(segment) for segment in found]
         return {"language": options.get("language") or info.language, "segments": segments}

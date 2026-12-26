@@ -305,7 +305,8 @@ def fill_gaps(engine: str, pcm: str, seconds: float, language: str, segments: li
     return segments
 
 
-def transcribe(pcm: str, seconds: float, task: str, language: str, prompt: Optional[str], word_timestamps: bool) -> tuple[dict, str, dict]:
+def transcribe(pcm: str, seconds: float, task: str, language: str, prompt: Optional[str], word_timestamps: bool,
+               vad_filter: bool = False) -> tuple[dict, str, dict]:
     engine = router.pick_engine(task, language, ROUTES)
     code = router.base_language(language)
     if engine != "whisper":
@@ -337,8 +338,11 @@ def transcribe(pcm: str, seconds: float, task: str, language: str, prompt: Optio
             segments = fill_gaps(engine, pcm, seconds, code, segments, speech)
             return {"task": task, "language": code, "duration": seconds, "segments": segments}, engine, answer
     try:
+        # vad_filter is Whisper's own switch, as on the Whisper service: the
+        # other engines have none, and their lines are checked against the
+        # voice detector above.
         answer = ask("whisper", {"pcm": pcm, "task": task, "language": code or None, "prompt": prompt or None,
-                                 "word_timestamps": bool(word_timestamps)})
+                                 "word_timestamps": bool(word_timestamps), "vad_filter": bool(vad_filter)})
     except router.EngineFailed as exc:
         raise HTTPException(503, str(exc)) from exc
     result = answer["result"]
@@ -395,11 +399,12 @@ def asr(
     began = time.time()
     pcm, seconds = save_audio(audio_file, encode)
     try:
-        result, engine, answer = transcribe(pcm, seconds, task, language or "", initial_prompt, word_timestamps)
+        result, engine, answer = transcribe(pcm, seconds, task, language or "", initial_prompt, word_timestamps, vad_filter)
     finally:
         if os.path.exists(pcm):
             os.remove(pcm)
-    log(f"{engine}: {seconds:.0f} s of audio, task {task}, language {language or 'auto'}, "
+    filtered = "voice filter on, " if vad_filter and result.get("whisper") else ""
+    log(f"{engine}: {seconds:.0f} s of audio, task {task}, language {language or 'auto'}, {filtered}"
         f"{len(result['segments'])} line(s), output {output}, {time.time() - began:.1f} s, "
         f"GPU peak {answer.get('gpu_gb', 0)} GB" + (f", {answer['gpu_kept_gb']} GB kept" if answer.get("gpu_kept_gb") else ""))
     name = quote(audio_file.filename or "audio")

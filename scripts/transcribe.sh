@@ -29,6 +29,9 @@ TRANSCRIBE_AUDIO_CODEC="${TRANSCRIBE_AUDIO_CODEC:-libmp3lame}"
 TRANSCRIBE_AUDIO_BITRATE="${TRANSCRIBE_AUDIO_BITRATE:-64k}"
 WHISPER_UPLOAD_SPLIT_MB="${WHISPER_UPLOAD_SPLIT_MB:-50}"
 WHISPER_SEGMENT_SECONDS="${WHISPER_SEGMENT_SECONDS:-600}"
+# Whisper stuck on one line for two minutes or longer is asked once more, with
+# its voice filter (see ask_again_if_stuck). 0 = its first answer stands.
+WHISPER_STUCK_RETRY="${WHISPER_STUCK_RETRY:-1}"
 # How many waiting videos are taken together (see LISTEN FIRST below): the
 # language of every audio track without a tag is checked first, then the batch
 # is transcribed one speech model at a time. 1 = one video at a time. Not set:
@@ -390,6 +393,46 @@ upload_whisper_audio() {
         WHISPER_UPLOAD_RESULT="$HTTP_STATUS"
         return 20
     fi
+    return 0
+}
+
+# Whisper can get stuck. It hears music where the file begins, writes a stock
+# line there ("Thank you for watching", in the language it was asked for), and
+# because each stretch of audio is given the text before it, writes that line
+# to the end: a 24-minute episode came back as one line 19 times, and nothing
+# was left of it after the clean-up. With its voice filter Whisper is not
+# given the stretches without a voice, so it has nothing to make that line of.
+#
+# The second ask is made only when the first answer is stuck, and its answer
+# is used only when it is less stuck, so every other transcript stays as
+# Whisper first wrote it. A model the router uses in Whisper's place has no
+# such filter and would answer the same again: it is not asked.
+ask_again_if_stuck() {
+    local AUDIO_FILE="$1" OUTPUT_FILE="$2" API_URL_PARAMS="$3" LANG_CODE="${4:-}"
+    [ "$WHISPER_STUCK_RETRY" = "1" ] && [ "$OUTPUT_FORMAT" = "srt" ] || return 0
+    [ -s "$OUTPUT_FILE" ] && [ -s "$AUDIO_FILE" ] || return 0
+    local STUCK AGAIN_STUCK AGAIN_FILE="/tmp/transcribe_again_$$.srt"
+    STUCK=$(python3 "$(script_helper whisper_cues.py)" stuck "$OUTPUT_FILE" 2>/dev/null); STUCK="${STUCK:-0}"
+    [ "$STUCK" -gt 0 ] 2>/dev/null || return 0
+    [ -n "${ASR_ROUTES_READ:-}" ] || read_asr_routes
+    if [ "$(asr_model_for "$LANG_CODE")" != "whisper" ]; then
+        log "  Stuck: the same line for ${STUCK}s, from a model that has no voice filter; it is not asked again."
+        return 0
+    fi
+    log "  Stuck: Whisper wrote the same line for ${STUCK}s; asking once more with its voice filter..."
+    rm -f "$AGAIN_FILE"
+    if upload_whisper_audio "$AUDIO_FILE" "$AGAIN_FILE" "${API_URL_PARAMS}&vad_filter=true" \
+        && [ -s "$AGAIN_FILE" ] && grep -qF -- '-->' "$AGAIN_FILE"; then
+        AGAIN_STUCK=$(python3 "$(script_helper whisper_cues.py)" stuck "$AGAIN_FILE" 2>/dev/null)
+        if [ "${AGAIN_STUCK:-$STUCK}" -lt "$STUCK" ] 2>/dev/null && cat "$AGAIN_FILE" > "$OUTPUT_FILE"; then
+            rm -f "$AGAIN_FILE"
+            log "  Stuck: the second answer has $(grep -cF -- '-->' "$OUTPUT_FILE") line(s) and is used."
+            return 0
+        fi
+    fi
+    rm -f "$AGAIN_FILE"
+    WHISPER_UPLOAD_RESULT=""
+    log "  Stuck: the second answer was no better; the first is kept."
     return 0
 }
 
@@ -767,14 +810,16 @@ process_video() {
             || printf '%s' "$PROMPT" | sed 's/ /%20/g; s/!/%21/g; s/,/%2C/g')
     fi
 
-    local API_URL_PARAMS
+    local API_URL_PARAMS REQUEST_LANG=""
     case "$PROCESSING_MODE" in
         ENGLISH)
             API_URL_PARAMS="${WHISPER_API_URL}?task=transcribe&output=${OUTPUT_FORMAT}&language=en"
             [ -n "$ENCODED_PROMPT" ] && API_URL_PARAMS="${API_URL_PARAMS}&initial_prompt=${ENCODED_PROMPT}"
+            REQUEST_LANG="en"
             ;;
         FOREIGN)
             API_URL_PARAMS="${WHISPER_API_URL}?task=transcribe&output=${OUTPUT_FORMAT}&language=${DETECTED_FOREIGN_LANG}"
+            REQUEST_LANG="$DETECTED_FOREIGN_LANG"
             ;;
         BILINGUAL_VIP)
             API_URL_PARAMS="${WHISPER_API_URL}?task=transcribe&output=${OUTPUT_FORMAT}"
@@ -785,6 +830,8 @@ process_video() {
     local UPLOAD_EXIT
     upload_whisper_audio "${TEMP_AUDIO_FILE}" "${TEMP_OUTPUT_FILE}" "${API_URL_PARAMS}"
     UPLOAD_EXIT=$?
+    # While the audio is still here: one line over and over is asked again.
+    [ $UPLOAD_EXIT -eq 0 ] && ask_again_if_stuck "${TEMP_AUDIO_FILE}" "${TEMP_OUTPUT_FILE}" "${API_URL_PARAMS}" "$REQUEST_LANG"
     # Keep audio for BILINGUAL_VIP — may need it for translate pass
     [ "$PROCESSING_MODE" != "BILINGUAL_VIP" ] && rm -f "$TEMP_AUDIO_FILE"
 
@@ -986,10 +1033,22 @@ declare -A LISTENED=()   # video -> what this run heard in it: a language ("en" 
 BATCH=()
 OUT_OF_TIME=0
 ASR_ROUTE_LIST=""        # "en=cohere zh=qwen": the router's own account of its routes
+ASR_ROUTES_READ=""       # 1 once the router has been asked
+
+# Prints the speech model a request in language LANG ("" when none is given)
+# is answered by: "whisper", unless the router has another model for it.
+asr_model_for() {
+    local lang="$1" pair model="whisper"
+    for pair in $ASR_ROUTE_LIST; do
+        [ "${pair%%=*}" = "$lang" ] && model="${pair#*=}"
+    done
+    echo "$model"
+}
 
 # Asks the router which model each language goes to. A plain Whisper service,
 # with one model for everything, has no such answer.
 read_asr_routes() {
+    ASR_ROUTES_READ=1
     ASR_ROUTE_LIST=$(curl -s --connect-timeout 5 --max-time 20 "${WHISPER_API_URL%/asr}/health" 2>/dev/null \
         | python3 -c '
 import json, re, sys

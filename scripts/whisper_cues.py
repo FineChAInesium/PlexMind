@@ -17,6 +17,14 @@ formatter.
       another language as they were said (Carla's Spanish in Scrubs). Find
       those lines and have Whisper translate that stretch of audio into
       English, keeping the timing. Prints how many lines were translated.
+
+  whisper_cues.py stuck SRT [SECONDS]
+      Whisper can get stuck: it hears music where the file begins, writes a
+      stock line ("Thank you for watching"), and because each stretch of
+      audio is given the text before it, writes that line to the end. Prints
+      the length in seconds of the longest stretch in which three or more
+      lines in a row say the same thing for SECONDS (default 120) or longer;
+      0 when there is none. Changes nothing.
 """
 from __future__ import annotations
 
@@ -121,6 +129,34 @@ def resegment(cues: list[dict]) -> tuple[list[dict], int]:
         if b["start"] - a["end"] < 0.04:
             a["end"] = max(a["start"] + 0.2, b["start"] - 0.04)
     return out, changed
+
+
+# --- the same line over and over ----------------------------------------------
+
+STUCK_LINES = 3           # this many lines in a row with the same words ...
+STUCK_SECONDS = 120.0     # ... from the start of the first to the end of the last
+
+
+def _words(text: str) -> str:
+    """What a line says, for telling a repeat: no case, spaces or punctuation.
+    Empty for a line with no words in it (a row of music notes)."""
+    return re.sub(r"[\W_]+", "", text.lower())
+
+
+def stuck_seconds(cues: list[dict], seconds: float = STUCK_SECONDS, lines: int = STUCK_LINES) -> float:
+    """The length of the longest stretch in which the same line follows itself
+    LINES times or more for SECONDS or longer; 0.0 when there is none. People
+    do repeat themselves ("No! No! No!"), but not for two minutes."""
+    worst, i = 0.0, 0
+    while i < len(cues):
+        said, j = _words(cues[i]["text"]), i
+        while j + 1 < len(cues) and _words(cues[j + 1]["text"]) == said:
+            j += 1
+        span = cues[j]["end"] - cues[i]["start"]
+        if said and j - i + 1 >= lines and span >= seconds:
+            worst = max(worst, span)
+        i = j + 1
+    return worst
 
 
 # --- lines in another language ------------------------------------------------
@@ -235,6 +271,16 @@ def main(argv: list[str]) -> int:
             with open(path, "w", encoding="utf-8") as handle:
                 handle.write(render(cues))
         print(count)
+        return 0
+    if len(argv) in (3, 4) and argv[1] == "stuck":
+        try:
+            seconds = float(argv[3]) if len(argv) == 4 else STUCK_SECONDS
+        except ValueError:
+            print(__doc__, file=sys.stderr)
+            return 2
+        with open(argv[2], encoding="utf-8", errors="replace") as handle:
+            cues = parse(handle.read())
+        print(int(stuck_seconds(cues, seconds)))
         return 0
     print(__doc__, file=sys.stderr)
     return 2
