@@ -182,10 +182,11 @@ def test_an_engine_that_cannot_start_is_not_tried_twice():
 
 
 # --- an engine that holds more than its measured peak ---------------------------
-# Seen on the 12 GB card: Cohere, booked at 5.5 GB, sat on 7.5 GB after one
-# long file and on 8.4 to 9.5 GB after many, and Whisper (3.9 GB) then had no
-# room to start. Every language check of untagged audio got an error for
-# answer, for as long as Cohere stayed loaded.
+# Seen on the 12 GB card: Cohere, booked at 5.5 GB, sat on 7.5 GB after a
+# request, and Whisper (3.9 GB) then had room to start only while nothing else
+# used the card. With a Plex transcode on it too, every language check of
+# untagged audio got an error for answer, for as long as Cohere stayed loaded.
+# (The test gives Cohere 9.5 GB: more than its booking, by any amount.)
 
 def test_the_card_is_asked_before_an_engine_is_started_beside_another():
     said = []

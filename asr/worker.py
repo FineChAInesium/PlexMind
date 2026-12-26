@@ -149,9 +149,9 @@ LOADERS = {"whisper": load_whisper, "cohere": load_cohere, "qwen": load_qwen}
 def give_back(torch) -> float:
     """Hand the GPU memory PyTorch keeps for the next request back to the card;
     returns the GB still held (the model itself). PyTorch never gives that
-    spare memory back by itself, and it only grows: Cohere needs 5.5 GB at its
-    peak and sat on 7.5 to 9.5 GB after long files, which left Whisper no room
-    to start beside it."""
+    spare memory back by itself: Cohere needs 5.5 GB at its peak and sat on
+    7.5 GB after a request, which left Whisper room to start beside it only
+    while nothing else used the card."""
     if not torch.cuda.is_available():
         return 0.0
     gc.collect()

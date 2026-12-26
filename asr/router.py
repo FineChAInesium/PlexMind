@@ -87,9 +87,10 @@ class Engines:
     first asked for, and others are stopped first when the GPU cannot hold
     them together.
 
-    The sums are made with each engine's measured peak, and an engine can hold
-    more than that (Cohere once sat on 9.5 GB, against 5.5). So the card is
-    asked too before a start; an engine that still cannot start beside the
+    The sums are made with each engine's measured peak. An engine can hold
+    more than that (Cohere sat on 7.5 GB, against 5.5), and other programs
+    use the card too (a Plex transcode, for one). So the card is asked too
+    before a start; an engine that still cannot start beside the
     others gets the card to itself and one more try; and so does a request
     that runs out of memory beside them."""
 
