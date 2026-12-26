@@ -543,11 +543,14 @@ translation_due() {
 # EXISTING_SOURCE_VIDEOS, EXISTING_SOURCE_PENDING and EXISTING_SOURCE_HELD
 # (translations of theirs held back by an earlier failure). Nothing is
 # extracted until a video's turn comes, so this stays cheap on a large library.
+# With "again" (a later look in the same run) what is held back is not named
+# a second time.
 find_existing_source_videos() {
     EXISTING_SOURCE_VIDEOS=()
     EXISTING_SOURCE_PENDING=0
     EXISTING_SOURCE_HELD=0
-    local video name dir base tl due sidecars
+    REDO_SOURCE_VIDEOS=()
+    local video name dir base tl due sidecars again="${1:-}"
     while IFS= read -r -d '' video; do
         name="${video##*/}"; dir="${video%/*}"; base="${name%.*}"
         # [.] makes each one a glob, so nocaseglob matches it as the .srt walk would.
@@ -566,7 +569,7 @@ find_existing_source_videos() {
         for tl in "${TARGET_LANGUAGES[@]}"; do
             if translation_held_back "$dir" "$base" "$tl"; then
                 EXISTING_SOURCE_HELD=$((EXISTING_SOURCE_HELD+1))
-                log "HELD BACK: ${name} [${tl}] failed on an earlier run; tried again in about ${HELD_WAIT_HOURS}h."
+                [ -n "$again" ] || log "HELD BACK: ${name} [${tl}] failed on an earlier run; tried again in about ${HELD_WAIT_HOURS}h."
             elif ! translation_exists "$dir" "$base" "$tl"; then
                 due+=("$tl")
             fi
@@ -1419,18 +1422,53 @@ fi
 calculate_pending_jobs
 
 # Most wanted first: subtitle files and videos with an embedded or Plex source together.
+# make_work_queue: WORK_QUEUE, without what this run has had its turn at.
 WORK_QUEUE=()
-if [ "$NOTHING_PENDING" -eq 0 ]; then
-    QUEUE_SUMMARY="/tmp/translation_queue_$$"
-    mapfile -d '' WORK_QUEUE < <({
+declare -A QUEUE_DONE=()
+QUEUE_MADE_AT=0
+QUEUE_SAID=""
+make_work_queue() {
+    local said="/tmp/translation_queue_$$" item
+    local -a found=()
+    QUEUE_MADE_AT=$(date +%s)
+    mapfile -d '' found < <({
         find "${ALL_MEDIA_DIRS[@]}" -type f \( -iname "*.${SOURCE_LANG}.srt" -o -iname "*.${SOURCE_LANG}.sdh.srt" -o -iname "*.${SOURCE_LANG}.hi.srt" -o -iname "*.hi.${SOURCE_LANG}.srt" -o -iname "*.sdh.${SOURCE_LANG}.srt" \) -print0 2>/dev/null
         [ ${#EXISTING_SOURCE_VIDEOS[@]} -eq 0 ] || printf '%s\0' "${EXISTING_SOURCE_VIDEOS[@]}"
-    } | python3 "${SCRIPT_DIR}/translation_plan.py" order 2>"$QUEUE_SUMMARY")
-    log "QUEUE: $(cat "$QUEUE_SUMMARY" 2>/dev/null)"
-    rm -f "$QUEUE_SUMMARY"
+    } | python3 "${SCRIPT_DIR}/translation_plan.py" order 2>"$said")
+    WORK_QUEUE=()
+    for item in "${found[@]}"; do
+        [ -n "${QUEUE_DONE["$item"]:-}" ] || WORK_QUEUE+=("$item")
+    done
+    QUEUE_SAID=$(cat "$said" 2>/dev/null)
+    rm -f "$said"
+}
+
+# A run on the agent or a cloud API is no longer stopped and started again for
+# the nightly transcription (SIDE_BY_SIDE_JOBS), and that was when a long run
+# looked at the library again. It now does so itself, every
+# QUEUE_REFRESH_MINUTES (0: after every file): what has turned up since, a
+# transcript the transcription beside it has made or a new episode with a
+# subtitle of its own, is taken in its order, ahead of less wanted work that
+# was already waiting.
+QUEUE_REFRESH_MINUTES="${QUEUE_REFRESH_MINUTES:-60}"
+case "$QUEUE_REFRESH_MINUTES" in ''|*[!0-9]*) QUEUE_REFRESH_MINUTES=60 ;; esac
+QUEUE_REFRESH_MINUTES=$((10#$QUEUE_REFRESH_MINUTES))
+queue_is_old() {
+    side_by_side || return 1
+    [ "$LLM_CLOUD" -eq 1 ] || [ "$LLM_AGENT" -eq 1 ] || return 1
+    [ $(( $(date +%s) - QUEUE_MADE_AT )) -ge $((QUEUE_REFRESH_MINUTES * 60)) ]
+}
+
+if [ "$NOTHING_PENDING" -eq 0 ]; then
+    make_work_queue
+    log "QUEUE: ${QUEUE_SAID}"
 fi
 
-for WORK_ITEM in "${WORK_QUEUE[@]}"; do
+QUEUE_AT=0
+while [ "$QUEUE_AT" -lt "${#WORK_QUEUE[@]}" ]; do
+    WORK_ITEM="${WORK_QUEUE[$QUEUE_AT]}"
+    QUEUE_AT=$((QUEUE_AT+1))
+    QUEUE_DONE["$WORK_ITEM"]=1
     check_runtime
     if [ ! -e "$WORK_ITEM" ]; then
         log "SKIP: ${WORK_ITEM##*/} has moved or gone since the queue was made."
@@ -1450,6 +1488,12 @@ for WORK_ITEM in "${WORK_QUEUE[@]}"; do
     esac
     release_video
     [ "$AGENT_STOPPED" -eq 0 ] || break
+    if queue_is_old; then
+        find_existing_source_videos again
+        make_work_queue
+        QUEUE_AT=0
+        log "QUEUE: looked at the library again: ${#WORK_QUEUE[@]} item(s) wait for their turn (${QUEUE_SAID})."
+    fi
 done
 release_video
 

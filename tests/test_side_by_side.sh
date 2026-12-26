@@ -5,7 +5,9 @@
 # by the job that claims it first: the other leaves it for a later run and
 # marks nothing failed. The last part runs both jobs at once over one made-up
 # library, where a transcript that is being made again must not be translated
-# from, nor its video translated into, until the new transcript is whole.
+# from, nor its video translated into, until the new transcript is whole, and
+# where a translation that is under way takes up what transcription makes
+# meanwhile.
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -133,7 +135,8 @@ fi
 EOF
 printf '#!/bin/sh\nexit 0\n' > "$TEMP_ROOT/bin-speech/sleep"
 # The cloud API: its key check passes, and a batch of lines comes back as
-# "Hola, N." for its Nth line.
+# "Hola, N." for its Nth line. While the file CHAT_GATE is there it does not
+# answer: the translation is then in the middle of a file.
 cat > "$TEMP_ROOT/bin-chat/curl" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
@@ -154,6 +157,10 @@ finish() {
   exit 0
 }
 case "$url" in */models|*/key) finish 200 '{"data":[]}' ;; esac
+if [ -n "${CHAT_GATE:-}" ] && [ -e "$CHAT_GATE" ]; then
+  : > "$CHAT_GATE.reached"
+  while [ -e "$CHAT_GATE" ]; do "$REAL_SLEEP" 0.1; done
+fi
 printf 'chat\t%s\n' "$url" >> "$MOCK_CHATS"
 last=$(jq -r '.messages[-1].content' "$payload" | tail -n 1)
 if ! content=$(printf '%s' "$last" | jq -ce 'if type == "array" then [range(0; length) | "Hola, \(. + 1)."] else error("one cue") end' 2>/dev/null); then
@@ -361,6 +368,7 @@ grep -qxF 'Hola, 3.' "$(sub Free es-MX)" || fail "the video nobody worked on was
 [ "$(logged 'Left for a later run: 1 translation(s) of videos that were being transcribed.')" = 1 ] || fail "the run did not sum up what it left"
 [ -z "$(leftovers)" ] || fail "the busy video was marked failed, or a half translation was left: $(leftovers)"
 [ "$(logged 'Done. Fixed: 0 | Already OK: 1 | Errors: 0')" = 1 ] || fail "the order of the new translation was not checked: $(grep -F 'Done.' "$RUN/run.log")"
+[ "$(logged 'looked at the library again')" = 0 ] || fail "a run of a few seconds looked at the library a second time"
 [ ! -e "$RUN/data/plexmind_gpu.pid" ] || [ "$(cat "$RUN/data/plexmind_gpu.pid")" != "$$" ] || fail "unexpected GPU lock owner"
 
 # Switched off, the translation wants the library alone, as it always did.
@@ -510,5 +518,48 @@ run_translate
 [ "$rc" -eq 0 ] || fail "the translation after the transcription exited $rc"
 [ -s "$(sub Again es-MX)" ] || fail "the video left for a later run was not translated on it"
 [ "$(logged 'BUSY:')" = 0 ] && [ "$(logged 'WAIT:')" = 0 ] || fail "a video still waited with no other job running"
+
+# ------------------------------------------------------------------------------
+# What transcription makes meanwhile is translated by the run that is under way
+# ------------------------------------------------------------------------------
+# A long translation used to be stopped for the nightly transcription and
+# started again after it, and so found the new transcripts. It now keeps
+# running, and looks at the library again itself (QUEUE_REFRESH_MINUTES; here
+# after every file).
+library meanwhile
+video Alpha; srt_cues 4 > "$(sub Alpha en)"
+video Beta; srt_cues 4 > "$(sub Beta en)"
+video Gamma
+cloud
+CHAT_GATE="$RUN/chat-gate"
+: > "$CHAT_GATE"
+: > "$RUN/chats.log"
+chat_settings LOG_FILE="$RUN/data/translation.log" CHAT_GATE="$CHAT_GATE" QUEUE_REFRESH_MINUTES=0 \
+    bash "$ROOT_DIR/scripts/translate.sh" >/dev/null 2>&1 &
+JOB=$!
+await "$CHAT_GATE.reached" "$JOB" "the translation"
+[ "$(claim "$(base Alpha)")" = 1 ] || fail "the translation has no claim on the video it is working on"
+
+# The translation is in the middle of Alpha. Transcription runs from start to end
+# and makes the transcript of Gamma, which was on no queue when the translation began.
+speech_settings LOG_FILE="$RUN/data/transcription.log" bash "$ROOT_DIR/scripts/transcribe.sh" >/dev/null 2>&1 \
+    || fail "a transcription beside a running translation exited $?"
+kill -0 "$JOB" 2>/dev/null || fail "the translation was not running while the transcription ran"
+grep -qF 'Spoken line number 3 of the scene.' "$(sub Gamma en)" || fail "the new video was not transcribed beside the translation"
+[ ! -e "$(sub Gamma es-MX)" ] || fail "the translation was not held where the test wants it"
+
+rm -f "$CHAT_GATE"
+job_rc=0
+wait "$JOB" || job_rc=$?
+JOB=""
+[ "$job_rc" -eq 0 ] || fail "the translation that ran beside a transcription exited $job_rc"
+cp "$RUN/data/translation.log" "$RUN/run.log"
+grep -qxF 'Hola, 3.' "$(sub Alpha es-MX)" || fail "the file the translation was in the middle of was not finished"
+grep -qxF 'Hola, 3.' "$(sub Beta es-MX)" || fail "a file that waited was lost when the library was looked at again"
+[ -s "$(sub Gamma es-MX)" ] || fail "a transcript made while the translation ran was not translated by that run"
+[ "$(logged 'QUEUE: looked at the library again')" -ge 1 ] || fail "the run did not say that it looked at the library again"
+[ "$(logged 'Translation Session: Scanned:3 Done:3 Skip-Exist:0 ')" = 1 ] \
+    || fail "a file had two turns, or one had none: $(grep -F 'Translation Session' "$RUN/run.log")"
+[ -z "$(leftovers)" ] || fail "the two jobs left markers or unfinished files: $(leftovers)"
 
 echo "side by side tests passed"

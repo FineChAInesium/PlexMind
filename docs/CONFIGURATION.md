@@ -205,6 +205,7 @@ Transcription needs the GPU. A translation sent to the [agent](#agent) or a [clo
 - One job works on a video at a time. The job that finds a video taken writes a `BUSY` line to its log and takes the video on a later run. Nothing is marked failed.
 - A translation on the local model takes turns with transcription as before, since both need the GPU: transcription pauses it, and it resumes afterwards.
 - Watermark, maintenance and re-time still have the library to themselves. The weekly maintenance pauses a translation as before, and waits while transcription runs.
+- A translation that runs for hours is no longer started again each morning, so it looks at the library again itself, every hour (`QUEUE_REFRESH_MINUTES`, 60, in PlexMind's environment). An episode transcribed meanwhile, or a new one with a subtitle of its own, is then translated in its order.
 - The agent still translates one file at a time. This adds no second translation.
 
 `SIDE_BY_SIDE_JOBS=0` in PlexMind's environment goes back to one job at a time.
