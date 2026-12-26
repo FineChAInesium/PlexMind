@@ -4,7 +4,7 @@
 
 - **Whisper stuck on one line is asked again.** Whisper can hear music where an episode begins, write a stock line for it ("Thank you for watching", in the language it was asked for), and then write that line for every stretch after it, because each stretch is given the text before it. A 24-minute Japanese episode came back as one line 19 times, and nothing was left of it after the clean-up. When an answer holds the same line three or more times in a row over two minutes or longer, PlexMind now asks once more with Whisper's voice filter, which keeps the stretches without a voice away from the model, and uses the second answer when it is less stuck. That episode came back with 196 lines.
   - Only a stuck answer is asked for twice; every other transcript is made as before. The plain Whisper service has the same fault and gets the same second ask. Cohere and Qwen have no such filter and are not asked again. `WHISPER_STUCK_RETRY=0` switches the second ask off.
-  - The voice filter leaves out what it does not take for a voice. In that episode this was the opening and the ending song.
+  - The voice filter leaves out what it does not take for a voice, and that includes some speech. In that episode it left out both songs, the talk before the opening song and lines spoken under loud music: 34 of the 246 lines of the subtitle people made for it got no line.
   - The speech router now passes `vad_filter` on to Whisper; it used to take it and drop it. The router's image is not published. If you use the router, build it again: `docker compose --profile asr build asr`, then `docker compose --profile asr create asr`.
 
 ## v1.0.25 - 2026-12-26
