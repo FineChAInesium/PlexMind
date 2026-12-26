@@ -170,6 +170,11 @@ services:
       # 1: a transcript of PlexMind's own steps aside (to DATA_DIR/quarantine/human-first)
       # for a full text subtitle inside the video. 0 keeps both.
       - HUMAN_SUBTITLE_FIRST=${HUMAN_SUBTITLE_FIRST:-1}
+      # Older transcripts queued with "maintenance.sh redo-transcripts DAY": how many
+      # one transcription run makes again (0 pauses), and which translations made
+      # from them are noted for the agent's redo (local: the local model's; all).
+      - TRANSCRIPT_REDO_PER_RUN=${TRANSCRIPT_REDO_PER_RUN:-150}
+      - TRANSCRIPT_REDO_TRANSLATIONS=${TRANSCRIPT_REDO_TRANSLATIONS:-local}
       - START_SIDECAR_CONTAINERS=${START_SIDECAR_CONTAINERS:-1}
       - STOP_SIDECAR_CONTAINERS=${STOP_SIDECAR_CONTAINERS:-1}
       - CHUNK_RETRY_ATTEMPTS=${CHUNK_RETRY_ATTEMPTS:-3}

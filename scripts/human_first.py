@@ -81,6 +81,10 @@ _TAG = re.compile(r"<[^>]+>|\{\\[^}]*\}")
 _SOUND = re.compile(r"\[[^\]]*\]|\([^)]*\)")
 _SPEAKER = re.compile(r"^(?:-\s*)?(?:[A-Z][A-Z0-9 .'\-#]{1,24}):\s+")
 MAX_MARKUP = 0.01        # a file with this share of subtitlers' markup, or more, is people's work
+# Raised when what counts as people's work changes: a verdict remembered from
+# before is then looked at again. 2: letters without capitals (Chinese, Arabic)
+# no longer count as lines in capitals.
+RULES = 2
 
 MOVE, KEEP, WAIT = "move", "keep", "wait"
 # Why a transcript stays, as counted in the summary.
@@ -134,7 +138,8 @@ def markup_share(text: str) -> float:
     """How much of a subtitle carries what subtitlers add and speech models do
     not, per line of dialogue: italics, a dash for a second speaker, sounds in
     brackets, music notes, speaker names, cues of three lines, capitals. The
-    watermark's own line is not counted."""
+    watermark's own line is not counted. Capitals are counted only where the
+    letters have them: a line of Chinese is the same in upper and lower case."""
     cues = marks = 0
     for block in re.split(r"\n[ \t]*\n", text.replace("\r\n", "\n").replace("\r", "\n")):
         lines = block.strip().split("\n")
@@ -153,7 +158,7 @@ def markup_share(text: str) -> float:
         marks += any(note in body for note in "\u266a\u266b")
         marks += any(_SPEAKER.match(line) for line in plain)
         marks += len(raw) >= 3
-        marks += len(body) > 8 and body.upper() == body and any(letter.isalpha() for letter in body)
+        marks += len(body) > 8 and body.upper() == body and body.lower() != body
     return marks / cues if cues else 0.0
 
 
@@ -267,13 +272,14 @@ def judge(transcript: Path, video: Path, state: dict, lang: str, budget: Budget,
     except OSError:
         return KEEP, UNREADABLE, UNREADABLE
     seen = state["seen"].get(key)
-    if isinstance(seen, dict) and seen.get("sigs") == sigs and seen.get("lang") == lang and seen.get("share") == min_share():
+    if isinstance(seen, dict) and seen.get("sigs") == sigs and seen.get("lang") == lang and seen.get("share") == min_share() \
+            and seen.get("rules") == RULES:
         return KEEP, seen.get("why", NOT_OURS), seen.get("detail", "")
 
     def keep(why: str, detail: str = "") -> tuple[str, str, str]:
         # Remembered until the transcript or the video changes: a later run
         # then looks at neither.
-        state["seen"][key] = {"sigs": sigs, "lang": lang, "share": min_share(), "why": why, "detail": detail or why}
+        state["seen"][key] = {"sigs": sigs, "lang": lang, "share": min_share(), "rules": RULES, "why": why, "detail": detail or why}
         return KEEP, why, detail or why
 
     try:

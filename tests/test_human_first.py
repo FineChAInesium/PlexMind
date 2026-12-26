@@ -154,6 +154,29 @@ def test_what_subtitlers_add_is_counted_per_line(mark):
     assert hf.markup_share("") == 0.0
 
 
+def test_letters_without_capitals_are_not_lines_in_capitals(library):
+    # Chinese, Japanese, Korean and Arabic have no capitals. Every line of a transcript in those
+    # letters counted as written in capitals, so the file was taken for people's work and stayed:
+    # also a transcript that came out in the wrong language under an English name.
+    chinese = srt(400, watermark=True, text="\u4e00\u53e5\u5c0f\u8bf4\u91cc\u7684\u53f0\u8bcd")
+    assert hf.markup_share(chinese) == 0.0
+    assert hf.markup_share(srt(400, watermark=True, text="\u0633\u0637\u0631 \u0645\u0646 \u0627\u0644\u0645\u0634\u0647\u062f")) == 0.0
+    assert hf.markup_share(srt(400, watermark=True, text="A LINE OF THE SCENE, SHOUTED")) == 1.0
+    transcript = episode(library, "Show - S01E01", chinese)
+    moved, _failed, _said = run(library, Tools({"Show - S01E01.mkv": [track(frames=380)]}))
+    assert moved == 1 and not transcript.exists()
+
+
+def test_a_verdict_remembered_from_before_that_rule_is_looked_at_again(library):
+    transcript = episode(library, "Show - S01E01", srt(400, watermark=True, text="\u4e00\u53e5\u5c0f\u8bf4\u91cc\u7684\u53f0\u8bcd"))
+    state = hf.load_state()
+    state["seen"][str(transcript)] = {"sigs": [hf.signature(transcript), hf.signature(transcript.with_name("Show - S01E01.mkv"))],
+                                      "lang": "en", "share": 0.4, "why": hf.PEOPLE, "detail": hf.PEOPLE}
+    hf.save_state(state)
+    moved, _failed, _said = run(library, Tools({"Show - S01E01.mkv": [track(frames=380)]}))
+    assert moved == 1 and not transcript.exists()
+
+
 def test_a_watermarked_subtitle_that_people_wrote_stays(library):
     # The watermark job stamps every subtitle in the library, so the watermark alone does not make
     # a file PlexMind's. Dashes for a second speaker on 5% of the lines: a subtitler's work.

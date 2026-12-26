@@ -64,6 +64,8 @@ export TOTAL_SCANNED=0 ENGLISH_PROCESSED=0 VIP_PROCESSED=0 FOREIGN_PROCESSED=0
 export SKIPPED_EXISTING=0 SKIPPED_FAILED=0 SKIPPED_SIZE=0 HALLUCINATIONS_CLEANED=0 FAILED_THIS_RUN=0
 export SESSION_PROCESSING_SECONDS=0
 FILES_SINCE_HEALTH_CHECK=0
+# 1 while queued older transcripts are made again (OLDER TRANSCRIPTS below).
+REDO_PASS=0 REDO_MADE=0 REDO_NOT_MADE=0
 # Videos left alone because they failed on an earlier run; empty until the
 # library has been counted, so a run that dies first keeps the last count.
 HELD_BACK=""
@@ -182,6 +184,10 @@ calculate_pending_jobs() {
             log "Library fully transcribed, except ${TEMP_BLOCKED} video(s) held back by failure markers."
         else
             log "Library fully transcribed."
+        fi
+        # Older transcripts that wait to be made again are this run's work then.
+        if transcript_redo_pending; then
+            return 0
         fi
         run_subtitle_sync
         # A held-back video was reported as an error by the run it failed in.
@@ -601,7 +607,11 @@ process_video() {
     local FAILED_MARKER_FILE="${DIR_PATH}/${BASENAME_NO_EXT}.ai.failed"
 
     # --- EXISTING SUBS AND RETRY CHECK ---
-    video_needs_nothing "$VIDEO_FILE" && return
+    # A video whose older transcript is being made again (OLDER TRANSCRIPTS
+    # below) is here because it has one.
+    if [ "$REDO_PASS" != 1 ]; then
+        video_needs_nothing "$VIDEO_FILE" && return
+    fi
 
     # --- HEALTH CHECK ---
     FILES_SINCE_HEALTH_CHECK=$((FILES_SINCE_HEALTH_CHECK + 1))
@@ -1098,9 +1108,83 @@ run_batch() {
             [ "${keys[$i]}" = "$key" ] || continue
             if [ "$(runtime_left "$SYNC_RESERVE")" -le 0 ]; then out_of_time; return 0; fi
             TOTAL_SCANNED=$((TOTAL_SCANNED+1))
-            process_video "${videos[$i]}" < /dev/null
+            transcribe_video "${videos[$i]}" < /dev/null
         done
     done
+}
+
+# ==============================================================================
+# OLDER TRANSCRIPTS
+# ==============================================================================
+# A transcript stays as it was made, so one made before a better speech model
+# was switched on keeps the old model's mistakes. maintenance.sh
+# redo-transcripts puts such transcripts on a queue (transcript_redo.py), and
+# each run makes up to TRANSCRIPT_REDO_PER_RUN of them again: after the videos
+# that have no subtitle, while the run has time left, the worst first.
+# The old transcript is copied to QUARANTINE_DIR/transcript-redo first and
+# stays in the library until the new one is whole.
+
+# transcribe_video VIDEO: process_video, and for a transcript that is being
+# made again the bookkeeping around it.
+transcribe_video() {
+    local video="$1" line
+    if [ "$REDO_PASS" != 1 ]; then
+        process_video "$video"
+        return
+    fi
+    if ! line=$(transcript_redo_py begin "$video" 2>&1 < /dev/null); then
+        log "TRANSCRIPT REDO: ${video##*/} is left as it is: ${line##*$'\n'}"
+        return
+    fi
+    local failed="$FAILED_THIS_RUN"
+    process_video "$video"
+    if line=$(transcript_redo_py settle "$video" 2>&1 < /dev/null); then
+        REDO_MADE=$((REDO_MADE+1))
+    else
+        REDO_NOT_MADE=$((REDO_NOT_MADE+1))
+        # A failure marker says "nothing here yet", and a failure makes the
+        # run end with errors. This video still has the transcript it had.
+        rm -f "${video%.*}.ai.failed"
+        FAILED_THIS_RUN="$failed"
+    fi
+    log "TRANSCRIPT REDO: ${video##*/}: ${line##*$'\n'}"
+}
+
+redo_older_transcripts() {
+    local limit="${TRANSCRIPT_REDO_PER_RUN:-150}" summary="/tmp/transcript_redo_$$" scanned="$TOTAL_SCANNED" video
+    local -a queue=()
+    [ -s "${DATA_DIR}/transcript_redo.json" ] || return 0
+    [[ "$limit" =~ ^[0-9]{1,5}$ ]] || limit=150
+    mapfile -d '' -t queue < <(transcript_redo_py next "$((10#$limit))" 2>"$summary" < /dev/null)
+    [ ! -s "$summary" ] || log "TRANSCRIPT REDO: $(cat "$summary")"
+    rm -f "$summary"
+    [ "${#queue[@]}" -gt 0 ] || return 0
+    if [ "$OUT_OF_TIME" = 1 ]; then
+        log "TRANSCRIPT REDO: this run has no time left for them."
+        return 0
+    fi
+    REDO_PASS=1
+    for video in "${queue[@]}"; do
+        if [ "$(runtime_left "$SYNC_RESERVE")" -le 0 ]; then
+            out_of_time
+            break
+        fi
+        if [ "$LISTEN_FIRST_BATCH" -le 1 ]; then
+            transcribe_video "$video" < /dev/null
+            continue
+        fi
+        BATCH+=("$video")
+        if [ "${#BATCH[@]}" -ge "$LISTEN_FIRST_BATCH" ]; then
+            run_batch < /dev/null
+            [ "$OUT_OF_TIME" != 1 ] || break
+        fi
+    done
+    [ "$OUT_OF_TIME" = 1 ] || run_batch < /dev/null
+    BATCH=()
+    REDO_PASS=0
+    # These videos were counted when the library was gone through.
+    TOTAL_SCANNED="$scanned"
+    log "TRANSCRIPT REDO: ${REDO_MADE} made again in this run, ${REDO_NOT_MADE} not; the rest wait for later runs."
 }
 
 # ==============================================================================
@@ -1158,7 +1242,7 @@ while IFS= read -r -d '' VIDEO_FILE; do
     fi
     if [ "$LISTEN_FIRST_BATCH" -le 1 ]; then
         TOTAL_SCANNED=$((TOTAL_SCANNED+1))
-        process_video "$VIDEO_FILE" < /dev/null
+        transcribe_video "$VIDEO_FILE" < /dev/null
         continue
     fi
     # Most videos are dealt with by the checks that need no speech model. The
@@ -1174,6 +1258,9 @@ while IFS= read -r -d '' VIDEO_FILE; do
     fi
 done < <(find "${ALL_MEDIA_DIRS[@]}" -type f \( -iname "*.mkv" -o -iname "*.mp4" -o -iname "*.avi" -o -iname "*.mov" -o -iname "*.wmv" -o -iname "*.m4v" \) -print0 2>/dev/null)
 [ "$OUT_OF_TIME" = 1 ] || run_batch < /dev/null
+
+# Every video without a subtitle has had its turn: older transcripts next.
+redo_older_transcripts
 
 run_subtitle_sync
 

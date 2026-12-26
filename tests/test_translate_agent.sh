@@ -202,6 +202,29 @@ grep -qxF 'Vieja 3' "$FIXTURE/movies/Redo/Machine/Machine.es-MX.srt" || fail "an
 [ "$(jq -rs 'map(select(.by == "agent")) | length' "$MADE")" -eq 1 ] || fail "the agent's new translation was not noted: $(cat "$MADE")"
 [ ! -e "$KEPT" ] || fail "a run with redo off kept a copy of something"
 
+# On, but the transcripts wait to be made again (maintenance.sh redo-transcripts):
+# a translation made now would be of the old text and would then count as
+# done. Neither the redo nor a first translation is made from them.
+waiting_transcripts() {  # waiting_transcripts FOLDER NAME... -> their transcripts are on the queue
+  local folder="$1" name; shift
+  for name in "$@"; do
+    jq -n --arg v "$FIXTURE/movies/$folder/$name/$name.mkv" --arg t "$FIXTURE/movies/$folder/$name/$name.en.srt" \
+      '{($v): {transcript: $t, state: "waiting"}}'
+  done | jq -s '{items: add, keep: []}' > "$FIXTURE/data/transcript_redo.json"
+}
+agent_settings all
+movie Redo Waiting 4
+waiting_transcripts Redo Machine Waiting
+run_translate "$FIXTURE/movies/Redo"
+[ "$RC" -eq 0 ] || fail "a run with transcripts on the queue exited $RC: $(tail -n 8 "$LOG")"
+[ "$(tasks_run)" -eq 0 ] || fail "the agent was asked $(tasks_run) times for transcripts that wait to be made again"
+grep -qxF 'Vieja 3' "$FIXTURE/movies/Redo/Machine/Machine.es-MX.srt" || fail "a translation was made again from a transcript that waits to be made again"
+[ ! -e "$FIXTURE/movies/Redo/Waiting/Waiting.es-MX.srt" ] || fail "a first translation was made from a transcript that waits to be made again"
+grep -qF 'WAIT: Waiting.en.srt [es-MX] is translated once its transcript has been made again.' "$LOG" || fail "the log does not say why the file waits: $(grep -E 'WAIT|REDO' "$LOG")"
+[ ! -e "$KEPT" ] || fail "the run kept a copy of a translation it did not replace"
+nothing_failed Redo "transcripts on the queue"
+rm -rf "$FIXTURE/data/transcript_redo.json" "$FIXTURE/movies/Redo/Waiting"
+
 # On: the new file's translation is the agent's and stays; the local model's is made again.
 agent_settings all
 cp "$FIXTURE/movies/Redo/Machine/Machine.es-MX.srt" "$FIXTURE/mock/machine-before.srt"

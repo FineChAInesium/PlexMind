@@ -260,6 +260,7 @@ An unusable batch reply is logged as `Batch of cues X-Y unusable (reason=...)`, 
 | `ordering` | Sort every `.es-MX.srt`/`.zh.srt` translation by start time; originals kept in `DATA_DIR/quarantine/srt-ordering-backups`. Run once after upgrading: translate.sh now checks only the files it writes |
 | `report` | Generate dashboard markdown from lifetime stats |
 | `human-first` | Move PlexMind's own transcripts away from videos that carry a full text subtitle in the same language, to `DATA_DIR/quarantine/human-first` (transcription does this each run). `human-first-list` only names them; `human-first-restore` puts them back. Not part of `all` |
+| `redo-transcripts DAY` | Queue PlexMind's own transcripts last written before DAY (UTC) to be made again with the speech model in use now; transcription runs work the queue off, the worst first, and keep each old transcript in `DATA_DIR/quarantine/transcript-redo`. `redo-transcripts-list DAY` only names them; `-status` counts, `-stop` empties the queue, `-restore` puts the old ones back. Not part of `all` |
 | `all` | All of the above in sequence |
 
 ### Live Stats (as of 2026-05-07)

@@ -880,6 +880,12 @@ process_subtitle() {
 
     # A redo is here because the translation exists: neither check applies.
     if [ "$REDO" -eq 0 ] && translation_exists "$DIR_PATH" "$BASENAME_NO_EXT" "$TARGET_LANG"; then SKIPPED_EXISTING=$((SKIPPED_EXISTING+1)); return; fi
+    # A transcript that waits to be made again (maintenance.sh redo-transcripts)
+    # is translated after that: a translation made now would be of the old text.
+    if [ "$REDO" -eq 0 ] && transcript_redo_waiting "$SOURCE_FILE"; then
+        log "WAIT: ${SOURCE_FILE##*/} [${TARGET_LANG}] is translated once its transcript has been made again."
+        return
+    fi
     # So does a subtitle in this language Plex can already show: a track
     # inside the video, or one Plex lists (including ones Plex downloaded).
     local VIDEO_FILE=""
@@ -1239,6 +1245,9 @@ translate_from_existing_source() {
 redo_one() {
     local source="$1" tl="$2" translation="$3/$4.$2.srt" reason
     [ -f "$translation" ] || return 0
+    # Not from a transcript that is about to be made again: the translation
+    # would be of the old text, and would then count as done.
+    ! transcript_redo_waiting "$source" || return 0
     python3 "${SCRIPT_DIR}/translation_redo.py" wanted "$source" "$translation" >/dev/null 2>&1 || return 0
     if ! reason=$(python3 "${SCRIPT_DIR}/translation_redo.py" budget 2>/dev/null); then
         log "REDO: stopping for now: ${reason:-the allowance of the agent could not be read}."

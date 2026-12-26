@@ -311,6 +311,57 @@ prefer_human_subtitles() {
     [ "$rc" = "0" ]
 }
 
+# --- OLDER TRANSCRIPTS MADE AGAIN ---
+# transcript_redo.py keeps a queue of PlexMind's own transcripts that were made
+# before a better speech model was switched on. maintenance.sh fills it,
+# transcribe.sh works it off, translate.sh leaves what waits on it alone.
+transcript_redo_py() {
+    DATA_DIR="$DATA_DIR" TRANSCRIPT_REDO_DIR="${TRANSCRIPT_REDO_DIR:-${QUARANTINE_DIR}/transcript-redo}" \
+        HUMAN_FIRST_LANGUAGE="${HUMAN_FIRST_LANGUAGE:-${TRANSCRIPTION_LANGUAGE:-en}}" PYTHONUNBUFFERED=1 \
+        python3 "$(script_helper transcript_redo.py)" "$@"
+}
+
+# transcript_redo MODE [ARG...]: one of the modes that speak to people (list,
+# queue, status, stop, restore). Its lines go to the log. Sets
+# TRANSCRIPT_REDO_TOTAL from its TOTAL: line; fails when the mode did.
+transcript_redo() {
+    local line rc=1
+    TRANSCRIPT_REDO_TOTAL=0
+    while IFS= read -r line; do
+        case "$line" in
+            TOTAL:*) TRANSCRIPT_REDO_TOTAL="${line#TOTAL:}" ;;
+            RC:*) rc="${line#RC:}" ;;
+            ?*) log "$line" ;;
+        esac
+    done < <(transcript_redo_py "$@" 2>&1 < /dev/null; echo "RC:$?")
+    [ "$rc" = "0" ]
+}
+
+# True when older transcripts wait to be made again.
+transcript_redo_pending() {
+    [ -s "${DATA_DIR}/transcript_redo.json" ] || return 1
+    [ -n "$(transcript_redo_py next 1 2>/dev/null < /dev/null | tr -d '\0')" ]
+}
+
+# True when FILE is a transcript that waits to be made again. The queue is
+# read once for a run (a job holds the media lock, so it does not change under
+# it), and not at all while there is none.
+declare -gA TRANSCRIPT_REDO_WAITING=()
+TRANSCRIPT_REDO_READ=0
+transcript_redo_waiting() {
+    local item
+    [ -n "${1:-}" ] || return 1
+    if [ "$TRANSCRIPT_REDO_READ" != 1 ]; then
+        TRANSCRIPT_REDO_READ=1
+        if [ -s "${DATA_DIR}/transcript_redo.json" ]; then
+            while IFS= read -r -d '' item; do
+                [ -z "$item" ] || TRANSCRIPT_REDO_WAITING["$item"]=1
+            done < <(transcript_redo_py waiting 2>/dev/null < /dev/null)
+        fi
+    fi
+    [ -n "${TRANSCRIPT_REDO_WAITING["$1"]:-}" ]
+}
+
 # Prints the video a subtitle belongs to: DIR/BASE.<video extension>, any case.
 video_for_subtitle() {
     local dir="$1" base="$2" f
