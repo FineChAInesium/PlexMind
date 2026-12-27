@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v1.0.26 - 2026-12-27
 
 - **Chinese and Japanese lines stay as the speech model cut them.** After the speech model answers, PlexMind rebuilds the lines one sentence each. That step knew a sentence end only as a full stop followed by a capital from A to Z, so in Chinese and Japanese it found none: it joined the lines of a whole stretch of speech with spaces, and the readability step then cut the result by length. In 16 Chinese transcripts of one library, made through the speech router, 1,215 of 8,046 lines were longer than the 22 characters the router cuts Chinese at (up to 83), 375 stayed up for more than 7 seconds, and 2,180 had a space between two characters.
   - Lines in a script written without spaces (Chinese, Japanese, Thai, Lao, Khmer, Burmese) now stay as they came. A line is told by its letters, so English lines inside such a transcript are still rebuilt. On a Japanese test episode, 87% of the lines of the subtitle people made for it now have a line starting within half a second, where 68% had one, and no line stays up for more than 7 seconds, where 19 did.
