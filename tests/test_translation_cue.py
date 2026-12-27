@@ -166,3 +166,73 @@ def test_legacy_watermark_with_a_bel_is_passed_through():
         os.environ.pop("WATERMARK_TEXT", None)
         assert cue.is_passthrough("{\x07n8}<i>Brought to you by Fine ChAInesium</i>")
         assert not cue.is_passthrough("Brought to you by the letter B.")
+
+# --- a Cantonese transcript as the source (translate.sh sets SOURCE_LANG=yue) ---
+# All lines below are made up for the tests.
+
+def cantonese():
+    return patch.dict(os.environ, {"SOURCE_LANG": "yue"})
+
+
+def test_a_cantonese_line_keeps_about_its_length_in_written_chinese():
+    spoken = "呢個係我哋公司嘅新同事，佢今日第一日返工，大家要多啲關照佢，有咩唔明就問啦。"
+    written = "這位是我們公司的新同事，他今天第一天上班，大家要多多關照他，有什麼不明白就問吧。"
+    with cantonese():
+        assert cue.length_misfit(spoken, written, "zh") == 0
+        assert cue.length_misfit(spoken, spoken, "zh") == 0
+        assert cue.length_misfit("我唔知佢嘅名。", "我不知道他的名字。", "zh") == 0
+        # A neighbour's words, or most of the line gone, still shows.
+        assert cue.length_misfit("好，多謝。", written, "zh") == 1
+        assert cue.length_misfit(spoken, "新同事。", "zh") == -1
+    # Measured as a translation from English, the same pair is "far too long".
+    with patch.dict(os.environ, {"SOURCE_LANG": "en"}):
+        assert cue.length_misfit(spoken, written, "zh") == 1
+
+
+def test_a_cantonese_line_may_stay_as_it_is_but_not_come_back_in_another_language():
+    with cantonese():
+        assert cue.validate("好，多謝。", "好，多謝。", "zh") is None
+        assert cue.validate("我唔知佢嘅名。", "我不知道他的名字。", "zh") is None
+        assert cue.validate("我唔知佢嘅名。", "I do not know his name.", "zh") == "missing_target_script"
+        assert cue.validate("OK!", "OK!", "zh") is None                # nothing Chinese in it to rewrite
+        assert cue.validate("我唔知。", "", "zh") == "empty_output"
+        assert cue.validate("我唔知。", "1\n00:00:01,000 --> 00:00:02,000\n我不知道。", "zh") == "unexpected_formatting"
+
+
+def test_a_batch_of_cantonese_lines_is_not_turned_away_for_its_length():
+    sources = ["你喺邊度呀？", "呢個係我哋公司嘅新同事，佢今日第一日返工，大家要多啲關照佢，有咩唔明就問啦。", "好，多謝。"]
+    answer = json.dumps(["你在哪裡？", "這位是我們公司的新同事，他今天第一天上班，大家要多多關照他，有什麼不明白就問吧。", "好，多謝。"],
+                        ensure_ascii=False)
+    with cantonese():
+        items, reasons = cue.validate_batch(sources, answer, "zh")
+    assert reasons == [None, None, None] and items[0] == "你在哪裡？"
+    with patch.dict(os.environ, {"SOURCE_LANG": "en"}):
+        assert cue.validate_batch(sources, answer, "zh")[1][1] == "length_out_of_range"
+
+
+def test_the_source_language_is_english_unless_translate_sh_says_cantonese():
+    with patch.dict(os.environ, {}, clear=False):
+        os.environ.pop("SOURCE_LANG", None)
+        assert cue.cantonese_source() is False
+        assert cue.validate("Sir, are you sure about this?", "Sir, are you sure about this?", "zh") == "missing_target_script"
+    with patch.dict(os.environ, {"SOURCE_LANG": " YUE "}):
+        assert cue.cantonese_source() is True
+
+
+def test_a_chinese_full_stop_ends_a_sentence_too():
+    cues = [("1", "00:00:01,000 --> 00:00:02,000", "你喺邊度呀？"),
+            ("2", "00:00:02,100 --> 00:00:03,000", "我今日去咗"),
+            ("3", "00:00:03,100 --> 00:00:04,000", "公司嗰邊。"),
+            ("4", "00:00:04,100 --> 00:00:05,000", "「好！」"),
+            ("5", "00:00:05,100 --> 00:00:06,000", "係咁先")]
+    assert cue.sentence_ends(cues) == [True, False, True, True, True]
+
+
+def test_context_lines_are_named_for_what_they_are(tmp_path):
+    temp = tmp_path / "out.temp"
+    temp.write_text("1\n00:00:01,000 --> 00:00:02,000\n你在哪裡？\n\n", encoding="utf-8")
+    cues = [("1", "00:00:01,000 --> 00:00:02,000", "你喺邊度呀？")]
+    with cantonese():
+        assert cue.recent_pairs(str(temp), cues) == "Cantonese: 你喺邊度呀？\nTranslation: 你在哪裡？"
+    with patch.dict(os.environ, {"SOURCE_LANG": "en"}):
+        assert cue.recent_pairs(str(temp), cues).startswith("English: ")

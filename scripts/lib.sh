@@ -124,7 +124,8 @@ script_helper() {
 # LANG is to be written in. Nothing for a language that is not Chinese, and
 # nothing for zh when nobody chose (see chinese_script.py).
 chinese_script_of() {
-    case "$1" in zh|zh-*) ;; *) return 0 ;; esac
+    # A Cantonese transcript (yue) is written in the characters chosen for zh.
+    case "$1" in zh|zh-*|yue|yue-*) ;; *) return 0 ;; esac
     DATA_DIR="$DATA_DIR" TARGET_LANGUAGES="${TARGET_LANGUAGES_FROM_ENV:-${TARGET_LANGUAGES:-zh,es-MX}}" \
         python3 "$(script_helper chinese_script.py)" which "$1" 2>/dev/null || true
 }
@@ -154,18 +155,33 @@ chinese_script_pass() {
 # Every step maps this index: the 0:a:m:language:eng:0 specifier this used to
 # rely on does not parse (ffmpeg 8 rejects it), so a Japanese-first anime
 # with an English dub was transcribed from the Japanese track.
+# Which Chinese: a Matroska file can only tag a track "chi", and says in the
+# track's title whether that is Cantonese or Mandarin. A Chinese or untagged
+# track whose title names one of the two is printed as yue or cmn.
 pick_audio_track() {
     local VIDEO_FILE="$1" PREFER="${2:-english}"
-    ffprobe -v error -select_streams a -show_entries stream=index:stream_tags=language:stream_disposition=default \
+    ffprobe -v error -select_streams a -show_entries stream=index:stream_tags=language,title:stream_disposition=default \
         -of json "${VIDEO_FILE}" 2>/dev/null | python3 -c '
-import json, sys
+import json, re, sys
 try:
     streams = json.load(sys.stdin).get("streams") or []
 except ValueError:
     streams = []
+CANTONESE = re.compile(r"cantonese|\u7cb5|\u7ca4|\u5ee3\u6771\u8a71|\u5e7f\u4e1c\u8bdd", re.I)
+MANDARIN = re.compile(r"mandarin|putonghua|\u570b\u8a9e|\u56fd\u8bed|\u666e\u901a\u8a71|\u666e\u901a\u8bdd|\u570b\u914d|\u56fd\u914d", re.I)
 def lang(s):
-    code = str((s.get("tags") or {}).get("language") or "").lower()
-    return "" if code in ("und", "unk", "mis", "zxx") else code
+    tags = s.get("tags") or {}
+    code = str(tags.get("language") or "").lower()
+    if code in ("und", "unk", "mis", "zxx"):
+        code = ""
+    if code == "yue" or code.startswith("yue-") or code.startswith("zh-yue"):
+        return "yue"
+    if code in ("", "chi", "zho", "zh") or code.startswith("zh-"):
+        title = str(tags.get("title") or "")
+        cantonese, mandarin = bool(CANTONESE.search(title)), bool(MANDARIN.search(title))
+        if cantonese != mandarin:
+            return "yue" if cantonese else "cmn"
+    return code
 english = lambda s: lang(s) in ("eng", "en")
 wanted = english if sys.argv[1] == "english" else (lambda s: lang(s) and not english(s))
 pick = next((s for s in streams if wanted(s)), None) \
@@ -244,12 +260,16 @@ heard_audio_language() {
 # Records that LANG is spoken in VIDEO. One line per video; a path that would
 # not fit on a line of its own (a tab or a line break in it) is not recorded.
 remember_audio_language() {
-    local video="$1" lang="$2" file size tmp
+    local video="$1" lang="$2" file size tmp known
     [[ "$lang" =~ ^[a-z]{2,3}$ ]] || return 0
     case "$video" in *$'\t'*|*$'\n'*) return 0 ;; esac
     file="$(audio_language_file)"
     size=$(stat -c%s "$video" 2>/dev/null) || return 0
-    [ "$(heard_audio_language "$video")" = "$lang" ] && return 0
+    known=$(heard_audio_language "$video")
+    [ "$known" = "$lang" ] && return 0
+    # Which Chinese (yue, or cmn for Mandarin; transcribe.sh's
+    # tell_chinese_apart) says more than "Chinese" and is kept.
+    if [ "$lang" = "zh" ]; then case "$known" in yue|cmn) return 0 ;; esac; fi
     tmp="${file}.tmp.$$"
     {
         [ ! -f "$file" ] || HEARD_VIDEO="$video" awk -F'\t' '$3 != ENVIRON["HEARD_VIDEO"]' "$file"
@@ -264,14 +284,46 @@ remember_audio_language() {
 # on an English show) does not count: that left videos without English.
 # The language of the audio is its tag, or for a track without a usable tag
 # what an earlier run heard in it.
+# Chinese audio is settled by a Chinese or a Cantonese subtitle, whichever of
+# the two is spoken: a tag cannot always say which (see pick_audio_track), a
+# Cantonese film's Chinese subtitle is what people read, and a transcript made
+# before Cantonese was told apart is filed as Chinese.
 transcript_settled() {
     local video="$1" base="$2" tag audio
     has_subtitle_in "$base" en && return 0
     has_full_subtitle "$base" || return 1   # nothing beside it at all
     read -r _ tag <<< "$(pick_audio_track "$video" < /dev/null)"
     audio=$(normalize_lang_code "${tag:--}")
-    [ -n "$audio" ] || audio=$(heard_audio_language "$video")
-    [ -n "$audio" ] && [ "$audio" != "-" ] && [ "$audio" != "en" ] && has_subtitle_in "$base" "$audio"
+    [ -n "$audio" ] || audio=$(normalize_lang_code "$(heard_audio_language "$video")")
+    [ -n "$audio" ] && [ "$audio" != "-" ] && [ "$audio" != "en" ] && has_subtitle_for_audio "$base" "$audio"
+}
+
+# True if BASE has a full sidecar subtitle for audio spoken in LANG: one in
+# LANG, and for Chinese audio one in Chinese or in Cantonese.
+has_subtitle_for_audio() {
+    if chinese_family "$2"; then
+        has_subtitle_in "$1" zh || has_subtitle_in "$1" yue
+    else
+        has_subtitle_in "$1" "$2"
+    fi
+}
+
+# --- CHINESE: MANDARIN OR CANTONESE ---
+# True for the two codes Chinese speech is filed under: zh (Mandarin, and
+# Chinese nobody has told apart) and yue (Cantonese).
+chinese_family() {
+    case "$1" in zh|yue) return 0 ;; esac
+    return 1
+}
+
+# True unless CANTONESE_AUDIO is set to 0: Cantonese speech is then written
+# down as Cantonese (Title.yue.srt) and put into written Chinese by the
+# translation job, instead of being filed as Chinese like any other.
+cantonese_apart() {
+    case "$(printf '%s' "${CANTONESE_AUDIO:-1}" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')" in
+        0|false|no|off) return 1 ;;
+    esac
+    return 0
 }
 
 # Prints where (embedded / Plex) and succeeds if VIDEO already has a full,
@@ -387,12 +439,17 @@ video_for_subtitle() {
 # untrusted media metadata never reaches a path or URL.
 normalize_lang_code() {
     local code
-    code=$(printf '%s' "${1:-}" | tr '[:upper:]' '[:lower:]' | cut -d'-' -f1)
+    code=$(printf '%s' "${1:-}" | tr '[:upper:]' '[:lower:]')
+    # Cantonese keeps a code of its own (yue, also written zh-yue): it is
+    # written down by its own speech model, and read as Chinese only after the
+    # translation job has put it into written Chinese.
+    case "$code" in yue|yue-*|zh-yue|zh-yue-*|cantonese) echo "yue"; return ;; esac
+    code="${code%%-*}"
     case "$code" in
         eng|english) echo "en" ;;
         jpn|jp|japanese) echo "ja" ;;
         kor|korean) echo "ko" ;;
-        zho|chi|cmn|yue|chinese) echo "zh" ;;
+        zho|chi|cmn|chinese|mandarin) echo "zh" ;;
         por|portuguese) echo "pt" ;;
         spa|spanish) echo "es" ;;
         fre|fra|french) echo "fr" ;;
@@ -432,7 +489,7 @@ normalize_lang_code() {
         vie) echo "vi" ;;
         und|unk|unknown|none) echo "" ;;
         *)
-            # haw is Whisper's only other three-letter code (yue maps to zh above).
+            # haw is Whisper's only other three-letter code (yue is answered above).
             if [[ "$code" =~ ^[a-z]{2}$ ]] || [ "$code" = "haw" ]; then echo "$code"; else echo ""; fi
             ;;
     esac

@@ -78,8 +78,12 @@ def chosen() -> str:
 
 
 def script_for(lang: str) -> str:
-    """traditional, simplified, or "" for a language that is not Chinese."""
+    """traditional, simplified, or "" for a language that is not Chinese.
+    Cantonese (yue) is written in the characters chosen for zh: its
+    transcript is what the Chinese subtitle of a Cantonese video is made from."""
     base, _, rest = str(lang or "").strip().lower().partition("-")
+    if base == "yue":
+        return chosen()
     if base != "zh":
         return ""
     return chosen() if not rest else TAGS.get(rest, "")

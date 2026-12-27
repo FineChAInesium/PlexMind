@@ -239,7 +239,10 @@ run_transcribe LISTEN_FIRST_BATCH=1
 [ "$(count listen)" = 15 ] && [ "$(count transcribe)" = 3 ] || fail "one at a time: $(count listen) checks, $(count transcribe) transcriptions"
 [ "$(loads whisper)" = 3 ] && [ "$(loads qwen)" = 3 ] || fail "one at a time should swap for every video: Whisper $(loads whisper), Qwen $(loads qwen)"
 [ "$(logged 'Listen')" = 0 ] || fail "one video at a time still announced a listening pass"
-[ "$(count health)" = 0 ] || fail "one video at a time asked the router for its routes"
+# The routes are read once all the same, when the first Chinese video comes:
+# they say whether Cantonese can be told from Mandarin (this router takes no
+# hint with /detect-language, so it is not asked).
+[ "$(count health)" = 1 ] || fail "one video at a time asked the router for its routes $(count health) times, not once"
 # Not set: one at a time without the speech router, 25 together with it.
 library unset "Mandarin One" "Mandarin Two"
 run_transcribe

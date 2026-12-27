@@ -29,7 +29,19 @@ QWEN_NAMES = {"zh": "Chinese", "en": "English", "yue": "Cantonese", "fr": "Frenc
               "ja": "Japanese", "ko": "Korean", "pt": "Portuguese", "ru": "Russian", "es": "Spanish"}
 
 ALIASES = {"eng": "en", "chi": "zh", "zho": "zh", "cmn": "zh", "zh-cn": "zh", "zh-tw": "zh", "zh-hans": "zh",
-           "zh-hant": "zh", "english": "en", "chinese": "zh", "mandarin": "zh"}
+           "zh-hant": "zh", "english": "en", "chinese": "zh", "mandarin": "zh", "zh-yue": "yue", "cantonese": "yue"}
+
+# Qwen names the language it hears when it is not told one. Its names (the
+# package's SUPPORTED_LANGUAGES) and the codes PlexMind files subtitles under.
+QWEN_HEARS = {
+    "chinese": "zh", "english": "en", "cantonese": "yue", "arabic": "ar", "german": "de", "french": "fr",
+    "spanish": "es", "portuguese": "pt", "indonesian": "id", "italian": "it", "korean": "ko", "russian": "ru",
+    "thai": "th", "vietnamese": "vi", "japanese": "ja", "turkish": "tr", "hindi": "hi", "malay": "ms",
+    "dutch": "nl", "swedish": "sv", "danish": "da", "finnish": "fi", "polish": "pl", "czech": "cs",
+    "filipino": "tl", "persian": "fa", "greek": "el", "romanian": "ro", "hungarian": "hu", "macedonian": "mk",
+}
+# Engines that can say which language is spoken. Cohere must be told.
+NAMES_THE_LANGUAGE = ("qwen", "whisper")
 
 # Peak GPU memory of each engine in GB, measured on a 12 GB RTX 3060 (Qwen
 # with a batch size of 2).
@@ -85,6 +97,29 @@ def pick_engine(task: str | None, language: str | None, routes: dict) -> str:
     if (task or "transcribe") != "transcribe":
         return "whisper"
     return routes.get(base_language(language), "whisper")
+
+
+def heard_by_qwen(named: str | None) -> str:
+    """The code for what Qwen says it heard: "Cantonese" is yue. It names
+    more than one for audio it took in parts ("Chinese,English"): the one it
+    named most, the first of them when there is no most. "" when it named
+    none (silence, music) or one PlexMind has no code for."""
+    counts: dict = {}
+    for name in str(named or "").split(","):
+        code = QWEN_HEARS.get(name.strip().lower())
+        if code:
+            counts[code] = counts.get(code, 0) + 1
+    return max(counts, key=counts.get) if counts else ""
+
+
+def pick_listener(hint: str | None, routes: dict) -> str:
+    """The engine that is asked which language is spoken. Whisper, unless the
+    caller already knows roughly (HINT, a language) and the engine that
+    writes that language down can name it too: the question then needs no
+    other model than the one the answer is for. Which Chinese is spoken,
+    Mandarin or Cantonese, is asked this way of the engine for Chinese."""
+    engine = routes.get(base_language(hint), "whisper") if hint else "whisper"
+    return engine if engine in NAMES_THE_LANGUAGE else "whisper"
 
 
 class EngineFailed(RuntimeError):

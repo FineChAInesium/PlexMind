@@ -72,6 +72,7 @@ Values shown are the defaults.
 | `OMDB_NOT_FOUND_TTL_SECONDS` | How long an OMDb "not found" is cached. Errors and rate limits are never cached. | `604800` (7 days) |
 | `TARGET_LANGUAGES` | Comma-separated subtitle translation targets. | `zh,es-MX` |
 | `CHINESE_SCRIPT` | `traditional` or `simplified`: the characters Chinese (`zh`) subtitles are written in. The switch on the Translate page wins. See [Chinese: Traditional or Simplified](#chinese-traditional-or-simplified). | blank (translations into `zh` are Traditional) |
+| `CANTONESE_AUDIO` | With the [speech router](#speech-router): Cantonese speech is written down as Cantonese (`Title.yue.srt`), and translation then puts it into written Chinese (`Title.zh.srt`) while Chinese is a translation language. `0`: Cantonese is transcribed as Chinese, as before. See [Cantonese](#cantonese). | `1` |
 | `MAX_RECOMMENDATIONS` | Picks per user. | `10` |
 | `CANDIDATE_POOL_SIZE` | Prefiltered candidate count before LLM. | `40` |
 | `MIN_HISTORY_ITEMS` | Minimum watch history before batch generation. | `3` |
@@ -100,6 +101,24 @@ Values shown are the defaults.
 | `TZ` | Timezone used by the PlexMind script scheduler and logs. Unraid sets it to the server's timezone. | `UTC` |
 
 The dashboard's **Throttle** page sets the `THROTTLE_*` limits too; once saved there they replace the ones here, and running jobs pick them up.
+
+## Cantonese
+
+Cantonese is spoken with words of its own (`嘅`, `唔`, `喺`, `佢`), and Chinese subtitles are not written that way: a Cantonese film's Chinese subtitle is standard written Chinese, which a Mandarin reader reads too. So Cantonese audio takes two steps.
+
+1. **Transcription** asks the speech model for Cantonese and saves what was said as `Title.yue.srt`.
+2. **Translation** rewrites that file as written Chinese, `Title.zh.srt`: one line for each line, with the same timing, in the [characters you chose](#chinese-traditional-or-simplified). The local model, a cloud AI or the agent does it, whichever translation is set to.
+
+- **Needs.** The [speech router](#speech-router) with Cantonese on a model that knows it apart from Mandarin (Qwen by default), from an image built with this release or later. Without the router, or with `ASR_ROUTES=default,yue=whisper`, or with `CANTONESE_AUDIO=0`, Cantonese is transcribed as Chinese as before. Step 2 needs `zh` among the translation languages; without it you get the Cantonese transcript only.
+- **How PlexMind knows it is Cantonese.** In this order:
+  - The audio track's language tag: `yue`.
+  - The track's title, for a track tagged Chinese or not tagged. A Matroska file can only tag a track `chi`, so the title is where a release says which: `Cantonese`, `粵語`, `廣東話` (and `Mandarin`, `國語`, `普通話` for the other). A title that names both says nothing.
+  - What an earlier run heard.
+  - Otherwise it listens: five 30-second samples go to the model Chinese is routed to, which names the language of each. Cantonese when more than half of the answers say so, and at least two do. The answer is kept, so each video is listened to once.
+- **Which subtitle the Chinese comes from.** From the Cantonese transcript when there is one, not from an English subtitle of the same video. Other languages still come from the English subtitle; a Cantonese transcript is not translated into anything else.
+- **Left alone.** A video with an English subtitle inside gets no transcript, in any language. A video with a Chinese or a Cantonese subtitle beside it counts as transcribed, so transcripts made before this are not made again. A video with a Chinese subtitle inside it gets no `Title.zh.srt`.
+- **In Plex** the video then has two subtitles: the Cantonese transcript and the written Chinese one.
+- **Checks.** A rewritten line must still be Chinese, and is looked at again when it is far longer or shorter than the line it came from. A line that needs no change comes back as it was: much of Cantonese is written the same.
 
 ## Chinese: Traditional or Simplified
 
@@ -221,10 +240,10 @@ Transcription runs on Whisper. The speech router is an optional container that t
 | Japanese | Cohere Transcribe 2 | One 24-minute episode, set against the 246 lines of the subtitle people made for it: Cohere had a line starting within half a second of 87% of them and none for 8; Whisper turbo (with its voice filter, without which it got stuck on one line) 52% and 34. In a sample of 26 lines where the two differed, read against the English subtitle, Cohere's text was right on 23 and Whisper's on 18. |
 | Arabic, Dutch, French, German, Greek, Italian, Korean, Polish, Portuguese, Spanish, Vietnamese | Cohere Transcribe 2 | Not measured here. Cohere's published error rate is lower than Whisper turbo's in each of them: see [the table](ACCURACY.md#with-the-speech-router). |
 | Chinese | Qwen3-ASR 1.7B, with its aligner for the timing | On 5 episodes of a Chinese drama, 12.3% of its characters were wrong against 22.9% for Whisper turbo. |
-| Cantonese, when a request names it (`yue`) | Qwen3-ASR 1.7B | Not measured here. Qwen's published error rate on Cantonese is less than half of Whisper's. PlexMind itself asks for Cantonese audio as Chinese, which goes to Qwen too. |
+| Cantonese | Qwen3-ASR 1.7B | Not measured here. Qwen's published error rate on Cantonese is less than half of Whisper's. It is written down as Cantonese and then put into written Chinese: see [Cantonese](#cantonese). |
 | Any other language, speech translated into English, and naming the language of an untagged track | Whisper | As before: the same engine (faster-whisper), model and settings as the Whisper service's defaults, so these come out as they did. |
 
-Nothing is chosen per file by hand. PlexMind already knows the language before it transcribes (from the audio track's tag, or by having Whisper listen to five samples when there is none) and sends it with every request; the router picks from that. If fewer than half of those samples get an answer, the video is left for a later run rather than taken for English, and the run ends "completed with errors". The sync check and re-time use the same address, so they follow the same table.
+Nothing is chosen per file by hand. PlexMind already knows the language before it transcribes (from the audio track's tag, or by having Whisper listen to five samples when there is none) and sends it with every request; the router picks from that. If fewer than half of those samples get an answer, the video is left for a later run rather than taken for English, and the run ends "completed with errors". The sync check and re-time use the same address, so they follow the same table. Whisper's answer for an untagged track is taken as far as "Chinese"; whether that is Mandarin or Cantonese is asked of Qwen ([Cantonese](#cantonese)).
 
 What to know before switching it on:
 
@@ -482,6 +501,10 @@ TARGET_LANGUAGES=zh,es-MX
 # the dashboard's Translate page wins. Blank: translations into zh are Traditional,
 # and transcribed Chinese is converted only while zh is a translation language.
 CHINESE_SCRIPT=
+# With the speech router: Cantonese speech is written down as Cantonese
+# (Title.yue.srt) and then put into written Chinese (Title.zh.srt) by translation.
+# 0: Cantonese is transcribed as Chinese.
+CANTONESE_AUDIO=1
 
 # --- WATERMARK ---
 

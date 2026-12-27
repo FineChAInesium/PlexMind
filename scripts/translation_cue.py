@@ -51,11 +51,27 @@ def is_junk(text):
     return bool(re.search(r"^\s*\]|`", text))
 
 
+_CJK = r"[㐀-鿿]"
+
+
+def cantonese_source():
+    """True while translate.sh works on a Cantonese transcript (its SOURCE_LANG
+    is yue then): the source is Chinese characters, not English, and the
+    "translation" is the same line in written Chinese."""
+    return (os.getenv("SOURCE_LANG") or "").strip().lower() == "yue"
+
+
 def length_misfit(source, output, lang):
     """+1 if a translation is far too long for its English, -1 if far too
     short, else 0. Limits fit Chinese and Spanish only."""
     english = len(re.sub(r"<[^>]+>|\{[^}]*\}|\s", "", source))
     length = len(re.sub(r"<[^>]+>|\{[^}]*\}|\s", "", output))
+    if cantonese_source():
+        # Spoken Cantonese put into written Chinese keeps about its length;
+        # the limits for English, where two words make a character, would
+        # turn away every longer line.
+        long, short = length > english * 1.6 + 6, english >= 8 and length < english * 0.4
+        return 1 if long else (-1 if short else 0)
     if lang == "zh":
         long, short = length > english * 0.8 + 6, english >= 25 and length < english * 0.2
     elif lang.startswith("es"):
@@ -80,11 +96,18 @@ def validate(source, output, lang):
         return "unexpected_formatting"
     if re.search(r"(?m)^\s*\d+\s*$", output):
         return "cue_number_in_output"
+    if cantonese_source():
+        # A line may come back as it went in: much of what is said in
+        # Cantonese is written the same way. An answer in another language
+        # (a translation into English, an explanation) is not that line.
+        if len(re.findall(_CJK, source)) >= 2 and not re.search(_CJK, output):
+            return "missing_target_script"
+        return None
     # Only treat a cue as untranslated when it is genuine English sentence
     # text. Names, acronyms, interjections and cognates legitimately survive.
     if english_markers(source) < MIN_MARKERS:
         return None
-    if lang == "zh" and not re.search(r"[㐀-鿿]", output):
+    if lang == "zh" and not re.search(_CJK, output):
         return "missing_target_script"
     src_words = re.findall(r"[a-z]+", source.casefold())
     out_words = re.findall(r"[a-z]+", output.casefold())
@@ -175,7 +198,8 @@ def validate_batch(sources, content, lang):
 
 
 PAUSE_SECONDS = 2.0     # a gap this long between cues ends the thought
-_SENTENCE_END = re.compile(r"""(?<!\.\.)[.?!♪]["'”’)\]]*$""")
+# Chinese full stops too: a Cantonese transcript is a source as well.
+_SENTENCE_END = re.compile(r"""(?<!\.\.)[.?!♪。？！]["'”’)\]」』）]*$""")
 
 
 def _seconds(stamp):
@@ -212,9 +236,10 @@ def recent_pairs(temp_path, cues):
         if len(lines) >= 3 and "-->" in lines[1]:
             finished[lines[0].strip()] = " / ".join(lines[2:])
     output = []
+    spoken = "Cantonese" if cantonese_source() else "English"
     for number, _, dialogue in cues:
         source = " / ".join(dialogue.split("\n"))
-        output.append(f"English: {source}")
+        output.append(f"{spoken}: {source}")
         translation = finished.get(number.strip())
         if translation and translation != source:   # a line that fell back teaches nothing
             output.append(f"Translation: {translation}")

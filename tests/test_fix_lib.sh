@@ -60,7 +60,9 @@ write_failed_marker "$TEMP_ROOT/Padded.ai.failed" "$FAIL_API_ERROR"
 [ "$(sed -n 2p "$TEMP_ROOT/Padded.ai.failed")" = 9 ] || fail "zero-padded failure count was misread"
 
 # --- Media language tags become codes Whisper accepts ---
-for pair in swe:sv SWE:sv sv-SE:sv hin:hi cze:cs ces:cs nob:no fil:tl gre:el fre:fr yue:zh haw:haw en:en pt-BR:pt; do
+# Cantonese keeps its own code however a file writes it; Mandarin is Chinese.
+for pair in swe:sv SWE:sv sv-SE:sv hin:hi cze:cs ces:cs nob:no fil:tl gre:el fre:fr haw:haw en:en pt-BR:pt \
+            yue:yue YUE:yue yue-HK:yue zh-yue:yue zh-Yue-HK:yue cmn:zh chi:zh zh-HK:zh zh-TW:zh; do
     tag="${pair%%:*}"
     [ "$(normalize_lang_code "$tag")" = "${pair#*:}" ] || fail "$tag normalized to '$(normalize_lang_code "$tag")' instead of ${pair#*:}"
 done

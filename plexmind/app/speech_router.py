@@ -20,7 +20,7 @@ SUPPORTED = {
     "qwen": {"zh", "en", "yue", "fr", "de", "it", "ja", "ko", "pt", "ru", "es"},
 }
 ALIASES = {"eng": "en", "chi": "zh", "zho": "zh", "cmn": "zh", "zh-cn": "zh", "zh-tw": "zh", "zh-hans": "zh",
-           "zh-hant": "zh", "english": "en", "chinese": "zh", "mandarin": "zh"}
+           "zh-hant": "zh", "english": "en", "chinese": "zh", "mandarin": "zh", "zh-yue": "yue", "cantonese": "yue"}
 
 
 def enabled(environ=None) -> bool:

@@ -82,6 +82,53 @@ def test_every_routable_qwen_language_has_the_name_qwen_wants():
     assert set(router.QWEN_NAMES) == router.SUPPORTED["qwen"]
 
 
+# --- which language is spoken ----------------------------------------------------
+
+@pytest.mark.parametrize("named,code", [
+    ("Cantonese", "yue"),
+    ("Chinese", "zh"),
+    ("cantonese ", "yue"),
+    ("Chinese,Cantonese,Cantonese", "yue"),   # audio taken in parts: the one named most
+    ("Chinese,English", "zh"),                # no most: the first
+    ("", ""),                                 # silence or music: Qwen names none
+    (None, ""),
+    ("Klingon", ""),
+])
+def test_what_qwen_says_it_heard_becomes_a_code(named, code):
+    assert router.heard_by_qwen(named) == code
+
+
+def test_qwen_can_be_told_every_language_it_names_for_a_routable_one():
+    # What it names for a language it is routed (QWEN_NAMES) comes back as that language.
+    for code, name in router.QWEN_NAMES.items():
+        assert router.heard_by_qwen(name) == code
+
+
+@pytest.mark.parametrize("hint,spec,engine", [
+    ("zh", None, "qwen"),            # which Chinese: the engine that writes Chinese down
+    ("chi", None, "qwen"),
+    ("yue", None, "qwen"),
+    ("zh-yue", None, "qwen"),
+    ("", None, "whisper"),           # no idea at all: Whisper, as before
+    (None, None, "whisper"),
+    ("en", None, "whisper"),         # Cohere cannot name a language
+    ("ru", None, "whisper"),         # not routed
+    ("zh", "en=cohere", "whisper"),  # Chinese left with Whisper
+    ("zh", "zh=cohere", "whisper"),
+    ("zh", "", "whisper"),
+])
+def test_the_engine_for_the_hinted_language_names_it_when_it_can(hint, spec, engine):
+    routes, _ = router.parse_routes(spec)
+    assert router.pick_listener(hint, routes) == engine
+
+
+def test_cantonese_keeps_its_own_code_however_it_is_written():
+    for written in ("yue", "YUE", "zh-yue", "yue-HK", "Cantonese"):
+        assert router.base_language(written) == "yue"
+    for written in ("zh", "chi", "zho", "cmn", "zh-HK", "zh-TW", "Mandarin"):
+        assert router.base_language(written) == "zh"
+
+
 # --- the engines on the GPU ----------------------------------------------------
 
 class Stand:

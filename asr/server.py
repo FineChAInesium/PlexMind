@@ -378,7 +378,10 @@ app = FastAPI(title="PlexMind speech router", lifespan=lifespan, docs_url=None, 
 @app.get("/")
 @app.get("/health")
 def health() -> dict:
-    return {"status": "ok", "routes": ROUTES, "running": ENGINES.running()}
+    # names_language: the engines /detect-language can hand a hinted request
+    # to. PlexMind reads it to know this router takes hints at all.
+    return {"status": "ok", "routes": ROUTES, "running": ENGINES.running(),
+            "names_language": list(router.NAMES_THE_LANGUAGE)}
 
 
 @app.post("/asr")
@@ -412,18 +415,41 @@ def asr(
                     headers={"Asr-Engine": engine, "Content-Disposition": f'attachment; filename="{name}.{output}"'})
 
 
+def name_language(pcm: str, hint: str) -> tuple[dict, str]:
+    """(what was heard, the engine that said so). Whisper is asked, unless
+    the caller's HINT is a language whose own engine can name what it hears
+    (router.pick_listener): that engine then, and Whisper if it cannot start."""
+    engine = router.pick_listener(hint, ROUTES)
+    if engine != "whisper":
+        try:
+            return ask(engine, {"pcm": pcm, "detect": True})["result"], engine
+        except router.EngineFailed as exc:
+            log(f"{exc}; Whisper names the language instead")
+    return ask("whisper", {"pcm": pcm, "detect": True})["result"], "whisper"
+
+
 @app.post("/detect-language")
-def detect_language(audio_file: UploadFile = File(...), encode: bool = Query(default=True)):  # noqa: B008
-    pcm, _seconds = save_audio(audio_file, encode)
+def detect_language(
+    audio_file: UploadFile = File(...),  # noqa: B008
+    encode: bool = Query(default=True),
+    hint: Optional[str] = Query(default=None),
+):
+    began = time.time()
+    pcm, seconds = save_audio(audio_file, encode)
     try:
-        result = ask("whisper", {"pcm": pcm, "detect": True})["result"]
+        result, engine = name_language(pcm, hint or "")
     except router.EngineFailed as exc:
         raise HTTPException(503, str(exc)) from exc
     finally:
         if os.path.exists(pcm):
             os.remove(pcm)
-    return {"detected_language": lines.LANGUAGE_NAMES.get(result["language"], result["language"]),
-            "language_code": result["language"], "confidence": result["confidence"]}
+    code = result.get("language") or ""
+    log(f"{engine}: {seconds:.0f} s of audio, which language{f' (hint {hint})' if hint else ''}: "
+        f"{code or 'none named'}, {time.time() - began:.1f} s")
+    # language_code is empty when the engine named none (music, silence).
+    # Whisper gives a probability; Qwen names the language and gives none.
+    return {"detected_language": lines.LANGUAGE_NAMES.get(code, code), "language_code": code,
+            "confidence": result.get("confidence"), "engine": engine}
 
 
 if __name__ == "__main__":

@@ -52,6 +52,7 @@ No tokens to copy, no API keys to make. Everything else is set from the dashboar
 
 - **Transcribe.** An English subtitle for a video that has none. What Whisper makes up over music or silence is dropped.
 - **Translate.** Into the languages you pick. Chinese in Traditional or Simplified characters. A video that already has the language is skipped.
+- **Cantonese.** With the speech router, Cantonese speech is written down as Cantonese and then put into written Chinese. [How →](docs/CONFIGURATION.md#cantonese)
 - **Sync check and re-time.** Downloaded subtitles are compared with the audio and moved to where their lines are spoken: a shift, another frame rate, or another edit. A subtitle PlexMind cannot be sure of is left alone.
 - The original is copied to quarantine before a subtitle is replaced. Nothing is deleted.
 

@@ -11,6 +11,8 @@ the model is loaded, then one answer for each request read from standard input.
   request  {"id", "pcm", "task", "language", "prompt", "word_timestamps", "vad_filter", "detect"}
            pcm: a file of raw 16 kHz mono 16-bit audio
            prompt, word_timestamps, vad_filter: Whisper only
+           detect: which language is spoken (Whisper, Qwen); the result is
+           then {"language"} with Whisper's "confidence" or what Qwen "named"
   answer   {"id", "ok": true, "result": {...}, "seconds", "gpu_gb", "gpu_kept_gb"}
            or {"id", "ok": false, "error", "gpu_kept_gb"}
            gpu_gb: the request's peak; gpu_kept_gb: what the engine still
@@ -129,6 +131,8 @@ def load_qwen():
     import torch
     from qwen_asr import Qwen3ASRModel
 
+    import router
+
     folder = os.getenv("ASR_MODELS_DIR", "/models")
     names = {"zh": "Chinese", "en": "English", "yue": "Cantonese", "fr": "French", "de": "German", "it": "Italian",
              "ja": "Japanese", "ko": "Korean", "pt": "Portuguese", "ru": "Russian", "es": "Spanish"}
@@ -141,6 +145,11 @@ def load_qwen():
         forced_aligner_kwargs=dict(dtype=torch.bfloat16, device_map="cuda:0"))
 
     def run(audio, request):
+        if request.get("detect"):
+            # Told no language, the model names the one it hears before it
+            # writes the words. No times are asked for: the aligner stays out.
+            answer = model.transcribe(audio=(audio, RATE), language=None)[0]
+            return {"language": router.heard_by_qwen(answer.language), "named": answer.language or ""}
         language = request["language"]
         # The package cuts long audio itself and runs the aligner on each part.
         answer = model.transcribe(audio=(audio, RATE), language=names[language], return_time_stamps=True)[0]

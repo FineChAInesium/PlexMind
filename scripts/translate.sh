@@ -198,9 +198,59 @@ prompt_lang() {
     if [ "$1" = "zh" ] && [ "$ZH_SCRIPT" = "simplified" ]; then printf 'zh-Hans'; else printf '%s' "$1"; fi
 }
 
+# --- CANTONESE TRANSCRIPTS ---
+# Transcription writes Cantonese speech down as Cantonese (Title.yue.srt:
+# CANTONESE_AUDIO, transcribe.sh). A Cantonese film is read with a subtitle in
+# written Chinese, so each such transcript is put into written Chinese here
+# (Title.zh.srt, in the characters chosen for Chinese), when Chinese is one of
+# the translation languages. It is a source like the English subtitles, for
+# Chinese only, and SOURCE_LANG is yue while one is worked on.
+cantonese_source() {
+    local is=1
+    shopt -s nocasematch
+    [[ "${1##*/}" == *.yue.srt ]] && is=0
+    shopt -u nocasematch
+    return "$is"
+}
+
+chinese_target() {
+    case "$1" in zh|zh-*) return 0 ;; esac
+    return 1
+}
+
+# True when this run takes Cantonese transcripts: CANTONESE_AUDIO is not 0 and
+# Chinese is a translation language.
+wants_written_chinese() {
+    local tl
+    cantonese_apart || return 1
+    for tl in "${TARGET_LANGUAGES[@]}"; do chinese_target "$tl" && return 0; done
+    return 1
+}
+
+# The prompts for a Cantonese source, in the characters of the file being
+# written (ZH_SCRIPT). $1: system, batch, user or batch-user.
+cantonese_prompt() {
+    if [ "$ZH_SCRIPT" = "simplified" ]; then
+        case "$1" in
+            system) echo "你是专业字幕编辑。输入是一句粤语口语字幕。将它改写为通顺、精简的书面中文（现代标准汉语），用简体字。保留原意和语气，人名、地名照原样；粤语特有的字词（例如「嘅、咗、喺、唔、冇、佢、乜嘢、点解」）要换成书面语的说法。本来已经是书面语的句子照原样输出。只输出改写后的对白；不要输出编号、时间戳、标签、解释或 Markdown。" ;;
+            batch)  echo "你是专业字幕编辑。输入是一个 JSON 字符串数组，每个元素是一条粤语口语字幕。将每个元素改写为通顺、精简的书面中文（现代标准汉语），用简体字，只输出一个 JSON 字符串数组：元素数量和顺序与输入完全相同，第 N 个元素只包含第 N 条字幕的改写。保留原意和语气，人名、地名照原样；粤语特有的字词（例如「嘅、咗、喺、唔、冇、佢、乜嘢、点解」）要换成书面语的说法；本来已经是书面语的句子照原样输出。保留换行和 <i> 等格式标签；每个元素只改写该元素本身；即使句子延续到下一个元素，也绝不可把文字移到相邻元素。不要合并、拆分或省略字幕，不要输出编号、时间戳、解释或 Markdown。" ;;
+            user)   printf '将以下粤语字幕改写为书面中文（简体字），只输出改写后的文字：\n' ;;
+            batch-user) printf '将以下粤语字幕改写为书面中文（简体字），只输出改写后的文字（JSON 字符串数组，共 %s 个元素）：\n' "$2" ;;
+        esac
+    else
+        case "$1" in
+            system) echo "你是專業字幕編輯。輸入是一句粵語口語字幕。將它改寫為通順、精簡的書面中文（現代標準漢語），用繁體字。保留原意和語氣，人名、地名照原樣；粵語特有的字詞（例如「嘅、咗、喺、唔、冇、佢、乜嘢、點解」）要換成書面語的說法。本來已經是書面語的句子照原樣輸出。只輸出改寫後的對白；不要輸出編號、時間戳、標籤、解釋或 Markdown。" ;;
+            batch)  echo "你是專業字幕編輯。輸入是一個 JSON 字串陣列，每個元素是一條粵語口語字幕。將每個元素改寫為通順、精簡的書面中文（現代標準漢語），用繁體字，只輸出一個 JSON 字串陣列：元素數量和順序與輸入完全相同，第 N 個元素只包含第 N 條字幕的改寫。保留原意和語氣，人名、地名照原樣；粵語特有的字詞（例如「嘅、咗、喺、唔、冇、佢、乜嘢、點解」）要換成書面語的說法；本來已經是書面語的句子照原樣輸出。保留換行和 <i> 等格式標籤；每個元素只改寫該元素本身；即使句子延續到下一個元素，也絕不可把文字移到相鄰元素。不要合併、拆分或省略字幕，不要輸出編號、時間戳、解釋或 Markdown。" ;;
+            user)   printf '將以下粵語字幕改寫為書面中文（繁體字），只輸出改寫後的文字：\n' ;;
+            batch-user) printf '將以下粵語字幕改寫為書面中文（繁體字），只輸出改寫後的文字（JSON 字串陣列，共 %s 個元素）：\n' "$2" ;;
+        esac
+    fi
+}
+
 # --- SYSTEM PROMPTS ---
 get_system_prompt() {
     local lang; lang=$(prompt_lang "$1")
+    if [ "$SOURCE_LANG" = "yue" ]; then cantonese_prompt system; return; fi
     case "$lang" in
         "zh")    echo "你是專業字幕翻譯員。將一句英文字幕翻譯為精簡的繁體中文。俚語、雙關語和粗話要按真正的意思，譯成中文裡自然的說法，絕不逐字直譯。只輸出翻譯後的對白；不要輸出編號、時間戳、標籤、解釋或 Markdown。" ;;
         "zh-Hans") echo "你是专业字幕翻译员。将一句英文字幕翻译为精简的简体中文。俚语、双关语和粗话要按真正的意思，译成中文里自然的说法，绝不逐字直译。只输出翻译后的对白；不要输出编号、时间戳、标签、解释或 Markdown。" ;;
@@ -211,6 +261,7 @@ get_system_prompt() {
 
 get_batch_system_prompt() {
     local lang; lang=$(prompt_lang "$1")
+    if [ "$SOURCE_LANG" = "yue" ]; then cantonese_prompt batch; return; fi
     case "$lang" in
         "zh")    echo "你是專業字幕翻譯員。輸入是一個 JSON 字串陣列，每個元素是一條英文字幕。將每個元素翻譯為精簡的繁體中文，只輸出一個 JSON 字串陣列：元素數量和順序與輸入完全相同，第 N 個元素只包含第 N 條字幕的譯文。俚語、雙關語和粗話要按真正的意思，譯成中文裡自然的說法，絕不逐字直譯。保留換行和 <i> 等格式標籤；每個元素只翻譯該元素本身的英文；即使句子延續到下一個元素，也絕不可把文字移到相鄰元素。不要合併、拆分或省略字幕，不要輸出編號、時間戳、解釋或 Markdown。" ;;
         "zh-Hans") echo "你是专业字幕翻译员。输入是一个 JSON 字符串数组，每个元素是一条英文字幕。将每个元素翻译为精简的简体中文，只输出一个 JSON 字符串数组：元素数量和顺序与输入完全相同，第 N 个元素只包含第 N 条字幕的译文。俚语、双关语和粗话要按真正的意思，译成中文里自然的说法，绝不逐字直译。保留换行和 <i> 等格式标签；每个元素只翻译该元素本身的英文；即使句子延续到下一个元素，也绝不可把文字移到相邻元素。不要合并、拆分或省略字幕，不要输出编号、时间戳、解释或 Markdown。" ;;
@@ -499,10 +550,12 @@ cloud_refuses_account() {
 # Sets DIR_PATH and BASENAME_NO_EXT (the name without .en[.hi|.sdh].srt) for
 # source subtitle $1 without forking: both library walks call it per file.
 split_source_path() {
-    local name="${1##*/}"
+    local name="${1##*/}" lang="$SOURCE_LANG"
     DIR_PATH="${1%/*}"
+    # A Cantonese transcript is a source whatever SOURCE_LANG is (see above).
+    ! cantonese_source "$1" || lang="yue"
     shopt -s nocasematch
-    [[ "$name" =~ ^(.*)\."$SOURCE_LANG"(\.hi|\.sdh)?\.srt$ ]] && name="${BASH_REMATCH[1]}"
+    [[ "$name" =~ ^(.*)\."$lang"(\.hi|\.sdh)?\.srt$ ]] && name="${BASH_REMATCH[1]}"
     shopt -u nocasematch
     BASENAME_NO_EXT="$name"
 }
@@ -607,9 +660,30 @@ calculate_pending_jobs() {
         done
     done < <(find "${ALL_MEDIA_DIRS[@]}" -type f \( -iname "*.${SOURCE_LANG}.srt" -o -iname "*.${SOURCE_LANG}.sdh.srt" -o -iname "*.${SOURCE_LANG}.hi.srt" -o -iname "*.hi.${SOURCE_LANG}.srt" -o -iname "*.sdh.${SOURCE_LANG}.srt" \) -print0 2>/dev/null)
 
+    # Cantonese transcripts, for the Chinese translation languages only.
+    local CANTONESE_TOTAL=0
+    if wants_written_chinese; then
+        while IFS= read -r -d '' SUB_FILE; do
+            CANTONESE_TOTAL=$((CANTONESE_TOTAL+1))
+            local DIR_PATH BASENAME_NO_EXT
+            split_source_path "$SUB_FILE"
+            for TL in "${TARGET_LANGUAGES[@]}"; do
+                chinese_target "$TL" || continue
+                if translation_held_back "$DIR_PATH" "$BASENAME_NO_EXT" "$TL"; then
+                    TEMP_HELD=$((TEMP_HELD+1))
+                    log "HELD BACK: ${SUB_FILE##*/} [${TL}] failed on an earlier run; tried again in about ${HELD_WAIT_HOURS}h."
+                elif ! translation_exists "$DIR_PATH" "$BASENAME_NO_EXT" "$TL"; then
+                    TEMP_PENDING=$((TEMP_PENDING+1))
+                fi
+            done
+        done < <(find "${ALL_MEDIA_DIRS[@]}" -type f -iname "*.yue.srt" -print0 2>/dev/null)
+    fi
+
     find_existing_source_videos
     TEMP_PENDING=$((TEMP_PENDING + EXISTING_SOURCE_PENDING))
-    log "LIBRARY: ${TEMP_TOTAL} source subs, ${#EXISTING_SOURCE_VIDEOS[@]} videos with a source inside the file or in Plex, ${TEMP_PENDING} pending translations"
+    local CANTONESE_NOTE=""
+    [ "$CANTONESE_TOTAL" -eq 0 ] || CANTONESE_NOTE=", ${CANTONESE_TOTAL} Cantonese transcript(s) to read as written Chinese"
+    log "LIBRARY: ${TEMP_TOTAL} source subs${CANTONESE_NOTE}, ${#EXISTING_SOURCE_VIDEOS[@]} videos with a source inside the file or in Plex, ${TEMP_PENDING} pending translations"
     HELD_BACK=$((TEMP_HELD + EXISTING_SOURCE_HELD))
     [ "$HELD_BACK" -gt 0 ] && log "HELD BACK: ${HELD_BACK} translation(s) failed on an earlier run; each is tried again ${FAILED_RETRY_HOURS}h after it failed, or once its .failed file is removed."
 
@@ -780,6 +854,7 @@ translate_chunk() {
 # restate the target language next to the dialogue itself.
 get_user_message() {
     local lang dialogue="$2"; lang=$(prompt_lang "$1")
+    if [ "$SOURCE_LANG" = "yue" ]; then cantonese_prompt user; printf '%s' "$dialogue"; return; fi
     case "$lang" in
         "zh") printf '將以下英文字幕翻譯成繁體中文，只輸出譯文：\n%s' "$dialogue" ;;
         "zh-Hans") printf '将以下英文字幕翻译成简体中文，只输出译文：\n%s' "$dialogue" ;;
@@ -789,6 +864,7 @@ get_user_message() {
 
 get_batch_user_message() {
     local lang count="$2" sources="$3"; lang=$(prompt_lang "$1")
+    if [ "$SOURCE_LANG" = "yue" ]; then cantonese_prompt batch-user "$count"; printf '%s' "$sources"; return; fi
     case "$lang" in
         "zh") printf '將以下英文字幕翻譯成繁體中文，只輸出譯文（JSON 字串陣列，共 %s 個元素）：\n%s' "$count" "$sources" ;;
         "zh-Hans") printf '将以下英文字幕翻译成简体中文，只输出译文（JSON 字符串数组，共 %s 个元素）：\n%s' "$count" "$sources" ;;
@@ -868,9 +944,24 @@ translate_batch() {
 process_subtitle() {
     # OUTPUT_DIR: where the translation goes when the source is not beside the video.
     local SOURCE_FILE="$1" TARGET_LANG="$2" OUTPUT_DIR="${3:-}"
+    # A Cantonese transcript is read as written Chinese and as nothing else.
+    # Exported for this file: the prompts, the agent's task and the checks of
+    # what comes back (translation_cue.py) all go by the source language.
+    local -x SOURCE_LANG="$SOURCE_LANG"
+    if cantonese_source "$SOURCE_FILE"; then
+        chinese_target "$TARGET_LANG" && wants_written_chinese || return 0
+        SOURCE_LANG="yue"
+    fi
     local DIR_PATH BASENAME_NO_EXT
     split_source_path "$SOURCE_FILE"
     [ -n "$OUTPUT_DIR" ] && DIR_PATH="$OUTPUT_DIR"
+    # The Chinese subtitle of a Cantonese video is made from its Cantonese
+    # transcript, which has a turn of its own, and not from an English
+    # subtitle of it: that would be a translation of a translation.
+    if [ "$SOURCE_LANG" != "yue" ] && [ "$REDO" -eq 0 ] && chinese_target "$TARGET_LANG" \
+        && wants_written_chinese && has_subtitle_in "${DIR_PATH}/${BASENAME_NO_EXT}" yue; then
+        return 0
+    fi
 
     local FINAL_OUTPUT_FILE="${DIR_PATH}/${BASENAME_NO_EXT}.${TARGET_LANG}.srt"
     local FAILED_MARKER_FILE="${DIR_PATH}/${BASENAME_NO_EXT}.${TARGET_LANG}.failed"
@@ -915,10 +1006,16 @@ process_subtitle() {
     if [ "$REDO" -eq 0 ] && translation_exists "$DIR_PATH" "$BASENAME_NO_EXT" "$TARGET_LANG"; then SKIPPED_EXISTING=$((SKIPPED_EXISTING+1)); return; fi
     # So does a subtitle in this language Plex can already show: a track
     # inside the video, or one Plex lists (including ones Plex downloaded).
-    local VIDEO_FILE=""
+    local VIDEO_FILE="" SUB_SOURCE=""
     VIDEO_FILE=$(video_for_subtitle "$DIR_PATH" "$BASENAME_NO_EXT") || VIDEO_FILE=""
-    if [ "$REDO" -eq 0 ] && [ -n "$VIDEO_FILE" ] && existing_subtitle_source "$VIDEO_FILE" "$TARGET_LANG" >/dev/null; then
-        SKIPPED_PLEX=$((SKIPPED_PLEX+1)); return
+    if [ "$REDO" -eq 0 ] && [ -n "$VIDEO_FILE" ] && SUB_SOURCE=$(existing_subtitle_source "$VIDEO_FILE" "$TARGET_LANG"); then
+        # Plex files a Cantonese subtitle under Chinese, and the transcript
+        # being read here is one it lists: for a Cantonese source only a track
+        # inside the video counts, or a Chinese subtitle file beside it.
+        if [ "$SOURCE_LANG" != "yue" ] || [ "$SUB_SOURCE" = "embedded" ] \
+            || has_subtitle_in "${DIR_PATH}/${BASENAME_NO_EXT}" zh; then
+            SKIPPED_PLEX=$((SKIPPED_PLEX+1)); return
+        fi
     fi
 
     if [ "$SHOW_CONTEXT_VIDEO" != "${VIDEO_FILE:-}" ] || [ -z "${VIDEO_FILE:-}" ]; then
@@ -1433,6 +1530,8 @@ make_work_queue() {
     QUEUE_MADE_AT=$(date +%s)
     mapfile -d '' found < <({
         find "${ALL_MEDIA_DIRS[@]}" -type f \( -iname "*.${SOURCE_LANG}.srt" -o -iname "*.${SOURCE_LANG}.sdh.srt" -o -iname "*.${SOURCE_LANG}.hi.srt" -o -iname "*.hi.${SOURCE_LANG}.srt" -o -iname "*.sdh.${SOURCE_LANG}.srt" \) -print0 2>/dev/null
+        # Cantonese transcripts take their turn in the same order.
+        ! wants_written_chinese || find "${ALL_MEDIA_DIRS[@]}" -type f -iname "*.yue.srt" -print0 2>/dev/null
         [ ${#EXISTING_SOURCE_VIDEOS[@]} -eq 0 ] || printf '%s\0' "${EXISTING_SOURCE_VIDEOS[@]}"
     } | python3 "${SCRIPT_DIR}/translation_plan.py" order 2>"$said")
     WORK_QUEUE=()

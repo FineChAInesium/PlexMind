@@ -559,6 +559,10 @@ else: print('en')
 PYEOF
         )
         DL=$(normalize_lang_code "$DL")
+        # Chinese is all this listening says. Which Chinese, Mandarin or
+        # Cantonese, is asked of the model that writes it down, when the
+        # video's turn comes (tell_chinese_apart).
+        [ "$DL" != "yue" ] || DL="zh"
         rm -f "$TS" "$JSON_FILE"
         if [ -z "$DL" ]; then
             log "  -> ${PERCENT}%: [no answer]"
@@ -582,6 +586,106 @@ PYEOF
     else
         PROFILE_LANG="en"
     fi
+}
+
+# --- CHINESE: MANDARIN OR CANTONESE ---
+# Cantonese is written down by its own speech model, as Cantonese
+# (Title.yue.srt); the translation job then puts it into written Chinese
+# (Title.zh.srt), the subtitle a Cantonese film is read with. Asked for as
+# Chinese, Cantonese speech was filed as the Chinese subtitle as it stood.
+#
+# True when that can be done here: CANTONESE_AUDIO is not 0, and the speech
+# router sends Cantonese (yue) to a model other than Whisper. A plain Whisper
+# service, or a router told yue=whisper, is asked for Chinese, as before: not
+# every Whisper model knows the code yue, and one that does not refuses the
+# request.
+# The router must also be one that takes a hint with /detect-language (it says
+# so in /health): an older one would load Whisper for the question, for every
+# Chinese video.
+cantonese_route() {
+    cantonese_apart || return 1
+    [ -n "${ASR_ROUTES_READ:-}" ] || read_asr_routes
+    [ -n "${ASR_NAMES_LANGUAGE:-}" ] && [ "$(asr_model_for yue)" != "whisper" ]
+}
+
+# Asks the speech service which Chinese is spoken in VIDEO: five 30-second
+# samples go to its /detect-language with the hint zh. The router hands that
+# to the model that writes Chinese down, which names the language itself, so
+# no other model is loaded for the question. Sets CHINESE_KIND to yue or zh,
+# or to nothing when fewer than two samples were answered with either, and
+# CHINESE_VOTES to "<Cantonese> of <answers>". A sample in which another
+# language or none was heard (a song, a scene in English) is no vote.
+which_chinese() {
+    local VIDEO_FILE="$1" AUDIO_MAP="$2" DURATION PERCENT ST TS JSON_FILE CODE DL cantonese=0 answers=0
+    CHINESE_KIND=""; CHINESE_VOTES="0 of 0"
+    DURATION=$(ffprobe -v error -show_entries format=duration \
+        -of default=noprint_wrappers=1:nokey=1 "${VIDEO_FILE}" | awk '{print int($1)}')
+    [ -n "$DURATION" ] && [ "$DURATION" -gt 90 ] || return 0
+    for PERCENT in 15 30 50 70 85; do
+        ST=$(( DURATION * PERCENT / 100 ))
+        TS="/tmp/chinese_${PERCENT}_$$.wav"
+        JSON_FILE="/tmp/chinese_${PERCENT}_$$.json"
+        ffmpeg -nostdin -ss "$ST" -i "${VIDEO_FILE}" \
+            -map "$AUDIO_MAP" -t 30 -vn -acodec pcm_s16le -ar 16000 -ac 1 \
+            -y "$TS" -loglevel quiet
+        CODE=""; DL=""
+        if [ -s "$TS" ]; then
+            CODE=$(curl -s -w '%{http_code}' --connect-timeout 30 --max-time 300 -X POST -F "audio_file=@${TS}" \
+                "${WHISPER_API_URL%/asr}/detect-language?hint=zh" -o "$JSON_FILE")
+        fi
+        if [ "$CODE" = "200" ]; then
+            DL=$(python3 -c '
+import json, sys
+try:
+    print(str(json.load(open(sys.argv[1], encoding="utf-8", errors="replace")).get("language_code") or "").strip().lower())
+except Exception:
+    pass
+' "$JSON_FILE" 2>/dev/null)
+        fi
+        rm -f "$TS" "$JSON_FILE"
+        case "$(normalize_lang_code "$DL")" in
+            yue) cantonese=$((cantonese+1)); answers=$((answers+1)) ;;
+            zh)  answers=$((answers+1)) ;;
+        esac
+    done
+    CHINESE_VOTES="${cantonese} of ${answers}"
+    [ "$answers" -ge 2 ] || return 0
+    if [ $((cantonese * 2)) -gt "$answers" ]; then CHINESE_KIND="yue"; else CHINESE_KIND="zh"; fi
+}
+
+# Sets SPOKEN_CHINESE to yue or zh for a video whose audio is Chinese. In
+# this order: the track's tag or title (pick_audio_track prints yue or cmn
+# for a track that says which), what an earlier run found out
+# (audio_languages.tsv: yue, or cmn for Mandarin), and then the speech
+# service's answer for five samples, which is remembered. When nothing says:
+# zh, as Chinese has always been filed.
+tell_chinese_apart() {
+    local video="$1" audio_map="$2" raw_tag="$3"
+    SPOKEN_CHINESE="zh"
+    cantonese_route || return 0
+    case "$raw_tag" in
+        yue) SPOKEN_CHINESE="yue"; log "  Chinese: the audio track is marked Cantonese."; return 0 ;;
+        cmn) log "  Chinese: the audio track is marked Mandarin."; return 0 ;;
+    esac
+    case "$(heard_audio_language "$video")" in
+        yue) SPOKEN_CHINESE="yue"; log "  Chinese: Cantonese, as an earlier run heard."; return 0 ;;
+        cmn) return 0 ;;
+    esac
+    which_chinese "$video" "$audio_map"
+    case "$CHINESE_KIND" in
+        yue)
+            SPOKEN_CHINESE="yue"
+            remember_audio_language "$video" yue
+            log "  Chinese: Cantonese was heard in ${CHINESE_VOTES} samples; it is written down as Cantonese."
+            ;;
+        zh)
+            remember_audio_language "$video" cmn
+            log "  Chinese: Mandarin (Cantonese was heard in ${CHINESE_VOTES} samples)."
+            ;;
+        *)
+            log "  Chinese: the speech service did not say whether this is Mandarin or Cantonese (${CHINESE_VOTES} samples); it is written down as Chinese."
+            ;;
+    esac
 }
 
 # --- A LANGUAGE CHECK THAT GOT NO ANSWER ---
@@ -757,7 +861,7 @@ process_video() {
                 # (It used to be transcribed again each night, over the
                 # subtitle that was already there.)
                 remember_audio_language "$VIDEO_FILE" "$HEARD"
-                if has_subtitle_in "${DIR_PATH}/${BASENAME_NO_EXT}" "$HEARD"; then
+                if has_subtitle_for_audio "${DIR_PATH}/${BASENAME_NO_EXT}" "$HEARD"; then
                     log "SKIP: ${BASENAME_WITH_EXT} already has a ${HEARD} subtitle beside it; its untagged audio is ${HEARD}, remembered for later runs."
                     rm -f "$FAILED_MARKER_FILE"
                     SKIPPED_EXISTING=$((SKIPPED_EXISTING+1)); return
@@ -766,6 +870,13 @@ process_video() {
                 log "Verdict: ENGLISH"
             fi
         fi
+    fi
+
+    # Chinese: Mandarin or Cantonese? Cantonese goes to its own speech model
+    # and becomes Title.yue.srt (see CHINESE: MANDARIN OR CANTONESE above).
+    if [ "$PROCESSING_MODE" = "FOREIGN" ] && chinese_family "$DETECTED_FOREIGN_LANG"; then
+        tell_chinese_apart "$VIDEO_FILE" "$AUDIO_MAP" "$AUDIO_TAG"
+        DETECTED_FOREIGN_LANG="$SPOKEN_CHINESE"
     fi
 
     # --- EXTRACT AUDIO ---
@@ -1039,6 +1150,7 @@ BATCH=()
 OUT_OF_TIME=0
 ASR_ROUTE_LIST=""        # "en=cohere zh=qwen": the router's own account of its routes
 ASR_ROUTES_READ=""       # 1 once the router has been asked
+ASR_NAMES_LANGUAGE=""    # "qwen whisper": the models it lets name a language, when told a hint
 
 # Prints the speech model a request in language LANG ("" when none is given)
 # is answered by: "whisper", unless the router has another model for it.
@@ -1053,18 +1165,24 @@ asr_model_for() {
 # Asks the router which model each language goes to. A plain Whisper service,
 # with one model for everything, has no such answer.
 read_asr_routes() {
+    local answer
     ASR_ROUTES_READ=1
-    ASR_ROUTE_LIST=$(curl -s --connect-timeout 5 --max-time 20 "${WHISPER_API_URL%/asr}/health" 2>/dev/null \
+    answer=$(curl -s --connect-timeout 5 --max-time 20 "${WHISPER_API_URL%/asr}/health" 2>/dev/null \
         | python3 -c '
 import json, re, sys
 try:
-    routes = json.load(sys.stdin).get("routes")
+    health = json.load(sys.stdin)
+    routes, names = health.get("routes"), health.get("names_language")
 except Exception:
-    routes = None
-if isinstance(routes, dict):
-    print(" ".join(f"{language}={model}" for language, model in sorted(routes.items())
-                   if re.fullmatch(r"[a-z]{2,3}", str(language)) and re.fullmatch(r"[a-z][a-z0-9_-]{0,19}", str(model))))
-' 2>/dev/null) || ASR_ROUTE_LIST=""
+    routes = names = None
+model = re.compile(r"[a-z][a-z0-9_-]{0,19}")
+print(" ".join(f"{language}={engine}" for language, engine in sorted(routes.items())
+               if re.fullmatch(r"[a-z]{2,3}", str(language)) and model.fullmatch(str(engine)))
+      if isinstance(routes, dict) else "")
+print(" ".join(str(name) for name in names if model.fullmatch(str(name))) if isinstance(names, list) else "")
+' 2>/dev/null) || answer=""
+    ASR_ROUTE_LIST=$(printf '%s\n' "$answer" | sed -n 1p)
+    ASR_NAMES_LANGUAGE=$(printf '%s\n' "$answer" | sed -n 2p)
 }
 
 # Prints the language VIDEO will be transcribed in, as far as that is known
@@ -1084,6 +1202,8 @@ planned_language() {
         [ -n "$lang" ] || lang=$(normalize_lang_code "$(heard_audio_language "$video")")
         [ "$lang" = "-" ] && lang="en"
     fi
+    # Cantonese is asked for as Chinese where it cannot be told apart.
+    if [ "$lang" = "yue" ] && ! cantonese_route; then lang="zh"; fi
     echo "${lang:-?}"
 }
 
@@ -1134,7 +1254,7 @@ listen_to() {
         log "  Heard: [${PROFILE_LANG}]"
         if [ "$PROFILE_LANG" != "en" ]; then
             remember_audio_language "$video" "$PROFILE_LANG"
-            if has_subtitle_in "${video%.*}" "$PROFILE_LANG"; then
+            if has_subtitle_for_audio "${video%.*}" "$PROFILE_LANG"; then
                 log "SKIP: ${video##*/} already has a ${PROFILE_LANG} subtitle beside it; its untagged audio is ${PROFILE_LANG}, remembered for later runs."
             fi
         fi

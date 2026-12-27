@@ -74,8 +74,20 @@ def test_a_code_that_names_its_script_keeps_it(tmp_path):
         for tag in ("zh-CN", "zh-SG", "zh-Hans"):
             assert cs.script_for(tag) == "simplified"
         assert cs.script_for("zh-Latn") == ""
-        for other in ("en", "es-MX", "ja", "yue", ""):
+        for other in ("en", "es-MX", "ja", ""):
             assert cs.script_for(other) == ""
+
+
+def test_a_cantonese_transcript_is_written_in_the_characters_chosen_for_chinese(tmp_path):
+    with env(tmp_path):
+        os.environ.pop("CHINESE_SCRIPT", None)
+        assert cs.script_for("yue") == "traditional"
+        save(tmp_path, chinese_script="simplified")
+        assert cs.script_for("yue") == "simplified" and cs.script_for("YUE") == "simplified"
+    with env(tmp_path, TARGET_LANGUAGES="es-MX"):
+        os.environ.pop("CHINESE_SCRIPT", None)
+        save(tmp_path, chinese_script="simplified")
+        assert cs.script_for("yue") == ""                # nobody chose: left as the speech model wrote it
 
 
 def test_a_damaged_settings_file_is_read_as_no_choice(tmp_path):

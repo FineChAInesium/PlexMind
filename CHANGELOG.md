@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+- **Cantonese audio gets a Chinese subtitle written the way Chinese subtitles are.** Until now Cantonese was asked of the speech model as Chinese and what came back was filed as the Chinese subtitle: Cantonese as it is spoken, with words of its own (`嘅`, `唔`, `喺`). With the speech router it is now a language of its own, in two steps. [More](docs/CONFIGURATION.md#cantonese)
+  - **Transcription** asks Qwen for Cantonese and saves the transcript as `Title.yue.srt`.
+  - **Translation** rewrites that transcript as standard written Chinese, `Title.zh.srt`: one line for each line, with the same timing, in the characters you chose (Traditional by default). The local model, a cloud AI or the agent does it, whichever translation is set to, while `zh` is one of the translation languages. Chinese for that video comes from the Cantonese transcript, not from an English subtitle of it.
+  - **Which Chinese it is.** A track tagged `yue` is Cantonese, and so is a Chinese or untagged track whose title says so (`Cantonese`, `粵語`, `廣東話`); a title that says Mandarin (`國語`, `普通話`) settles it the other way. For any other Chinese track, Qwen names the language of five 30-second samples, and it is Cantonese when more than half of the answers say so. The answer is kept, so a video is listened to once.
+  - Without the router, with a router image built before this release, with Cantonese routed to Whisper, or with `CANTONESE_AUDIO=0`, Cantonese is transcribed as Chinese as before.
+  - A video that already has a Chinese or a Cantonese subtitle beside it counts as transcribed: transcripts already made are not made again. A video with an English subtitle inside gets no transcript, as before.
+  - In Plex such a video has two subtitles: the Cantonese transcript and the written Chinese one.
+  - Tested with stand-ins for the speech model and the translator, on made-up lines. Not measured on Cantonese audio.
+- The router's `/detect-language` takes `hint`. With `hint=zh` the model Chinese is routed to names the language, and the answer says which model it was (`engine`). Without a hint Whisper names it, as before. `/health` lists the models that can be asked this way (`names_language`), and PlexMind tells Cantonese apart only when it is there. If you use the router, build its image again: `docker compose --profile asr build asr`, then `docker compose --profile asr create asr`.
+
 ## v1.0.26 - 2026-12-27
 
 - **Chinese and Japanese lines stay as the speech model cut them.** After the speech model answers, PlexMind rebuilds the lines one sentence each. That step knew a sentence end only as a full stop followed by a capital from A to Z, so in Chinese and Japanese it found none: it joined the lines of a whole stretch of speech with spaces, and the readability step then cut the result by length. In 16 Chinese transcripts of one library, made through the speech router, 1,215 of 8,046 lines were longer than the 22 characters the router cuts Chinese at (up to 83), 375 stayed up for more than 7 seconds, and 2,180 had a space between two characters.
