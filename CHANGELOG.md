@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v1.0.28 - 2026-12-27
 
 - **Re-time all reported no longer listens again to videos the job has already dealt with.** The sync check's verdict for a subtitle stays on record until the check looks at that file again. So a subtitle the re-time job had refused, left alone, found in step or just re-timed was still "reported", and the button queued its whole video for another pass of the speech model that would end the same way.
   - Such a video is now left out until the video or a subtitle beside it changes: another download, a new translation, a file added or removed. The dashboard and the command line say how many were left out.
