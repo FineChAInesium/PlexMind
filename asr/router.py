@@ -11,9 +11,13 @@ import time
 
 ENGINES = ("cohere", "qwen", "whisper")
 
-# What was measured on the user's own files: Cohere Transcribe 2 for English,
-# Qwen3-ASR for Chinese. Everything else stays with Whisper until it is checked.
-DEFAULT_ROUTES = "en=cohere,zh=qwen"
+# Measured on real videos: Cohere Transcribe 2 for English and (one episode)
+# Japanese, Qwen3-ASR for Chinese. The other languages Cohere takes, and
+# Cantonese on Qwen, go by the per-language error rates their makers
+# published against Whisper (docs/CONFIGURATION.md, Speech router): each has
+# the lower one. A language not named here stays with Whisper.
+DEFAULT_ROUTES = ("en=cohere,zh=qwen,yue=qwen,ar=cohere,de=cohere,el=cohere,es=cohere,fr=cohere,it=cohere,"
+                  "ja=cohere,ko=cohere,nl=cohere,pl=cohere,pt=cohere,vi=cohere")
 
 # Languages each engine can be given. Qwen's list is its aligner's, because a
 # subtitle needs the times.
@@ -51,11 +55,16 @@ def base_language(language: str | None) -> str:
 
 
 def parse_routes(spec: str | None) -> tuple[dict, list[str]]:
-    """({language: engine}, notes on entries that were left out)."""
+    """({language: engine}, notes on entries that were left out). A setting
+    takes the place of the whole default table; the entry "default" stands for
+    that table, so "default,zh=whisper" changes one language of it."""
     routes, notes = {}, []
     for entry in (spec if spec is not None else DEFAULT_ROUTES).replace(";", ",").split(","):
         entry = entry.strip()
         if not entry:
+            continue
+        if entry.lower() == "default":
+            routes.update(parse_routes(None)[0])
             continue
         language, _, engine = entry.partition("=")
         language, engine = base_language(language), engine.strip().lower()

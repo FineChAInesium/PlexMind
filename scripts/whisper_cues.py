@@ -10,7 +10,14 @@ formatter.
       lines from the text instead: join continuous speech, cut it at sentence
       ends, and give each sentence the part of the time its share of the text
       takes. Speakers change at a sentence end or a pause almost always, so
-      this separates most conversations. Prints how many lines changed.
+      this separates most conversations. A line in a script written without
+      spaces (Chinese, Japanese, Thai) stays as the speech model cut it.
+      Prints how many stretches of speech were rebuilt.
+
+  whisper_cues.py marks SRT
+      A speech model can fall into a loop and write one mark hundreds of
+      times. Take every run of ten or more marks out of its line, and drop a
+      line that has no letter or digit left. Prints how many lines changed.
 
   whisper_cues.py foreign SRT VIDEO AUDIO_MAP WHISPER_URL
       An English transcript of an English dub can keep lines spoken in
@@ -32,6 +39,7 @@ import json
 import re
 import subprocess
 import sys
+import unicodedata
 import urllib.request
 import uuid
 
@@ -74,13 +82,31 @@ def render(cues: list[dict]) -> str:
 
 # --- sentences ---------------------------------------------------------------
 
-_END = re.compile(r"""([.?!…♪]+["'”’)\]]*)\s+(?=[-"'“‘(¿¡♪]*[A-Z0-9ÁÉÍÓÚÑ¿¡])""")
+_END = re.compile(r"""([.?!…♪؟।]+["'”’)\]»]*)\s+""")
+_OPENERS = "-\"'“‘(«♪"
+
+
+def _begins_sentence(rest: str) -> bool:
+    """Whether REST reads like the start of a sentence: after any quote marks
+    comes a capital letter, a digit, or a letter of a script that has no
+    capitals (Arabic, Korean, Hindi). A small letter goes on with the sentence
+    before it ("etc. and so on"). The rule used to know A to Z and the Spanish
+    capitals only, so in every other script a whole stretch of speech was one
+    sentence."""
+    for ch in rest:
+        if ch in "¿¡":
+            return True
+        if ch not in _OPENERS:
+            return ch.isdigit() or (ch.isalpha() and not ch.islower())
+    return False
 
 
 def sentences(text: str) -> list[tuple[int, int]]:
     """(start, end) character spans of the sentences in TEXT."""
     spans, begin = [], 0
     for match in _END.finditer(text):
+        if not _begins_sentence(text[match.end():]):
+            continue
         word = re.findall(r"([A-Za-z]+)\.$", text[begin:match.end(1)])
         if word and word[-1].lower() in ABBREVIATIONS:
             continue  # "Dr. Cox" is one sentence
@@ -91,14 +117,37 @@ def sentences(text: str) -> list[tuple[int, int]]:
     return [(a, b) for a, b in spans if text[a:b].strip()]
 
 
+# Scripts written without spaces between words: Thai and Lao, Burmese, Khmer,
+# Japanese kana, Chinese characters.
+_NO_SPACE = re.compile("[\u0e00-\u0eff\u1000-\u109f\u1780-\u17ff\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff"
+                       "\uf900-\ufaff\uff66-\uff9f\U00020000-\U0002fa1f]")
+
+
+def no_space(text: str) -> bool:
+    """True for a line in a script written without spaces: half its letters
+    or more are of such a script."""
+    letters = [ch for ch in text if ch.isalpha()]
+    return bool(letters) and 2 * sum(1 for ch in letters if _NO_SPACE.match(ch)) >= len(letters)
+
+
 def resegment(cues: list[dict]) -> tuple[list[dict], int]:
-    """Cut continuous speech at sentence ends instead of Whisper's cut points."""
+    """Cut continuous speech at sentence ends instead of Whisper's cut points.
+
+    A line in a script written without spaces stays as it is. Joining such
+    lines with a space and looking for ". Capital" found no sentence end in
+    them, so a whole stretch of Chinese or Japanese became one line, which
+    the readability step then cut by length: lines of 80 characters with
+    spaces inside them, on screen for 15 seconds. The speech model's own
+    lines are short and timed to the words."""
     out, changed, i = [], 0, 0
-    styled = lambda cue: "{\\" in cue["text"] or "<" in cue["text"]   # watermark, positioned or styled lines
+    kept = set()             # lines passed on as they came: their times are not touched either
+    # Watermark, positioned or styled lines, and lines written without spaces.
+    styled = lambda cue: "{\\" in cue["text"] or "<" in cue["text"] or no_space(cue["text"])
     while i < len(cues):
         stretch = [cues[i]]
         if styled(cues[i]):
             out.append(dict(cues[i]))
+            kept.add(id(out[-1]))
             i += 1
             continue
         while i + 1 < len(cues) and not styled(cues[i + 1]) and cues[i + 1]["start"] - stretch[-1]["end"] <= GAP:
@@ -126,8 +175,59 @@ def resegment(cues: list[dict]) -> tuple[list[dict], int]:
         out.extend(p for p in pieces if p["text"])
     # Keep a hair of space between neighbours so no two lines overlap.
     for a, b in zip(out, out[1:]):
-        if b["start"] - a["end"] < 0.04:
+        if id(a) not in kept and b["start"] - a["end"] < 0.04:
             a["end"] = max(a["start"] + 0.2, b["start"] - 0.04)
+    return out, changed
+
+
+# --- one mark hundreds of times -------------------------------------------------
+
+MARK_RUN = 10             # this many marks in a row are not something a person wrote
+
+
+def _mark(ch: str) -> bool:
+    """Punctuation or a symbol: not a letter, a digit, a space, or a sign that
+    belongs to the letter before it (Thai and Hindi vowel signs)."""
+    return not (ch.isalnum() or ch.isspace() or unicodedata.category(ch).startswith("M"))
+
+
+def without_mark_runs(text: str) -> str:
+    """TEXT without its runs of MARK_RUN or more marks (spaces between the
+    marks do not end a run). A speech model can fall into a loop: one line of
+    a Japanese episode was two characters and then "》《" 250 times, shown
+    for a third of a second. Six dots or "?!?!" are left alone."""
+    out, i, found = [], 0, False
+    while i < len(text):
+        if not _mark(text[i]):
+            out.append(text[i])
+            i += 1
+            continue
+        j, last, count = i, i, 0
+        while j < len(text) and (_mark(text[j]) or text[j].isspace()):
+            if _mark(text[j]):
+                count, last = count + 1, j
+            j += 1
+        if count >= MARK_RUN:
+            found = True
+            out.append("" if no_space(text) else " ")
+        else:
+            out.append(text[i:last + 1])
+        i = last + 1
+    return re.sub(r"\s+", " ", "".join(out)).strip() if found else text
+
+
+def drop_mark_runs(cues: list[dict]) -> tuple[list[dict], int]:
+    """The cues without their runs of marks; a line with no letter or digit
+    left is dropped. Returns the cues and how many lines changed."""
+    out, changed = [], 0
+    for cue in cues:
+        text = without_mark_runs(cue["text"])
+        if text == cue["text"]:
+            out.append(cue)
+            continue
+        changed += 1
+        if any(ch.isalnum() for ch in text):
+            out.append({**cue, "text": text})
     return out, changed
 
 
@@ -261,6 +361,15 @@ def main(argv: list[str]) -> int:
             with open(argv[2], "w", encoding="utf-8") as handle:
                 handle.write(render(new))
         print(changed)
+        return 0
+    if len(argv) == 3 and argv[1] == "marks":
+        with open(argv[2], encoding="utf-8", errors="replace") as handle:
+            cues = parse(handle.read())
+        new, changed = drop_mark_runs(cues)
+        if changed and new:
+            with open(argv[2], "w", encoding="utf-8") as handle:
+                handle.write(render(new))
+        print(changed if new else 0)
         return 0
     if len(argv) == 6 and argv[1] == "foreign":
         path, video, audio_map, url = argv[2:6]

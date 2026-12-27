@@ -37,4 +37,27 @@ The published figures are for English telephone calls and British broadcast TV, 
 
 ## With the speech router
 
-These figures are for Whisper, which PlexMind uses unless the optional speech router is switched on. What the router's two other models measured against Whisper, for English and for Chinese, is under [Speech router](CONFIGURATION.md#speech-router).
+These figures are for Whisper, which PlexMind uses unless the optional speech router is switched on. What the router's two other models measured against Whisper on real videos, for English, Japanese and Chinese, is under [Speech router](CONFIGURATION.md#speech-router).
+
+For the other languages the router sends to Cohere Transcribe 2 we have no videos to measure on. They go by the error rates Cohere published for each language on the FLEURS test set (read speech, so easier than a film; words wrong, or characters for Japanese, Korean and Chinese; lower is better):
+
+| Language | Cohere Transcribe 2 | Whisper large-v3-turbo | Qwen3-ASR 1.7B |
+|---|---|---|---|
+| Arabic | 3.2% | 5.7% | 9.0% |
+| Dutch | 3.5% | 5.1% | 6.9% |
+| English | 3.0% | 4.1% | 3.1% |
+| French | 2.7% | 4.2% | 4.1% |
+| German | 2.5% | 3.6% | 3.9% |
+| Greek | 4.1% | 9.5% | 27.0% |
+| Italian | 1.2% | 1.7% | 2.3% |
+| Japanese | 2.3% | 4.3% | 5.3% |
+| Korean | 2.3% | 2.7% | 2.7% |
+| Polish | 2.7% | 4.3% | 12.0% |
+| Portuguese | 2.6% | 3.3% | 3.7% |
+| Spanish | 2.1% | 2.6% | 2.7% |
+| Vietnamese | 3.1% | 5.2% | 5.6% |
+| Chinese | 6.8% | 8.0% | 7.4% |
+
+- These are the maker's own runs, from the [Cohere Transcribe 2 model card](https://huggingface.co/CohereLabs/cohere-transcribe-2.0). The same card says the model's word times were checked on English, French and Dutch only; our Japanese episode is the one check of them in another script.
+- Chinese stays with Qwen: that is the pair we measured on real episodes, and Cohere was not in that test.
+- Cantonese goes to Qwen by the [Qwen3-ASR report](https://arxiv.org/abs/2601.21337): 4.0% of characters wrong on FLEURS Cantonese against 9.2% for Whisper large-v3. The same report has Whisper ahead on the average of 30 languages (8.2% against 12.6%), which is why a language neither table shows Whisper losing stays with Whisper.

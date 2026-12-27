@@ -295,9 +295,10 @@ services:
 
   # ---------------------------------------------------------------------------
   # Speech router (optional) — answers like the Whisper service and picks the
-  # speech model by the language of the audio: English to Cohere Transcribe 2,
-  # Chinese to Qwen3-ASR, everything else to Whisper. The models are not in the
-  # image; see docs/CONFIGURATION.md, Speech router.
+  # speech model by the language of the audio: English and twelve more
+  # languages to Cohere Transcribe 2, Chinese to Qwen3-ASR, everything else to
+  # Whisper. The models are not in the image; see docs/CONFIGURATION.md,
+  # Speech router.
   #   docker compose --profile asr create asr     (PlexMind starts and stops it)
   #   then ASR_ROUTER=1 in .env and recreate plexmind
   # ---------------------------------------------------------------------------
@@ -319,7 +320,7 @@ services:
       - "${ASR_MODELS_DIR:-./data/asr-models}:/models:ro"
       - "${WHISPER_CACHE_DIR:-./data/whisper-cache}:/whisper-cache:ro"
     environment:
-      - ASR_ROUTES=${ASR_ROUTES:-en=cohere,zh=qwen}
+      - ASR_ROUTES=${ASR_ROUTES:-en=cohere,zh=qwen,yue=qwen,ar=cohere,de=cohere,el=cohere,es=cohere,fr=cohere,it=cohere,ja=cohere,ko=cohere,nl=cohere,pl=cohere,pt=cohere,vi=cohere}
       - ASR_WHISPER_MODEL=${WHISPER_MODEL:-turbo}
       - ASR_GPU_BUDGET_GB=${ASR_GPU_BUDGET_GB:-}
       - ASR_IDLE_SECONDS=${ASR_IDLE_SECONDS:-600}

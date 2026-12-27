@@ -11,7 +11,8 @@ from __future__ import annotations
 
 import os
 
-DEFAULT_ROUTES = "en=cohere,zh=qwen"
+DEFAULT_ROUTES = ("en=cohere,zh=qwen,yue=qwen,ar=cohere,de=cohere,el=cohere,es=cohere,fr=cohere,it=cohere,"
+                  "ja=cohere,ko=cohere,nl=cohere,pl=cohere,pt=cohere,vi=cohere")
 DEFAULT_WHISPER_MODEL = "turbo"
 
 SUPPORTED = {
@@ -42,6 +43,9 @@ def routes(spec: str | None) -> dict:
     language sent back to Whisper are not in it."""
     chosen = {}
     for entry in (spec if spec is not None else DEFAULT_ROUTES).replace(";", ",").split(","):
+        if entry.strip().lower() == "default":      # the default table, to change single languages of
+            chosen.update(routes(None))
+            continue
         language, _, engine = entry.strip().partition("=")
         language, engine = base_language(language), engine.strip().lower()
         if engine == "whisper":

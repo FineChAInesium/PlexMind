@@ -3,7 +3,7 @@
 The speech router: answers POST /asr the way the Whisper web service PlexMind
 calls does, and picks the speech model by the language of the request.
 
-  language routed to Cohere or Qwen (ASR_ROUTES, default en=cohere,zh=qwen)
+  language routed to Cohere or Qwen (ASR_ROUTES; default: router.DEFAULT_ROUTES)
       that engine transcribes, and lines.py makes subtitle lines from its words
   anything else: another language, no language (Whisper names it),
   task=translate (speech into English)

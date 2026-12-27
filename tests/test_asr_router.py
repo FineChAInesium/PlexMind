@@ -12,9 +12,14 @@ _spec.loader.exec_module(router)
 
 # --- which engine --------------------------------------------------------------
 
-def test_the_default_routes_are_english_to_cohere_and_chinese_to_qwen():
+def test_the_default_routes_are_cohere_for_its_languages_and_qwen_for_chinese():
     routes, notes = router.parse_routes(None)
-    assert routes == {"en": "cohere", "zh": "qwen"} and notes == []
+    assert notes == []
+    # Chinese stays with Qwen, which was measured on it; Cantonese joins it.
+    assert {language for language, engine in routes.items() if engine == "qwen"} == {"zh", "yue"}
+    # Every other language Cohere takes goes to Cohere.
+    assert {language for language, engine in routes.items() if engine == "cohere"} == router.SUPPORTED["cohere"] - {"zh"}
+    assert len(routes) == 15
 
 
 @pytest.mark.parametrize("task,language,engine", [
@@ -25,8 +30,12 @@ def test_the_default_routes_are_english_to_cohere_and_chinese_to_qwen():
     ("transcribe", "zh", "qwen"),
     ("transcribe", "zh-TW", "qwen"),
     ("transcribe", "chi", "qwen"),
-    ("transcribe", "fr", "whisper"),          # not routed: as before
-    ("transcribe", "ja", "whisper"),
+    ("transcribe", "yue", "qwen"),
+    ("transcribe", "fr", "cohere"),
+    ("transcribe", "ja", "cohere"),
+    ("transcribe", "ko", "cohere"),
+    ("transcribe", "ru", "whisper"),          # not routed: as before
+    ("transcribe", "th", "whisper"),
     ("transcribe", "", "whisper"),            # Whisper names the language
     ("transcribe", None, "whisper"),
     ("translate", "zh", "whisper"),           # only Whisper turns speech into English
@@ -51,8 +60,22 @@ def test_an_empty_setting_sends_everything_to_whisper():
 
 
 def test_a_route_back_to_whisper_removes_the_default():
-    routes, _ = router.parse_routes(router.DEFAULT_ROUTES + ",en=whisper")
-    assert routes == {"zh": "qwen"}
+    routes, _ = router.parse_routes(router.DEFAULT_ROUTES + ",en=whisper,ja=whisper")
+    assert "en" not in routes and "ja" not in routes
+    assert routes["zh"] == "qwen" and routes["fr"] == "cohere" and len(routes) == 13
+    # The two routes there were before Cohere got its other languages.
+    assert router.parse_routes("en=cohere,zh=qwen")[0] == {"en": "cohere", "zh": "qwen"}
+
+
+def test_default_in_a_setting_stands_for_the_default_table():
+    default, _ = router.parse_routes(None)
+    assert router.parse_routes("default") == (default, [])
+    routes, notes = router.parse_routes("default, zh=whisper, yue=whisper, ru=qwen")
+    assert notes == [] and "zh" not in routes and "yue" not in routes and routes["ru"] == "qwen"
+    assert {k: v for k, v in routes.items() if k != "ru"} == {k: v for k, v in default.items() if k not in ("zh", "yue")}
+    # What comes later wins, so a route set before "default" is the table's again.
+    assert router.parse_routes("ja=qwen,default")[0]["ja"] == "cohere"
+    assert router.parse_routes("default,ja=qwen")[0]["ja"] == "qwen"
 
 
 def test_every_routable_qwen_language_has_the_name_qwen_wants():

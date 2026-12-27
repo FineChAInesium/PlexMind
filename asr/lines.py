@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import re
+import unicodedata
 
 # Written without spaces between words (Whisper's own list).
 NO_SPACE = {"ja", "zh", "yue", "th", "lo", "my"}
@@ -120,6 +121,37 @@ def _timed(words: list[dict]) -> list[tuple]:
     return out
 
 
+MARK_RUN = 10     # this many marks in a row are a model caught in a loop, not something that was said
+
+
+def _mark(ch: str) -> bool:
+    """Punctuation or a symbol: not a letter, a digit, a space, or a sign that
+    belongs to the letter before it (Thai and Hindi vowel signs)."""
+    return not (ch.isalnum() or ch.isspace() or unicodedata.category(ch).startswith("M"))
+
+
+def without_mark_runs(text: str, language: str = "en") -> str:
+    """TEXT without its runs of MARK_RUN or more marks (spaces between the
+    marks do not end a run). A model can fall into a loop: Cohere wrote two
+    characters of a Japanese sentence and then "》《" 250 times, and the run
+    went on screen with the word before it. Six dots or "?!?!" are left
+    alone, and so is the rest of the text."""
+    out, i = [], 0
+    while i < len(text):
+        if not _mark(text[i]):
+            out.append(text[i])
+            i += 1
+            continue
+        j, last, count = i, i, 0
+        while j < len(text) and (_mark(text[j]) or text[j].isspace()):
+            if _mark(text[j]):
+                count, last = count + 1, j
+            j += 1
+        out.append((" " if spaced(language) else "") if count >= MARK_RUN else text[i:last + 1])
+        i = last + 1
+    return "".join(out)
+
+
 def unplaced(text: str, words: list[dict], language: str = "en") -> tuple[int, int]:
     """(timed words that found no place in TEXT, timed words in all). A few
     are usual; many say the text and the times do not belong together."""
@@ -134,7 +166,8 @@ def attach(text: str, words: list[dict], language: str = "en") -> list[dict]:
     punctuation the model wrote around it. A word is looked for by its letters
     and digits (see _letters), so the marks inside it do not hide it. A word
     that is not in TEXT where it is expected gives its time to the word before
-    it; the text is never changed. Returns [{"text", "s", "e"}].
+    it. The text is not changed, but for a run of one mark written over and
+    over, which is left out (see without_mark_runs). Returns [{"text", "s", "e"}].
 
     A word that is missed must not cost the words after it: the place in the
     text is found again further on (see _further). Before, a word with a
@@ -143,8 +176,8 @@ def attach(text: str, words: list[dict], language: str = "en") -> list[dict]:
     place. In a film in Chinese and English the lines stopped after 37
     minutes, and the rest of the film's text ended up on the last word that
     was found."""
-    text = text or ""
-    spots = [i for i, ch in enumerate(text) if ch.isalnum()]     # where the text's letters and digits are
+    text = without_mark_runs(text or "", language)
+    spots =[i for i, ch in enumerate(text) if ch.isalnum()]     # where the text's letters and digits are
     letters = "".join(_low(text[i]) for i in spots)
     window = RULES[spaced(language)]["window"]
     timed = _timed(words)

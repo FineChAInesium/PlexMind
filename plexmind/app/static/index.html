@@ -1007,10 +1007,17 @@ function speechLanguageName(code) {
   try { return new Intl.DisplayNames(['en'], { type: 'language' }).of(code) || code; } catch { return code; }
 }
 
-// [language, model] pairs, the languages left to Whisper last; short names for the tile.
+// [languages, model] pairs, one for each model, what is left to Whisper last.
+// The tile gets short names, and a count in place of more than three languages.
 function speechRoutes(router, full) {
-  const pairs = Object.entries(router?.routes || {}).map(([code, engine]) =>
-    [speechLanguageName(code), (SPEECH_MODEL_NAMES[engine] || [engine, engine])[full ? 1 : 0]]);
+  const byModel = new Map();
+  for (const [code, engine] of Object.entries(router?.routes || {})) {
+    if (!byModel.has(engine)) byModel.set(engine, []);
+    byModel.get(engine).push(speechLanguageName(code));
+  }
+  const pairs = [...byModel].map(([engine, names]) =>
+    [full || names.length <= 3 ? names.sort().join(', ') : `${names.length} languages`,
+      (SPEECH_MODEL_NAMES[engine] || [engine, engine])[full ? 1 : 0]]);
   pairs.push(full ? ['Every other language', `Whisper ${router?.whisper_model || ''}`.trim()] : ['the rest', 'Whisper']);
   return pairs;
 }
@@ -1028,7 +1035,7 @@ function renderSpeechRouter(router) {
     name.className = 'text-slate-400';
     name.textContent = language;
     const value = document.createElement('span');
-    value.className = 'text-slate-200 text-right';
+    value.className = 'text-slate-200 text-right shrink-0';
     value.textContent = model;
     line.append(name, value);
     list.appendChild(line);

@@ -16,6 +16,7 @@ router = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(router)
 
 PAGE = (ROOT / "plexmind" / "app" / "static" / "index.html").read_text(encoding="utf-8")
+DEFAULT = router.parse_routes(None)[0]      # what the router does when ASR_ROUTES is not set
 
 
 # --- the same reading of ASR_ROUTES as the router's own ---------------------------
@@ -30,7 +31,8 @@ def test_the_tables_are_the_routers_own():
 @pytest.mark.parametrize("spec", [
     None, "", "en=cohere", "en=cohere,zh=qwen", "EN = Cohere ; zh-TW=qwen", "eng=cohere,chi=qwen",
     "en=cohere,zh=qwen,zh=whisper", "ja=qwen,ru=cohere", "en=parakeet,zh=qwen", "nonsense", "=cohere", "en=",
-    "yue=qwen,fr=cohere,en=whisper",
+    "yue=qwen,fr=cohere,en=whisper", "default", "default,zh=whisper,yue=whisper", "Default ; ru=qwen", "ja=qwen,default",
+    "default=cohere",
 ])
 def test_routes_are_read_as_the_router_reads_them(spec):
     assert speech_router.routes(spec) == router.parse_routes(spec)[0]
@@ -44,7 +46,8 @@ def test_it_is_on_for_the_values_the_supervisor_takes(value, on):
 
 
 def test_what_the_container_environment_says():
-    assert speech_router.describe() == {"routes": {"en": "cohere", "zh": "qwen"}, "whisper_model": "turbo", "running": []}
+    assert speech_router.describe() == {"routes": DEFAULT, "whisper_model": "turbo", "running": []}
+    assert DEFAULT["en"] == "cohere" and DEFAULT["ja"] == "cohere" and DEFAULT["zh"] == "qwen" and "ru" not in DEFAULT
     described = speech_router.describe(["PATH=/usr/bin", "ASR_ROUTES=en=cohere", "ASR_WHISPER_MODEL=large-v3"])
     assert described == {"routes": {"en": "cohere"}, "whisper_model": "large-v3", "running": []}
     # Every language sent back to Whisper: the router is on and routes nothing.
@@ -131,7 +134,7 @@ def test_while_it_runs_the_router_says_what_it_does():
 
 def test_a_router_that_does_not_answer_is_still_named():
     health = _speech_health({"http://broker.test/containers/plexmind-asr/json": _container("running", [])})
-    assert health["state"] == "starting" and health["router"]["routes"] == {"en": "cohere", "zh": "qwen"}
+    assert health["state"] == "starting" and health["router"]["routes"] == DEFAULT
     missing = _speech_health({"http://broker.test/containers/plexmind-asr/json": _Reply(404)})
     assert missing["state"] == "fault" and missing["router"] is not None
 
@@ -152,7 +155,7 @@ def test_transcription_may_start_with_the_router_on():
             patch.object(whisper_models, "discover", return_value=dict(inventory)):
         answer = asyncio.run(main.available_whisper_models())
     assert answer["ready_for_start"] is True and answer["actual_sidecar_model"] == "turbo"
-    assert answer["router"]["routes"] == {"en": "cohere", "zh": "qwen"}
+    assert answer["router"]["routes"] == DEFAULT
 
 
 # --- the page ---------------------------------------------------------------------
@@ -172,5 +175,9 @@ def test_settings_list_the_model_for_each_language_and_stay_hidden_otherwise():
     # Names from a container's settings are written as text, never as markup.
     assert "innerHTML" not in body and "textContent = model" in body
     assert PAGE.index('id="speech-router-row"') > PAGE.index('id="whisper-model-note"')
+    # One row for each model, not one for each of fifteen languages; the tile
+    # gives a count in place of a long list.
+    routes = PAGE[PAGE.index("function speechRoutes(router, full)"):start]
+    assert "byModel" in routes and "`${names.length} languages`" in routes
     # The demo has no router, so the public page shows Whisper as it did.
     assert "whisper: { state: 'standby' }" in PAGE

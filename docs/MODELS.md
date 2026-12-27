@@ -77,9 +77,10 @@ not among them.
 ## Other speech models: the speech router (optional)
 
 Whisper is one model for every language. The optional speech router keeps
-Whisper for most of them and hands two languages to models that did better on
-them in our tests: English to **Cohere Transcribe 2** and Chinese to
-**Qwen3-ASR 1.7B** with its aligner. PlexMind tells it the language of each
+Whisper for most of them and hands some to models that do better on them:
+English, Japanese and eleven more languages to **Cohere Transcribe 2** and
+Chinese to **Qwen3-ASR 1.7B** with its aligner (English, Japanese and Chinese
+by our own tests, the others by published figures). PlexMind tells it the language of each
 video's audio, so the choice is made per file with nothing to set. It is off
 unless you switch it on (`ASR_ROUTER=1`), needs a 12 GB GPU for the Chinese
 model, and reads its models from a folder you download them into.

@@ -867,8 +867,13 @@ process_video() {
     [ "$REM" -gt 0 ] && { log "  Hallucinations: -${REM}"; HALLUCINATIONS_CLEANED=$((HALLUCINATIONS_CLEANED + REM)); }
     detect_music_cues "$TEMP_OUTPUT_FILE" "strip" >/dev/null
     normalize_timestamps "$TEMP_OUTPUT_FILE" >/dev/null
+    # A speech model in a loop writes one mark hundreds of times: the run goes.
+    local MARK_RUNS
+    MARK_RUNS=$(python3 "$(script_helper whisper_cues.py)" marks "$TEMP_OUTPUT_FILE" 2>/dev/null); MARK_RUNS="${MARK_RUNS:-0}"
+    [ "$MARK_RUNS" -gt 0 ] 2>/dev/null && log "  Marks: took a run of repeated marks out of ${MARK_RUNS} line(s)"
     # One line per sentence instead of Whisper's cut points, so a conversation
-    # is not merged into one line.
+    # is not merged into one line. Lines in a script written without spaces
+    # (Chinese, Japanese) stay as the speech model cut them.
     local RESEGMENTED
     RESEGMENTED=$(python3 "$(script_helper whisper_cues.py)" resegment "$TEMP_OUTPUT_FILE" 2>/dev/null); RESEGMENTED="${RESEGMENTED:-0}"
     [ "$RESEGMENTED" -gt 0 ] 2>/dev/null && log "  Lines: rebuilt ${RESEGMENTED} stretch(es) of speech at sentence ends"

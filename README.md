@@ -73,7 +73,7 @@ All off until you switch them on. None of them changes the install above.
 
 - **Cloud AI.** Recommendations and translation can each go to any OpenAI-compatible API instead of your GPU. [Set up →](docs/CONFIGURATION.md#cloud-ai)
 - **Agent.** Subtitle files are translated whole by Google's Antigravity CLI on your own Antigravity plan, in a small companion container. It read more naturally than the local model in our tests. [Set up →](docs/CONFIGURATION.md#agent)
-- **Speech router.** A second container that picks the speech model by the language of the audio: Cohere Transcribe 2 for English, Qwen3-ASR for Chinese, Whisper for the rest. Fewer wrong words than Whisper alone in our tests. You build its image and download its models. [Set up →](docs/CONFIGURATION.md#speech-router)
+- **Speech router.** A second container that picks the speech model by the language of the audio: Cohere Transcribe 2 for English and twelve more languages, Qwen3-ASR for Chinese, Whisper for the rest. Fewer wrong words than Whisper alone in our tests. You build its image and download its models. [Set up →](docs/CONFIGURATION.md#speech-router)
 
 ## How accurate the transcripts are
 

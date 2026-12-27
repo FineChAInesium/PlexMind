@@ -85,9 +85,12 @@ class PackagingTests(unittest.TestCase):
         # No Docker socket, no media, none of PlexMind's data, no host port.
         for kept_out in ("docker.sock", "/media/", "./data:/app/data", "env_file", "ports:"):
             self.assertNotIn(kept_out, asr)
-        # Off unless switched on, and the default route table is the measured one.
+        # Off unless switched on, and the default route table is the router's own.
         self.assertIn("- ASR_ROUTER=${ASR_ROUTER:-0}", compose_service(compose, "plexmind", "ffmpeg"))
-        self.assertIn("- ASR_ROUTES=${ASR_ROUTES:-en=cohere,zh=qwen}", asr)
+        default = re.search(r'(?s)\nDEFAULT_ROUTES = \((.*?)\)\n', (ROOT / "asr" / "router.py").read_text(encoding="utf-8"))
+        default = "".join(re.findall(r'"([^"]*)"', default.group(1)))
+        self.assertTrue(default.startswith("en=cohere,zh=qwen,") and "ja=cohere" in default)
+        self.assertIn("- ASR_ROUTES=${ASR_ROUTES:-" + default + "}\n", asr)
 
     def test_unraid_template_is_the_whole_single_container(self):
         template = (ROOT / "templates" / "PlexMind.xml").read_text(encoding="utf-8")

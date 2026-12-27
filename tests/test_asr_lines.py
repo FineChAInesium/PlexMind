@@ -213,6 +213,27 @@ def test_punctuation_alone_makes_no_line():
     assert lines.build_lines("...", [], "en") == []
 
 
+def test_a_mark_written_hundreds_of_times_does_not_reach_a_line():
+    # A model in a loop: the end of a made-up Japanese sentence, a bracket
+    # pair 250 times, and the next sentence.
+    junk = "》《" * 248 + "》 《"
+    text = "今日は雨が降った" + junk + "明日は晴れるでしょう。"
+    out = lines.build_lines(text, chars("今日は雨が降った") + chars("明日は晴れるでしょう", start=3.0), "ja")
+    assert [s["text"] for s in out] == ["今日は雨が降った", "明日は晴れるでしょう"]
+    assert all(len(s["text"]) <= lines.RULES[False]["max_chars"] for s in out)
+    assert "》" not in json.dumps(out, ensure_ascii=False)          # nor the words of the JSON answer
+    # With spaces between words, a space takes the run's place.
+    text = "Well" + "!?" * 6 + " okay then."
+    assert [s["text"] for s in lines.build_lines(text, timed("Well okay then."), "en")] == ["Well okay then."]
+
+
+def test_marks_people_write_are_left_in_the_text():
+    for text in ("Wait...... what?!?!", "No!!!!!!!!!", "ない・・・・ 《", "— — — hello", "ที่นี่ที่ไหนครับ"):
+        assert lines.without_mark_runs(text, "en") == text
+    assert lines.without_mark_runs("a" + "." * 10 + "b", "en") == "a b"
+    assert lines.without_mark_runs("前" + "。" * 10 + "后", "zh") == "前后"
+
+
 # --- how long a line stays up --------------------------------------------------
 
 def test_a_line_lingers_but_never_into_the_next():
