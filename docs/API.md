@@ -33,7 +33,7 @@ docker exec plexmind cat /app/data/secrets.json
 | `/api/scripts/{job}/status`, `/log`, `/start`, `/stop` | GET/POST | Transcription, translation, maintenance and subtitle re-time (`retime`) jobs. |
 | `/api/subtitle-sync`, `/settings` | GET/POST | Results of the subtitle sync check; set it to fix, report or off. |
 | `/api/subtitle-retime` | GET | The re-time queue and what re-timing did with each subtitle. |
-| `/api/subtitle-retime/queue` | POST/DELETE | Queue videos for the `retime` job: `{"files": [video or subtitle paths]}` or `{"reported": true}` for everything the sync check found out of step. DELETE empties the queue. Start the job with `/api/scripts/retime/start`. |
+| `/api/subtitle-retime/queue` | POST/DELETE | Queue videos for the `retime` job: `{"files": [video or subtitle paths]}` or `{"reported": true}` for everything the sync check found out of step. Of the latter, a video the job has already dealt with is left out until the video or a subtitle beside it changes: the answer counts them in `left_out`, and `"again": true` queues them too. DELETE empties the queue. Start the job with `/api/scripts/retime/start`. |
 | `/api/maintenance/report` | GET | Latest maintenance audit report. |
 | `/webhook?webhook_secret=...` | POST | Plex webhook (LAN only). |
 

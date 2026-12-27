@@ -9,7 +9,7 @@
 #
 # Videos are queued from the dashboard's Subtitle sync panel, or with
 #   python3 subtitle_retime.py queue PATH [PATH ...]
-#   python3 subtitle_retime.py queue --reported
+#   python3 subtitle_retime.py queue --reported    (--again: also what the job has dealt with)
 #
 # Requires: lib.sh, python3, ffmpeg, a Whisper service with word timestamps
 # ==============================================================================

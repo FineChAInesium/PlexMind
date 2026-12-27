@@ -1366,28 +1366,32 @@ def subtitle_retime_status():
 class SubtitleRetimeRequest(BaseModel):
     files: list[str] = Field(default_factory=list, max_length=200)
     reported: bool = False
+    again: bool = False
 
 
 @app.post("/api/subtitle-retime/queue", dependencies=[Depends(_require_key)])
 def subtitle_retime_queue(request: SubtitleRetimeRequest):
     """Queue videos for the retime job: by video or subtitle path, or everything
-    the sync check found out of step. The job itself is started like any other
-    script job (/api/scripts/retime/start)."""
+    the sync check found out of step. Of the latter, a video the job has
+    already dealt with is left out until something beside it changes
+    (`left_out` counts them; `again` queues them too). A video named by path
+    is always queued. The job itself is started like any other script job
+    (/api/scripts/retime/start)."""
     module = _script_module("subtitle_retime")
-    videos = module.reported_videos() if request.reported else []
+    videos, left_out = module.reported(again=request.again) if request.reported else ([], 0)
     for raw in request.files:
         path = Path(raw)
         video = module.video_for(path) if module.inside_library(path) else None
         if video is None:
             raise HTTPException(status_code=422, detail=f"Not a video or subtitle in the library: {path.name}")
         videos.append(str(video))
-    if not videos:
+    if not videos and not left_out:
         raise HTTPException(status_code=422, detail="Nothing to queue")
     try:
-        added = module.enqueue(videos)
+        added = module.enqueue(videos) if videos else 0
     except (OSError, TimeoutError) as exc:
         raise HTTPException(status_code=500, detail="Could not save the queue") from exc
-    return {**module.summary(), "added": added}
+    return {**module.summary(), "added": added, "left_out": left_out}
 
 
 @app.delete("/api/subtitle-retime/queue", dependencies=[Depends(_require_key)])

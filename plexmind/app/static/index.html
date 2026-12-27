@@ -3245,11 +3245,13 @@ async function refreshScriptLog(job, logEl) {
       throw new Error(typeof payload?.detail === 'string' ? payload.detail : `HTTP ${res.status}`);
     }
     const data = await res.json();
+    const leftOut = data.left_out ? ` ${data.left_out} video(s) left out: the job has already dealt with their subtitles and nothing beside them has changed since. Re-time on a row tries one again.` : '';
+    if (!data.queue.length) { toast(`Nothing to re-time.${leftOut}`, 'info'); loadSubtitleRetime(); return; }
     const start = await apiFetch(`${API_BASE}/api/scripts/retime/start`, {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ run_now: true, max_runtime_minutes: 0 }), signal: AbortSignal.timeout(10000) });
     // 409: the job is already running, and takes what was just queued.
-    if (start.ok || start.status === 409) toast(`${data.queue.length} video(s) queued for re-timing. Results appear on the Re-timed tab.`, 'success');
+    if (start.ok || start.status === 409) toast(`${data.queue.length} video(s) queued for re-timing.${leftOut} Results appear on the Re-timed tab.`, 'success');
     else toast(`Queued, but the job did not start (HTTP ${start.status}). Press Re-time again later.`, 'error');
     loadSubtitleRetime();
     fetchJobStates();
@@ -3263,7 +3265,7 @@ async function refreshScriptLog(job, logEl) {
     finally { button.disabled = false; }
   });
   document.getElementById('retime-reported').onclick = withLoading(document.getElementById('retime-reported'), async () => {
-    if (!confirm('Re-time every subtitle the check found shifted, drifting or made for another cut? The speech model listens to each whole video, and the originals are copied to quarantine first.')) return;
+    if (!confirm('Re-time every subtitle the check found shifted, drifting or made for another cut? The speech model listens to each whole video, and the originals are copied to quarantine first. Videos it has already dealt with are left out until something beside them changes.')) return;
     await queueRetime({ reported: true });
   });
   document.getElementById('retime-clear').onclick = withLoading(document.getElementById('retime-clear'), async () => {

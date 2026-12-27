@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- **Re-time all reported no longer listens again to videos the job has already dealt with.** The sync check's verdict for a subtitle stays on record until the check looks at that file again. So a subtitle the re-time job had refused, left alone, found in step or just re-timed was still "reported", and the button queued its whole video for another pass of the speech model that would end the same way.
+  - Such a video is now left out until the video or a subtitle beside it changes: another download, a new translation, a file added or removed. The dashboard and the command line say how many were left out.
+  - **Re-time** on a single row still queues that video, whatever happened before. `subtitle_retime.py queue --reported --again` queues everything the check reported, as before (API: `"again": true`).
+  - A video whose last try ended in an error is not left out, and stays in the queue as before.
+  - Results written before this release hold no record of what sat beside the video. For those, the job goes by when the files were last written.
+  - On one library, after a run over 462 videos, the button would have queued 414 videos again. With this it queues 5: the ones with a reported subtitle the job has no result for.
+
 ## v1.0.27 - 2026-12-27
 
 - **Cantonese audio gets a Chinese subtitle written the way Chinese subtitles are.** Until now Cantonese was asked of the speech model as Chinese and what came back was filed as the Chinese subtitle: Cantonese as it is spoken, with words of its own (`嘅`, `唔`, `喺`). With the speech router it is now a language of its own, in two steps. [More](docs/CONFIGURATION.md#cantonese)

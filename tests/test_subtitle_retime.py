@@ -506,6 +506,134 @@ def test_the_queue_takes_videos_their_subtitles_and_what_the_sync_check_reported
     assert not list(library["data"].glob("*.lock"))   # the queue lock is always released
 
 
+def check_reports(library, *tags):
+    (library["data"] / "subtitle_sync.json").write_text(json.dumps({"subtitles": {
+        str(library["sub"](tag)): {"verdict": "different_cut", "video": str(library["video"])} for tag in tags}}))
+
+
+def results_by_tag():
+    return {Path(r["file"]).name.split(".", 1)[1]: r["result"] for r in retime.summary()["results"]}
+
+
+def test_what_the_job_has_dealt_with_is_not_queued_again_until_something_beside_the_video_changes(library):
+    video = str(library["video"])
+    check_reports(library, "en", "es", "en.hi")
+    assert retime.reported() == ([video], 0)          # nothing on record yet
+    retime.enqueue([video])
+    assert retime.run(None) == 0
+    assert results_by_tag() == {"en.srt": "retimed", "zh.srt": "retimed", "es.srt": "no_audio", "en.hi.srt": "in_step"}
+    # Re-timed, left alone, found in step: the check's verdicts are older than the job's.
+    assert retime.reported() == ([], 1) and retime.reported_videos() == []
+    assert retime.reported(again=True) == ([video], 0) and retime.reported_videos(again=True) == [video]
+
+    # Another download takes a subtitle's place: listen again, and the answer is kept anew.
+    library["sub"]("es").write_text(srt(library["truth"][:50]), encoding="utf-8", newline="\n")
+    assert retime.reported() == ([video], 0)
+    retime.enqueue([video])
+    assert retime.run(None) == 0
+    assert retime.reported() == ([], 1)
+    # A subtitle that was not there before.
+    library["sub"]("fr").write_text(srt(library["truth"]), encoding="utf-8", newline="\n")
+    assert retime.reported() == ([video], 0)
+    library["sub"]("fr").unlink()
+    assert retime.reported() == ([], 1)
+    # Another copy of the video.
+    library["video"].write_bytes(b"another cut")
+    assert retime.reported() == ([video], 0)
+
+
+def test_a_refused_subtitle_is_not_listened_to_again_for_the_same_answer(library):
+    video = str(library["video"])
+    library["listened"].return_value = (heard(episode(prefix="other")), True)
+    check_reports(library, "en", "es")
+    retime.enqueue([video])
+    assert retime.run(None) == 0
+    assert results_by_tag()["en.srt"] == "refused" and results_by_tag()["es.srt"] == "no_audio"
+    library["listened"].reset_mock()
+    assert retime.reported() == ([], 1)
+    assert retime.main(["subtitle_retime.py", "queue", "--reported"]) == 0 and retime.pending() == []
+    library["listened"].assert_not_called()
+
+
+def test_a_video_is_still_queued_when_one_of_its_reported_subtitles_is_not_dealt_with(library):
+    video = str(library["video"])
+    check_reports(library, "en", "es")
+    # An error is not an answer: the video stays in the queue, and is reported again once the queue is cleared.
+    retime.enqueue([video])
+    with patch.object(retime, "process_video", side_effect=OSError("boom")):
+        assert retime.run(None) == 2
+    retime.dequeue()
+    assert retime.reported() == ([video], 0)
+    retime.enqueue([video])
+    assert retime.run(None) == 0 and retime.reported() == ([], 1)
+    # One of the two has no result on record.
+    state = json.loads(retime.state_file().read_text(encoding="utf-8"))
+    del state["results"][str(library["sub"]("es"))]
+    retime.state_file().write_text(json.dumps(state), encoding="utf-8")
+    assert retime.reported() == ([video], 0)
+    # A record that cannot be read as one.
+    state["results"][str(library["sub"]("es"))] = "refused"
+    retime.state_file().write_text(json.dumps(state), encoding="utf-8")
+    assert retime.reported() == ([video], 0)
+
+
+def test_results_from_before_this_was_kept_go_by_when_the_files_were_written(library):
+    video = str(library["video"])
+    check_reports(library, "en", "es")
+    retime.enqueue([video])
+    assert retime.run(None) == 0
+    state = json.loads(retime.state_file().read_text(encoding="utf-8"))
+    assert all(len(record.pop("beside")) == 16 for record in state["results"].values())
+    retime.state_file().write_text(json.dumps(state), encoding="utf-8")
+    assert retime.reported() == ([], 1)              # nothing written since the job looked
+    later = time.time() + 60
+    os.utime(library["sub"]("zh"), (later, later))   # a subtitle the check did not report, written since
+    assert retime.reported() == ([video], 0)
+    for record in state["results"].values():
+        record.pop("at")
+    retime.state_file().write_text(json.dumps(state), encoding="utf-8")
+    assert retime.reported() == ([video], 0)         # no time on record: listen
+
+
+def test_the_command_line_says_what_it_left_out(library, capsys):
+    check_reports(library, "en", "es")
+    retime.enqueue([str(library["video"])])
+    assert retime.run(None) == 0
+    capsys.readouterr()
+    assert retime.main(["subtitle_retime.py", "queue", "--reported"]) == 0
+    said = capsys.readouterr().out
+    assert "1 video(s) left out: the job has already dealt with their subtitles" in said and "--again" in said
+    assert "Queued 0 video(s); 0 waiting." in said
+    assert retime.main(["subtitle_retime.py", "queue", "--reported", "--again"]) == 0
+    said = capsys.readouterr().out
+    assert "left out" not in said and "Queued 1 video(s); 1 waiting." in said
+
+
+def test_the_dashboard_is_told_what_was_left_out_and_one_row_can_still_be_tried(library):
+    from fastapi.testclient import TestClient
+    from app import main
+    key, queue = {"X-API-Key": "k"}, "/api/subtitle-retime/queue"
+    check_reports(library, "en", "es")
+    retime.enqueue([str(library["video"])])
+    assert retime.run(None) == 0
+    with patch.object(main, "_API_KEY", "k"):
+        client = TestClient(main.app)
+        nothing = client.post(queue, json={"reported": True}, headers=key)
+        assert nothing.status_code == 200
+        assert (nothing.json()["added"], nothing.json()["left_out"], nothing.json()["queue"]) == (0, 1, [])
+        row = client.post(queue, json={"files": [str(library["sub"]("es"))]}, headers=key).json()
+        assert (row["added"], row["left_out"], row["queue"]) == (1, 0, [str(library["video"])])
+        client.delete(queue, headers=key)
+        again = client.post(queue, json={"reported": True, "again": True}, headers=key).json()
+        assert (again["added"], again["left_out"]) == (1, 0)
+        # Nothing reported at all is still an error, as before.
+        client.delete(queue, headers=key)
+        (library["data"] / "subtitle_sync.json").write_text(json.dumps({"subtitles": {}}))
+        assert client.post(queue, json={"reported": True}, headers=key).status_code == 422
+    page = (ROOT / "plexmind" / "app" / "static" / "index.html").read_text(encoding="utf-8")
+    assert "data.left_out" in page and "Nothing to re-time." in page
+
+
 def test_the_dashboard_queues_videos_and_reads_the_results(library):
     from fastapi.testclient import TestClient
     from app import main

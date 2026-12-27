@@ -38,7 +38,8 @@ best. Where too few lines start together to be sure (another episode, or line
 breaks all of its own) the subtitle is reported and left alone.
 
   subtitle_retime.py queue PATH [PATH ...]   queue videos (or their subtitles)
-  subtitle_retime.py queue --reported        queue what the sync check found out of step
+  subtitle_retime.py queue --reported        queue what the sync check found out of step, less
+                                             what the job has dealt with since (--again: those too)
   subtitle_retime.py pending                 how many videos are queued
   subtitle_retime.py run [--deadline EPOCH]  work through the queue; needs the speech service
   subtitle_retime.py video PATH [--apply]    one video now; report-only without --apply
@@ -47,6 +48,7 @@ breaks all of its own) the subtitle is reported and left alone.
 from __future__ import annotations
 
 import bisect
+import hashlib
 import json
 import os
 import re
@@ -110,6 +112,9 @@ START_SCORES = (1.5, 0.7, -1.1)
 END_SCORES = (1.2, 0.45, -0.55)
 CHUNK_SECONDS = 600        # audio sent to Whisper at a time
 REPORTED = ("shifted", "stretched", "different_cut", "partly_off")
+# What the job did with a subtitle, for as long as nothing beside its video
+# changes: listening to the video again would end the same way.
+SETTLED = ("retimed", "in_step", "refused", "no_audio")
 
 _STOP = {"asked": False, "writing": False}
 
@@ -936,14 +941,63 @@ def dequeue(video: str | None = None) -> None:
         _write_json(queue_file(), queue)
 
 
-def reported_videos() -> list[str]:
-    """Videos with a subtitle the sync check found shifted, drifting or cut differently."""
+def beside(video: Path) -> str:
+    """What sits beside VIDEO now: the video and each subtitle the job looks
+    at, by size and the time it was written. What the job found holds for as
+    long as this stays the same."""
+    parts = []
+    for path in [video] + sorted(sub for sub, _lang, _flags in sync.subtitle_files(video)):
+        try:
+            parts.append(f"{path.name}\t{sync.signature(path)}")
+        except OSError:
+            parts.append(f"{path.name}\tgone")
+    return hashlib.sha1("\n".join(parts).encode("utf-8", "surrogateescape")).hexdigest()[:16]
+
+
+def settled(path: str, results: dict, seen: dict | None = None) -> bool:
+    """True when the job has dealt with the subtitle PATH (re-timed it, found
+    it in step, refused it or left it alone) and neither the video nor any
+    subtitle beside it has changed since. SEEN keeps what was found beside a
+    video while several of its subtitles are asked about."""
+    record = results.get(path)
+    if not isinstance(record, dict) or record.get("result") not in SETTLED or not record.get("video"):
+        return False
+    video, seen = Path(record["video"]), seen if seen is not None else {}
+    if record.get("beside"):
+        if str(video) not in seen:
+            seen[str(video)] = beside(video)
+        return seen[str(video)] == record["beside"]
+    # A result written before this was kept: go by when the files were last
+    # written. One the job re-timed itself was written just before the result;
+    # two seconds allow for clocks and file systems that round.
+    try:
+        at = float(record.get("at") or 0) + 2
+        return all(p.stat().st_mtime <= at for p in [video] + [sub for sub, _lang, _flags in sync.subtitle_files(video)])
+    except (OSError, ValueError):
+        return False
+
+
+def reported(again: bool = False) -> tuple[list[str], int]:
+    """(videos with a subtitle the sync check found shifted, drifting or cut
+    differently, how many more such videos were left out). A video is left out
+    when the job has already dealt with every one of those subtitles and
+    nothing beside the video has changed since. The check's verdict stays on
+    record until the check looks at the file again, and the job's own look is
+    the closer one (the whole video, where the check hears three short
+    parts): listening again would cost a pass of the speech model to end the
+    same way. AGAIN leaves none out."""
     checked = _read_json(data_dir() / "subtitle_sync.json", {}).get("subtitles") or {}
-    videos = []
+    results = _read_json(state_file(), {}).get("results") or {}
+    needed, seen = {}, {}
     for path, entry in checked.items():
-        if entry.get("verdict") in REPORTED and entry.get("video") and Path(path).exists() and entry["video"] not in videos:
-            videos.append(entry["video"])
-    return videos
+        if entry.get("verdict") in REPORTED and entry.get("video") and Path(path).exists():
+            video = entry["video"]
+            needed[video] = needed.get(video, False) or again or not settled(path, results, seen)
+    return [video for video, need in needed.items() if need], sum(1 for need in needed.values() if not need)
+
+
+def reported_videos(again: bool = False) -> list[str]:
+    return reported(again)[0]
 
 
 def inside_library(path: Path) -> bool:
@@ -1032,8 +1086,9 @@ def _run(deadline: float | None) -> int:
             try:
                 _report(records)
                 results.pop(str(video), None)   # an error from an earlier try
+                now_beside = beside(video) if records else ""
                 for record in records:
-                    results[record.pop("file")] = {**record, "at": time.time()}
+                    results[record.pop("file")] = {**record, "at": time.time(), "beside": now_beside}
                     if record["result"] == "retimed":
                         changed_files += 1
                         changed.add(str(video))
@@ -1066,7 +1121,10 @@ def main(argv: list[str]) -> int:
         return 0
     if command == "queue" and len(argv) > 2:
         if argv[2] == "--reported":
-            videos = reported_videos()
+            videos, left_out = reported(again="--again" in argv[3:])
+            if left_out:
+                print(f"{left_out} video(s) left out: the job has already dealt with their subtitles and nothing "
+                      "beside them has changed since (--again queues them too).")
         else:
             videos = []
             for raw in argv[2:]:
