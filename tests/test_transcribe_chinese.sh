@@ -30,7 +30,8 @@ while [ "$#" -gt 0 ]; do
 done
 [ -z "$out" ] || printf 'fake audio\n' > "$out"
 EOF
-# The speech model: six lines in Simplified characters.
+# The speech model: six lines in Simplified characters, 0.3 s apart as speech
+# is, the third with a mark written over and over after it.
 cat > "$TEMP_ROOT/bin/curl" <<'EOF'
 #!/bin/sh
 out=""; status=""
@@ -43,7 +44,8 @@ while [ "$#" -gt 0 ]; do
 done
 if [ -n "$out" ] && [ "$out" != /dev/null ]; then
   for i in 1 2 3 4 5 6; do
-    printf '%d\n00:00:%02d,000 --> 00:00:%02d,000\n我们第%d次来这里说话。\n\n' "$i" $((i * 2)) $((i * 2 + 1)) "$i"
+    junk=""; [ "$i" != 3 ] || junk='》《》《》《》《》《》《'
+    printf '%d\n00:00:%02d,000 --> 00:00:%02d,700\n我们第%d次来这里说话。%s\n\n' "$i" $((i * 2)) $((i * 2 + 1)) "$i" "$junk"
   done > "$out"
 fi
 [ -z "$status" ] || printf '200'
@@ -76,7 +78,12 @@ run_case() {
     OUT="$home/movies/Talk/Talk.zh.srt"
     LOG="$home/data/transcription.log"
     [ -f "$OUT" ] || fail "$name: no Chinese transcript was published: $(find "$home/movies" -type f | sort)"
+    # Six lines stay six: lines written without spaces are not joined into one
+    # stretch with a space between them, the way English lines are rebuilt.
     [ "$(grep -c -- '-->' "$OUT")" -eq 7 ] || fail "$name: expected the watermark and six lines, got $(grep -c -- '-->' "$OUT") cues"
+    if grep -qF '。 我' "$OUT"; then fail "$name: Chinese lines were joined with a space: $(grep -m1 -F '。 我' "$OUT")"; fi
+    if grep -q '》' "$OUT"; then fail "$name: a run of repeated marks was left in a line"; fi
+    grep -q 'Marks: took a run of repeated marks out of 1 line(s)' "$LOG" || fail "$name: the run of marks was not logged"
     [ "$(stat -c %a "$OUT")" = 644 ] || fail "$name: transcript was published without the final subtitle mode"
     [ "$(sed -n 3p "$OUT")" = '{\an8}<i>PlexMind test</i>' ] || fail "$name: the watermark line was changed"
     if [ -n "$(find "$home/movies" \( -name '.zh-*' -o -name '*.tmp' -o -name '*.ai*.srt' \) -print -quit)" ]; then
