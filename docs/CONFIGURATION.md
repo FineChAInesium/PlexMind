@@ -119,6 +119,7 @@ Cantonese is spoken with words of its own (`嘅`, `唔`, `喺`, `佢`), and Chin
 - **Left alone.** A video with an English subtitle inside gets no transcript, in any language. A video with a Chinese or a Cantonese subtitle beside it counts as transcribed, so transcripts made before this are not made again. A video with a Chinese subtitle inside it gets no `Title.zh.srt`.
 - **In Plex** the video then has two subtitles: the Cantonese transcript and the written Chinese one.
 - **Checks.** A rewritten line must still be Chinese, and is looked at again when it is far longer or shorter than the line it came from. A line that needs no change comes back as it was: much of Cantonese is written the same.
+- **Tried on.** One recording of an article read aloud in Cantonese: Qwen named Cantonese in 5 of 5 samples, and the agent rewrote 18 lines without losing or moving one. Film dialogue has not been tried.
 
 ## Chinese: Traditional or Simplified
 
