@@ -4,7 +4,7 @@
 # Version: 1.0.26 — PlexMind release line
 #
 # Works through the re-time queue (subtitle_retime.py): listens to each queued
-# video with Whisper and moves the subtitles beside it that are out of step
+# video with the speech model and moves the subtitles beside it that are out of step
 # with the speech. Originals are copied to quarantine/retime-backups first.
 #
 # Videos are queued from the dashboard's Subtitle sync panel, or with
@@ -36,7 +36,7 @@ cleanup() {
     # A repeated Stop re-signals the job group; it must not kill the Whisper stop.
     trap '' INT TERM
     rm -f /tmp/subtitle_retime.pid 2>/dev/null
-    [ "$WHISPER_STARTED" = 1 ] && stop_docker_container "Whisper" "${WHISPER_CONTAINER_NAME:-whisper-asr-webservice}"
+    [ "$WHISPER_STARTED" = 1 ] && stop_docker_container "Speech service" "${WHISPER_CONTAINER_NAME:-whisper-asr-webservice}"
     trap - INT TERM
 }
 trap cleanup EXIT
@@ -59,7 +59,7 @@ log "${PENDING} video(s) queued."
 
 release_llama_gpu
 WHISPER_STARTED=1
-start_docker_container "Whisper" "${WHISPER_CONTAINER_NAME:-whisper-asr-webservice}" || exit 1
+start_docker_container "Speech service" "${WHISPER_CONTAINER_NAME:-whisper-asr-webservice}" || exit 1
 wait_for_whisper_api
 
 DEADLINE=""

@@ -453,10 +453,10 @@
           <div id="subtab-retime" class="hidden p-5">
             <div class="flex flex-col md:flex-row md:items-start md:justify-between gap-3">
               <div class="min-w-0">
-                <p class="text-sm text-slate-400">Whisper listens to the whole video and moves each subtitle beside it to where its lines are spoken.</p>
+                <p class="text-sm text-slate-400">The speech model listens to the whole video and moves each subtitle beside it to where its lines are spoken.</p>
                 <details class="mt-1.5 text-xs text-slate-400">
                   <summary class="cursor-pointer text-violet-400 hover:text-violet-300">How it works</summary>
-                  <p class="mt-2 max-w-3xl leading-relaxed">Whisper listens to the whole video, and each subtitle beside it is moved to where its lines are spoken: a plain shift, another frame rate, or another edit with different breaks. No other subtitle is needed for a language spoken in the video. A subtitle in a language the video has no audio for is lined up with one of those by the timing of its lines, and left alone when too few lines start together. A subtitle within a second of the speech is left as it is, and one that does not match the speech is not changed. Originals are copied to quarantine/retime-backups first. Takes three to four seconds of GPU time per minute of video.</p>
+                  <p class="mt-2 max-w-3xl leading-relaxed">The speech model listens to the whole video, and each subtitle beside it is moved to where its lines are spoken: a plain shift, another frame rate, or another edit with different breaks. No other subtitle is needed for a language spoken in the video. A subtitle in a language the video has no audio for is lined up with one of those by the timing of its lines, and left alone when too few lines start together. A subtitle within a second of the speech is left as it is, and one that does not match the speech is not changed. Originals are copied to quarantine/retime-backups first. Takes three to four seconds of GPU time per minute of video.</p>
                 </details>
               </div>
               <button id="retime-clear" class="hidden shrink-0 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 px-3 py-1.5 text-xs font-medium">Clear queue</button>
@@ -3263,7 +3263,7 @@ async function refreshScriptLog(job, logEl) {
     finally { button.disabled = false; }
   });
   document.getElementById('retime-reported').onclick = withLoading(document.getElementById('retime-reported'), async () => {
-    if (!confirm('Re-time every subtitle the check found shifted, drifting or made for another cut? Whisper listens to each whole video, and the originals are copied to quarantine first.')) return;
+    if (!confirm('Re-time every subtitle the check found shifted, drifting or made for another cut? The speech model listens to each whole video, and the originals are copied to quarantine first.')) return;
     await queueRetime({ reported: true });
   });
   document.getElementById('retime-clear').onclick = withLoading(document.getElementById('retime-clear'), async () => {

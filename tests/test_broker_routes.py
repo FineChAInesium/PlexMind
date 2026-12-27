@@ -111,4 +111,4 @@ def test_join_networks_never_raises():
 def test_transcription_frees_llama_gpu_memory_before_starting_whisper():
     script = (Path(__file__).resolve().parents[1] / "scripts" / "transcribe.sh").read_text(encoding="utf-8")
     release = script.index("release_llama_gpu\n")
-    assert release < script.index('start_docker_container "Whisper"')
+    assert release < script.index('start_docker_container "Speech service"')

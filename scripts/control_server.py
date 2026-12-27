@@ -46,7 +46,7 @@ JOB_DETAILS = {
     "maintenance-dupes": ("Duplicate Cleanup", "maintenance", "maintenance", "Quarantine duplicate subtitle files."),
     "maintenance-pgs": ("PGS Cleanup", "maintenance", "maintenance", "Quarantine image subtitles that a matching SRT (same language and forced/SDH kind) replaces."),
     "maintenance-all": ("Full Maintenance", "maintenance", "maintenance", "Run encoding and timestamp-order repair, duplicate and PGS cleanup, audit, and reporting."),
-    "retime": ("Subtitle Re-time", "subtitles", "maintenance", "Listen to the queued videos with Whisper and move subtitles that are out of step with the speech."),
+    "retime": ("Subtitle Re-time", "subtitles", "maintenance", "Listen to the queued videos with the speech model and move subtitles that are out of step with the speech."),
 }
 # 75 (EX_TEMPFAIL): lib.sh acquire_lock found another job holding a shared
 # lock and exited before doing any work.

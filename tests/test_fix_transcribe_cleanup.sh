@@ -94,7 +94,7 @@ run_transcribe() {
 
 assert_whisper_stopped_before_report() {
     local log_file="$1/data/transcription.log" stop_line report_line
-    stop_line=$(line_of "$log_file" "Whisper: stopped container whisper-asr-webservice.") || true
+    stop_line=$(line_of "$log_file" "Speech service: stopped container whisper-asr-webservice.") || true
     report_line=$(line_of "$log_file" "REPORT: Dashboard written") || true
     [ -n "$stop_line" ] || fail "$2: the job-owned Whisper container was not stopped"
     [ -n "$report_line" ] || fail "$2: the end-of-session report was not written"

@@ -7,7 +7,7 @@ its own lines. What is wrong is where whole stretches of it sit: everything
 late by the length of a missing intro, later again after each ad break, or
 drifting because the release ran at another frame rate.
 
-This transcribes the video's audio with Whisper (word timestamps), finds short
+This transcribes the video's audio with the speech model (word timestamps), finds short
 phrases that occur exactly once in the subtitle and once in the transcript,
 and fits
 
@@ -40,7 +40,7 @@ breaks all of its own) the subtitle is reported and left alone.
   subtitle_retime.py queue PATH [PATH ...]   queue videos (or their subtitles)
   subtitle_retime.py queue --reported        queue what the sync check found out of step
   subtitle_retime.py pending                 how many videos are queued
-  subtitle_retime.py run [--deadline EPOCH]  work through the queue; needs Whisper
+  subtitle_retime.py run [--deadline EPOCH]  work through the queue; needs the speech service
   subtitle_retime.py video PATH [--apply]    one video now; report-only without --apply
   subtitle_retime.py summary                 results as JSON (for the dashboard)
 """
@@ -438,7 +438,7 @@ def measure(cues: list[dict], ref_words: list[tuple]) -> dict:
                 "why": f"within {MAX_OK_OFFSET:.0f} s of the speech except {out} of {len(speaking)} lines, none over {largest:.1f} s"}
     found_text = describe(model)
     if result.get("steady", 1.0) < MIN_STEADY:
-        # Re-timing costs one pass of Whisper, the same as a new transcript.
+        # Re-timing costs one pass of the speech model, the same as a new transcript.
         return {**result, "result": "refused",
                 "why": f"{found_text}, but its own line timing is uneven, as in a machine transcript; "
                        "transcribing the video again would serve better"}
@@ -826,7 +826,7 @@ def process_video(video: Path, write: bool, deadline: float | None = None) -> li
         else:
             # Tested with plain transcripts: Whisper's line times are too
             # uneven, and subtitles that were in step got moved.
-            item["measured"] = {"result": "refused", "why": "this Whisper service returned no word timestamps, which re-timing needs"}
+            item["measured"] = {"result": "refused", "why": "the speech service returned no word timestamps, which re-timing needs"}
     for item in others:
         best, share = None, 0.0
         for primary in primaries:

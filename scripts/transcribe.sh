@@ -130,7 +130,7 @@ EOF
         /tmp/sample_*_$$.wav /tmp/profile_*_$$.json 2>/dev/null
     rm -rf "/tmp/plexmind-whisper-segments-$$" 2>/dev/null
     # Before the library-wide report, which a container stop may SIGKILL.
-    stop_docker_container "Whisper" "${WHISPER_CONTAINER_NAME:-whisper-asr-webservice}"
+    stop_docker_container "Speech service" "${WHISPER_CONTAINER_NAME:-whisper-asr-webservice}"
     trap - INT TERM
 
     log "Running non-destructive end-of-session report..."
@@ -1436,7 +1436,7 @@ if [ "${HUMAN_SUBTITLE_FIRST:-1}" != "0" ]; then
         || log "WARNING: The check for transcripts beside a subtitle people made did not finish cleanly; see above."
 fi
 release_llama_gpu
-start_docker_container "Whisper" "${WHISPER_CONTAINER_NAME:-whisper-asr-webservice}" || exit 1
+start_docker_container "Speech service" "${WHISPER_CONTAINER_NAME:-whisper-asr-webservice}" || exit 1
 wait_for_whisper_api
 
 log "Checking for partial files from interrupted runs..."

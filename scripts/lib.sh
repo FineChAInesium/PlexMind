@@ -816,20 +816,20 @@ validate_media_directories() {
 
 wait_for_whisper_api() {
     local MAX="${1:-30}"
-    log "Waiting for Whisper API at ${WHISPER_API_URL}..."
+    log "Waiting for the speech service at ${WHISPER_API_URL}..."
     local RETRY=0
     while [ $RETRY -lt "$MAX" ]; do
         local STATUS
         STATUS=$(curl -s -o /dev/null -w "%{http_code}" --connect-timeout 10 --max-time 30 "${WHISPER_API_URL}" 2>/dev/null)
         if [ "$STATUS" -eq 200 ] || [ "$STATUS" -eq 405 ] || [ "$STATUS" -eq 422 ]; then
-            log "Whisper API online (HTTP ${STATUS})."
+            log "Speech service online (HTTP ${STATUS})."
             return 0
         fi
         log "API not ready (HTTP ${STATUS}), retrying... (${RETRY}/${MAX})"
         sleep 10
         RETRY=$((RETRY+1))
     done
-    log "ERROR: Whisper API unavailable after ${MAX} retries."
+    log "ERROR: the speech service is unavailable after ${MAX} retries."
     exit 1
 }
 
