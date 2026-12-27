@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v1.0.27 - 2026-12-27
 
 - **Cantonese audio gets a Chinese subtitle written the way Chinese subtitles are.** Until now Cantonese was asked of the speech model as Chinese and what came back was filed as the Chinese subtitle: Cantonese as it is spoken, with words of its own (`嘅`, `唔`, `喺`). With the speech router it is now a language of its own, in two steps. [More](docs/CONFIGURATION.md#cantonese)
   - **Transcription** asks Qwen for Cantonese and saves the transcript as `Title.yue.srt`.
