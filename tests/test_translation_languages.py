@@ -20,13 +20,13 @@ def _controller():
 
 
 def test_saved_languages_replace_the_server_setting_everywhere(tmp_path):
-    env = {"DATA_DIR": str(tmp_path), "TARGET_LANGUAGES": "zh,es-MX", "CHINESE_SCRIPT": ""}
+    env = {"DATA_DIR": str(tmp_path), "TARGET_LANGUAGES": "zh,es-MX", "CHINESE_SCRIPT": "", "FOREIGN_INTO": "", "SOURCE_LANG": ""}
     with patch.dict(os.environ, env), patch.object(main, "_API_KEY", "k"):
         client = TestClient(main.app)
         h = {"X-API-Key": "k"}
         assert client.get("/api/translation/languages", headers=h).json() == {
             "languages": ["zh", "es-MX"], "saved": [], "server_default": ["zh", "es-MX"],
-            "chinese_script": "traditional"}
+            "chinese_script": "traditional", "foreign_into": "en"}
         saved = client.post("/api/translation/languages", json={"target_languages": " zh "}, headers=h).json()
         assert saved["languages"] == ["zh"] and saved["saved"] == ["zh"]
         # A reload shows the saved choice, not the server default.

@@ -372,6 +372,11 @@
                     </div>
                   </div>
                 </div>
+                <div>
+                  <label for="foreign-into" class="text-xs text-slate-400 mb-1.5 block">Videos in another language get a subtitle in</label>
+                  <select id="foreign-into" class="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-violet-500/50"></select>
+                  <p class="text-[11px] text-slate-500 mt-1.5">Such a video is transcribed in the language spoken. Translation then makes a subtitle from that transcript in this language and in each language above. Off: only the transcript.</p>
+                </div>
                 <div class="rounded-xl bg-slate-900 border border-slate-700 p-3 text-xs text-slate-400">
                   <i data-lucide="info" class="w-3.5 h-3.5 inline mr-1 text-violet-400"></i>
                   Uses <span id="tl-engine-label">llama.cpp</span> (<span id="tl-model-label">configured model</span>) to translate <span id="tl-how-label">several subtitle lines per request</span>. Scheduled runs start between <span id="tl-window-label">the configured hours</span> and continue until the backlog is done; Start runs now, for up to the max runtime under Schedule.
@@ -915,7 +920,43 @@ function showTranslationTargets(data) {
     ? `Saved: every run, scheduled ones too, uses these. Save it empty to go back to the server setting (${(data.server_default || []).join(',') || 'none'}).`
     : 'From the server setting (TARGET_LANGUAGES). Change and Save to use other languages for every run, scheduled ones too.';
   paintChineseScript(data.chinese_script);
+  paintForeignInto(data.foreign_into);
   translationTargetsLoaded = true;
+}
+// The language a video in another language gets a subtitle in, made from
+// PlexMind's transcript of it. Off leaves such videos as transcribed.
+const FOREIGN_LANGUAGES = [['en', 'English'], ['zh', 'Chinese'], ['es', 'Spanish'], ['es-MX', 'Spanish (Mexico)'],
+  ['fr', 'French'], ['de', 'German'], ['it', 'Italian'], ['pt', 'Portuguese'], ['pt-BR', 'Portuguese (Brazil)'],
+  ['nl', 'Dutch'], ['sv', 'Swedish'], ['no', 'Norwegian'], ['da', 'Danish'], ['fi', 'Finnish'], ['pl', 'Polish'],
+  ['cs', 'Czech'], ['hu', 'Hungarian'], ['ro', 'Romanian'], ['el', 'Greek'], ['tr', 'Turkish'], ['ru', 'Russian'],
+  ['uk', 'Ukrainian'], ['ar', 'Arabic'], ['he', 'Hebrew'], ['hi', 'Hindi'], ['id', 'Indonesian'], ['th', 'Thai'],
+  ['vi', 'Vietnamese'], ['ja', 'Japanese'], ['ko', 'Korean']];
+let FOREIGN_INTO = 'en';
+function paintForeignInto(value) {
+  if (typeof value === 'string' && value) FOREIGN_INTO = value;
+  const select = document.getElementById('foreign-into');
+  const known = FOREIGN_LANGUAGES.some(([code]) => code === FOREIGN_INTO) || FOREIGN_INTO === 'off';
+  const option = (code, label) => `<option value="${escapeHtml(code)}"${code === FOREIGN_INTO ? ' selected' : ''}>${escapeHtml(label)}</option>`;
+  select.innerHTML = FOREIGN_LANGUAGES.map(([code, label]) => option(code, label)).join('')
+    + (known ? '' : option(FOREIGN_INTO, FOREIGN_INTO)) + option('off', 'Off');
+}
+async function saveForeignInto(value) {
+  if (value === FOREIGN_INTO) return;
+  if (DEMO) { toast('Demo mode: the choice is not saved', 'info'); paintForeignInto(); return; }
+  try {
+    const res = await apiFetch(`${API_BASE}/api/translation/languages`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ foreign_into: value }), signal: AbortSignal.timeout(8000) });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(Array.isArray(data.detail) ? data.detail[0]?.msg : (data.detail || `HTTP ${res.status}`));
+    showTranslationTargets(data);
+    const label = (FOREIGN_LANGUAGES.find(([code]) => code === data.foreign_into) || [])[1] || data.foreign_into;
+    toast(data.foreign_into === 'off' ? 'Videos in another language are left as transcribed from now on'
+      : `Videos in another language get a subtitle in ${label} from the next translation run on`);
+  } catch (error) {
+    paintForeignInto();
+    toast(`Could not save the choice: ${error.message}`, 'error');
+  }
 }
 // Traditional or Simplified: offered only while Chinese (zh) is one of the languages.
 let CHINESE_SCRIPT = 'traditional';
@@ -3091,6 +3132,8 @@ async function refreshScriptLog(job, logEl) {
     const button = event.target.closest('button[data-script]');
     if (button) saveChineseScript(button.dataset.script);
   });
+  document.getElementById('foreign-into').addEventListener('change', event => saveForeignInto(event.target.value));
+  if (!document.getElementById('foreign-into').options.length) paintForeignInto();
   document.getElementById('refresh-maint-report').onclick = withLoading(document.getElementById('refresh-maint-report'), loadMaintenanceReport);
   loadMaintenanceReport();
   // Pick up the report a running or scheduled job writes, without a reload.

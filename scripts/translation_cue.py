@@ -54,11 +54,82 @@ def is_junk(text):
 _CJK = r"[㐀-鿿]"
 
 
-def cantonese_source():
+def source_language():
+    return (os.getenv("SOURCE_LANG") or "").strip().lower()
+
+
+def cantonese_source(lang=None):
     """True while translate.sh works on a Cantonese transcript (its SOURCE_LANG
     is yue then): the source is Chinese characters, not English, and the
-    "translation" is the same line in written Chinese."""
-    return (os.getenv("SOURCE_LANG") or "").strip().lower() == "yue"
+    "translation" is the same line in written Chinese. With LANG, only when
+    that is what is being written: the same transcript into English or
+    Spanish is a translation like any other (foreign_transcript)."""
+    return source_language() == "yue" and (lang is None or lang.split("-")[0].lower() == "zh")
+
+
+def foreign_transcript():
+    """True while translate.sh works on a transcript of speech in another
+    language (it sets FOREIGN_TRANSCRIPT=1, and SOURCE_LANG to that
+    language): the source is not English, and is often written in other
+    letters than the translation."""
+    return os.getenv("FOREIGN_TRANSCRIPT") == "1"
+
+
+# The letters languages are written in. One that is not listed is taken to be
+# written in Latin letters.
+_LETTERS = {
+    "han": "㐀-鿿", "kana": "぀-ヿ", "hangul": "ᄀ-ᇿ㄰-㆏가-힯",
+    "cyrillic": "Ѐ-ӿ", "greek": "Ͱ-Ͽ", "arabic": "؀-ۿ", "hebrew": "֐-׿",
+    "thai": "฀-๿", "devanagari": "ऀ-ॿ", "latin": "A-Za-zÀ-ɏ",
+}
+_WRITTEN_IN = {
+    "zh": ("han",), "yue": ("han",), "cmn": ("han",), "ja": ("kana", "han"), "ko": ("hangul",),
+    "ru": ("cyrillic",), "uk": ("cyrillic",), "bg": ("cyrillic",), "sr": ("cyrillic", "latin"),
+    "el": ("greek",), "ar": ("arabic",), "fa": ("arabic",), "ur": ("arabic",), "he": ("hebrew",),
+    "th": ("thai",), "hi": ("devanagari",), "mr": ("devanagari",), "ne": ("devanagari",),
+}
+_WIDE = re.compile(f"[{_LETTERS['han']}{_LETTERS['kana']}{_LETTERS['hangul']}]")
+
+
+def written_in(lang):
+    return _WRITTEN_IN.get((lang or "").split("-")[0].lower(), ("latin",))
+
+
+def letters(text, kinds):
+    """How many letters of TEXT are of KINDS (names from _LETTERS)."""
+    return len(re.findall("[" + "".join(_LETTERS[kind] for kind in kinds) + "]", text)) if kinds else 0
+
+
+def _weight(text):
+    """The length of a line whatever it is written in: a Chinese character, a
+    kana or a Hangul syllable says about as much as two letters."""
+    text = re.sub(r"<[^>]+>|\{[^}]*\}|\s", "", text)
+    return len(text) + len(_WIDE.findall(text))
+
+
+def validate_foreign(source, output, lang):
+    """A line of a transcript in another language, translated into LANG. The
+    answer has to be in the letters LANG is written in, and a line of speech
+    must not come back as it went in. A name, a sound or a word both
+    languages write the same way may."""
+    source, output = _strip_tags(source), _strip_tags(output)
+    target = written_in(lang)
+    theirs = tuple(kind for kind in written_in(source_language()) if kind not in target)
+    if theirs:
+        if letters(source, theirs) < 2:
+            return None   # nothing in it to translate: a name in Latin letters, a number
+        if not letters(output, target):
+            return "missing_target_script"
+        left = letters(output, theirs)
+        if left >= 2 and left * 2 >= letters(output, target + theirs):
+            return "source_language_left"
+        return None
+    # Both are written in the same letters (Spanish into English): only a line
+    # of some length that came back unchanged is turned away.
+    spoken = re.sub(r"[\W\d_]+", "", source.casefold())
+    if len(spoken) >= 16 and spoken == re.sub(r"[\W\d_]+", "", output.casefold()):
+        return "substantial_dialogue_unchanged"
+    return None
 
 
 def length_misfit(source, output, lang):
@@ -66,11 +137,17 @@ def length_misfit(source, output, lang):
     short, else 0. Limits fit Chinese and Spanish only."""
     english = len(re.sub(r"<[^>]+>|\{[^}]*\}|\s", "", source))
     length = len(re.sub(r"<[^>]+>|\{[^}]*\}|\s", "", output))
-    if cantonese_source():
+    if cantonese_source(lang):
         # Spoken Cantonese put into written Chinese keeps about its length;
         # the limits for English, where two words make a character, would
         # turn away every longer line.
         long, short = length > english * 1.6 + 6, english >= 8 and length < english * 0.4
+        return 1 if long else (-1 if short else 0)
+    if foreign_transcript():
+        # Any language into any other: the limits are wide, and only tell a
+        # line that holds its neighbour's words from one that does not.
+        spoken, written = _weight(source), _weight(output)
+        long, short = written > spoken * 3 + 16, spoken >= 30 and written < spoken * 0.2
         return 1 if long else (-1 if short else 0)
     if lang == "zh":
         long, short = length > english * 0.8 + 6, english >= 25 and length < english * 0.2
@@ -96,13 +173,15 @@ def validate(source, output, lang):
         return "unexpected_formatting"
     if re.search(r"(?m)^\s*\d+\s*$", output):
         return "cue_number_in_output"
-    if cantonese_source():
+    if cantonese_source(lang):
         # A line may come back as it went in: much of what is said in
         # Cantonese is written the same way. An answer in another language
         # (a translation into English, an explanation) is not that line.
         if len(re.findall(_CJK, source)) >= 2 and not re.search(_CJK, output):
             return "missing_target_script"
         return None
+    if foreign_transcript():
+        return validate_foreign(source, output, lang)
     # Only treat a cue as untranslated when it is genuine English sentence
     # text. Names, acronyms, interjections and cognates legitimately survive.
     if english_markers(source) < MIN_MARKERS:
@@ -236,7 +315,7 @@ def recent_pairs(temp_path, cues):
         if len(lines) >= 3 and "-->" in lines[1]:
             finished[lines[0].strip()] = " / ".join(lines[2:])
     output = []
-    spoken = "Cantonese" if cantonese_source() else "English"
+    spoken = "Cantonese" if cantonese_source() else ("Source" if foreign_transcript() else "English")
     for number, _, dialogue in cues:
         source = " / ".join(dialogue.split("\n"))
         output.append(f"{spoken}: {source}")

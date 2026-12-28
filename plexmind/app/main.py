@@ -1424,13 +1424,28 @@ def _translation_settings() -> dict:
     return data if isinstance(data, dict) else {}
 
 
+_FOREIGN_OFF = ("off", "0", "no", "none", "false")
+
+
+def _foreign_into() -> str:
+    """The language a video in another language gets a subtitle in, made from
+    PlexMind's transcript of it; "off" leaves such videos as transcribed. The
+    saved choice, else FOREIGN_INTO, else the language subtitles are
+    translated from. translate.sh reads the same (scripts/foreign_transcript.py)."""
+    source = (os.getenv("SOURCE_LANG") or "en").strip() or "en"
+    value = str(_translation_settings().get("foreign_into") or os.getenv("FOREIGN_INTO") or source).strip()
+    if value.lower() in _FOREIGN_OFF:
+        return "off"
+    return value if _LANGUAGE_TAG.fullmatch(value) else source
+
+
 def _translation_languages() -> dict:
     saved = _translation_settings().get("target_languages") or []
     default = _language_list(os.getenv("TARGET_LANGUAGES", "zh,es-MX"))
     # chinese_script: the characters zh is written in. The dashboard offers the
     # choice only while zh is one of the languages.
     return {"languages": saved or default, "saved": saved, "server_default": default,
-            "chinese_script": model_trial.chinese_script()}
+            "chinese_script": model_trial.chinese_script(), "foreign_into": _foreign_into()}
 
 
 class TranslationLanguages(BaseModel):
@@ -1438,6 +1453,19 @@ class TranslationLanguages(BaseModel):
     # characters switch do not undo each other.
     target_languages: str | None = Field(default=None, max_length=200)  # blank: back to TARGET_LANGUAGES
     chinese_script: Literal["traditional", "simplified"] | None = None
+    foreign_into: str | None = Field(default=None, max_length=20)  # a language tag or "off"; blank: back to FOREIGN_INTO
+
+    @field_validator("foreign_into")
+    @classmethod
+    def validate_foreign_into(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        value = value.strip()
+        if value.lower() in _FOREIGN_OFF:
+            return "off"
+        if value and not _LANGUAGE_TAG.fullmatch(value):
+            raise ValueError("foreign_into must be one language tag, e.g. en, or off")
+        return value
 
     @field_validator("target_languages")
     @classmethod
@@ -1460,13 +1488,17 @@ def translation_languages():
 def save_translation_languages(request: TranslationLanguages):
     """Save the languages every translation run uses, scheduled ones too.
     A blank value goes back to the server's TARGET_LANGUAGES. chinese_script
-    saves which characters Chinese (zh) subtitles are written in."""
+    saves which characters Chinese (zh) subtitles are written in.
+    foreign_into saves the language videos in another language get a
+    subtitle in ("off": none; blank: back to the server's FOREIGN_INTO)."""
     path = _translation_settings_path()
     settings = _translation_settings()
     if request.target_languages is not None:
         settings["target_languages"] = _language_list(request.target_languages)
     if request.chinese_script is not None:
         settings["chinese_script"] = request.chinese_script
+    if request.foreign_into is not None:
+        settings["foreign_into"] = request.foreign_into
     settings = {key: value for key, value in settings.items() if value}
     try:
         if settings:

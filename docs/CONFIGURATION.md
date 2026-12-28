@@ -73,6 +73,7 @@ Values shown are the defaults.
 | `TARGET_LANGUAGES` | Comma-separated subtitle translation targets. | `zh,es-MX` |
 | `CHINESE_SCRIPT` | `traditional` or `simplified`: the characters Chinese (`zh`) subtitles are written in. The switch on the Translate page wins. See [Chinese: Traditional or Simplified](#chinese-traditional-or-simplified). | blank (translations into `zh` are Traditional) |
 | `CANTONESE_AUDIO` | With the [speech router](#speech-router): Cantonese speech is written down as Cantonese (`Title.yue.srt`), and translation then puts it into written Chinese (`Title.zh.srt`) while Chinese is a translation language. `0`: Cantonese is transcribed as Chinese, as before. See [Cantonese](#cantonese). | `1` |
+| `FOREIGN_INTO` | The language a film or show in another language gets a subtitle in, made from PlexMind's transcript of it; the translation languages are made from that transcript too. `off`: such videos stay as transcribed. The choice on the Translate page wins. See [Videos in another language](#videos-in-another-language). | `en` |
 | `MAX_RECOMMENDATIONS` | Picks per user. | `10` |
 | `CANDIDATE_POOL_SIZE` | Prefiltered candidate count before LLM. | `40` |
 | `MIN_HISTORY_ITEMS` | Minimum watch history before batch generation. | `3` |
@@ -101,6 +102,26 @@ Values shown are the defaults.
 | `TZ` | Timezone used by the PlexMind script scheduler and logs. Unraid sets it to the server's timezone. | `UTC` |
 
 The dashboard's **Throttle** page sets the `THROTTLE_*` limits too; once saved there they replace the ones here, and running jobs pick them up.
+
+## Videos in another language
+
+A film or show that is not in English is transcribed in the language spoken: a Japanese episode gets `Title.ja.srt`. The translation job then makes subtitles from that transcript.
+
+- **One in the language you choose for such videos.** English until you change it: **Translate → Videos in another language**, or `FOREIGN_INTO`. **Off** leaves these videos as transcribed.
+- **One in each translation language.** Each is made straight from the transcript, not from the English one.
+- **Any language.** It covers every transcript PlexMind makes of speech that is not English. A language that is the transcript's own is left out: a Chinese film gets no second Chinese subtitle.
+- **What is left alone.** A video that already has a subtitle in a language, beside it, inside the file or listed by Plex, gets none in that language. A subtitle in another language that people made is never taken for a transcript: only the ones transcription made count, and it notes each as it makes it.
+- **An older English "transcript" of such a video.** Earlier versions asked for English whatever was spoken. When a transcript is made again (`maintenance.sh redo-transcripts`) and the speech turns out to be in another language, the old English file gives way: the translation of the new transcript takes its place once it is ready, and the old file is kept under `quarantine/translation-redo/`. The translations made from the old file are made again from the transcript by the [agent's redo](#agent), when that is switched on.
+- **Cantonese.** Chinese for a Cantonese video is the [written-Chinese step](#cantonese) below. Its English and other languages are made from the Cantonese transcript like any other.
+- **Transcripts made before this release** are not noted. To have one picked up:
+
+  ```bash
+  docker exec plexmind python3 /app/foreign_transcript.py note "/media/tv/Show/Season 01/Show - S01E01.ja.srt"
+  # an English file PlexMind made of the same speech, to be replaced:
+  docker exec plexmind python3 /app/foreign_transcript.py gives-way "/media/tv/Show/Season 01/Show - S01E01.en.srt"
+  # what is noted:
+  docker exec plexmind python3 /app/foreign_transcript.py show
+  ```
 
 ## Cantonese
 
@@ -506,6 +527,10 @@ CHINESE_SCRIPT=
 # (Title.yue.srt) and then put into written Chinese (Title.zh.srt) by translation.
 # 0: Cantonese is transcribed as Chinese.
 CANTONESE_AUDIO=1
+# The language a film or show in another language gets a subtitle in, made from
+# PlexMind's transcript of it. off: such videos stay as transcribed. The choice
+# on the dashboard's Translate page wins.
+FOREIGN_INTO=en
 
 # --- WATERMARK ---
 

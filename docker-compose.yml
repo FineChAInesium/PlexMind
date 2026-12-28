@@ -218,6 +218,10 @@ services:
       # 1: with the speech router, Cantonese speech is written down as Cantonese
       # (Title.yue.srt), then put into written Chinese by translation. 0: as Chinese.
       - CANTONESE_AUDIO=${CANTONESE_AUDIO:-1}
+      # The language a film or show in another language gets a subtitle in, made
+      # from PlexMind's transcript of it. off: such videos stay as transcribed.
+      # The choice on the Translate page wins.
+      - FOREIGN_INTO=${FOREIGN_INTO:-en}
       - KNOWN_BILINGUAL_TITLES=${KNOWN_BILINGUAL_TITLES:-90 Day Fiancé,Shogun,Shōgun,Squid Game}
       - KNOWN_ENGLISH_REALITY_TITLES=${KNOWN_ENGLISH_REALITY_TITLES:-Summer House,Vanderpump Rules}
       - ENABLE_WATERMARK=${ENABLE_WATERMARK:-true}

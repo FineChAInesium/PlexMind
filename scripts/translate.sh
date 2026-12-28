@@ -39,6 +39,12 @@ case "$TRANSLATION_BATCH_CUES:$LLAMA_CPP_MAX_TOKENS" in
     *[!0-9:]*|*:*:*|0*|*:0*) echo "FATAL: TRANSLATION_BATCH_CUES and LLAMA_CPP_MAX_TOKENS must be positive integers." >&2; exit 2 ;;
 esac
 SOURCE_LANG="${SOURCE_LANG:-en}"
+# The language a film or show in another language gets a subtitle in, made
+# from PlexMind's transcript of it (see TRANSCRIPTS OF OTHER LANGUAGES below);
+# "off" leaves such videos as transcribed. This is the server's setting: the
+# choice on the dashboard's Translate page comes first (refresh_foreign_into).
+FOREIGN_INTO_FROM_ENV="${FOREIGN_INTO:-$SOURCE_LANG}"
+FOREIGN_INTO=""
 # Cue alignment is a correctness boundary, not a tuning knob: one chunk is
 # one cue, and checkpoints and the SRT envelope are per cue. Batched requests
 # return one JSON item per cue instead of free text, which small models would
@@ -247,10 +253,128 @@ cantonese_prompt() {
     fi
 }
 
+# --- TRANSCRIPTS OF OTHER LANGUAGES ---
+# Transcription writes speech down in its own language: a Japanese episode
+# gets Title.ja.srt, and nothing its viewers can read. Each such transcript
+# is a source here: a subtitle is made from it in the language chosen for
+# videos in another language (FOREIGN_INTO: English until changed on the
+# Translate page) and in each translation language, each straight from the
+# transcript, not one from another. Which subtitle files are transcripts is
+# noted by transcription as it makes them (foreign_transcript.py); a subtitle
+# in another language that people made is never taken for one.
+# While one is worked on SOURCE_LANG is its language and FOREIGN_TRANSCRIPT
+# is 1: the prompts, the agent's task and the checks of what comes back
+# (translation_cue.py) go by both.
+declare -A FOREIGN_SOURCES=()   # transcript -> the language it is in
+declare -A FOREIGN_OF=()        # DIR/Title of its video -> the transcript
+# Subtitles PlexMind made of such speech before it knew the language (an
+# "English" transcript of Japanese speech, by an older version). The
+# translation of the new transcript takes their place; a copy is kept.
+declare -A GIVES_WAY=()
+FOREIGN_WANTED=()
+# The two languages as a prompt names them; set for each file by process_subtitle.
+FOREIGN_FROM=""
+FOREIGN_TO=""
+
+foreign_on() { [ -n "$FOREIGN_INTO" ] && [ "$FOREIGN_INTO" != "off" ]; }
+
+foreign_source() { [ -n "$1" ] && [ -n "${FOREIGN_SOURCES["$1"]:-}" ]; }
+
+# The choice saved on the Translate page, else the server's FOREIGN_INTO.
+# Picked up between files, like the languages.
+refresh_foreign_into() {
+    local saved
+    saved=$(jq -r '.foreign_into // empty | strings' "${DATA_DIR}/translation_settings.json" 2>/dev/null)
+    [ -n "$saved" ] || saved="$FOREIGN_INTO_FROM_ENV"
+    case "${saved,,}" in off|0|no|none|false) saved="off" ;; esac
+    [[ "$saved" == "off" || "$saved" =~ ^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})?$ ]] || return 0
+    [ "$saved" != "$FOREIGN_INTO" ] || return 0
+    if [ -n "$FOREIGN_INTO" ]; then
+        if [ "$saved" = "off" ]; then
+            log "FOREIGN: videos in another language are left as transcribed from now on."
+        else
+            log "FOREIGN: videos in another language now get a subtitle in ${saved}."
+        fi
+    fi
+    FOREIGN_INTO="$saved"
+}
+
+# zh-TW is zh, es-MX is es, and Mandarin (cmn) is filed as zh.
+same_language() {
+    local one="${1%%-*}" other="${2%%-*}"
+    one="${one,,}"; other="${other,,}"
+    [ "$one" != "cmn" ] || one="zh"
+    [ "$other" != "cmn" ] || other="zh"
+    [ -n "$one" ] && [ "$one" = "$other" ]
+}
+
+in_library() {
+    local dir
+    for dir in "${ALL_MEDIA_DIRS[@]}"; do
+        [ -n "$dir" ] && [[ "$1" == "${dir%/}/"* ]] && return 0
+    done
+    return 1
+}
+
+# FOREIGN_WANTED: the languages a transcript in LANG is put into. The chosen
+# one first, then the translation languages; never its own.
+foreign_wanted() {
+    local lang="$1" tl seen=" "
+    FOREIGN_WANTED=()
+    foreign_on || return 0
+    for tl in "$FOREIGN_INTO" "${TARGET_LANGUAGES[@]}"; do
+        [ -n "$tl" ] || continue
+        same_language "$tl" "$lang" && continue
+        case "$seen" in *" ${tl} "*) continue ;; esac
+        seen+="${tl} "
+        FOREIGN_WANTED+=("$tl")
+    done
+}
+
+# The noted transcripts under this run's folders, and the subtitles that give
+# way. Read again whenever the queue is made: transcription may be noting new
+# ones beside this run.
+load_foreign_transcripts() {
+    FOREIGN_SOURCES=(); FOREIGN_OF=(); GIVES_WAY=()
+    foreign_on || return 0
+    local entry lang path base
+    while IFS= read -r -d '' entry; do
+        lang="${entry%%$'\t'*}"; path="${entry#*$'\t'}"
+        [ -n "$lang" ] && [ -n "$path" ] && [ "$path" != "$entry" ] || continue
+        in_library "$path" || continue
+        # One in the language subtitles are translated from is a source already.
+        same_language "$lang" "$SOURCE_LANG" && continue
+        FOREIGN_SOURCES["$path"]="$lang"
+        base="${path%.*}"; base="${base%.*}"
+        FOREIGN_OF["$base"]="$path"
+    done < <(python3 "${SCRIPT_DIR}/foreign_transcript.py" list 2>/dev/null)
+    [ "${#FOREIGN_SOURCES[@]}" -gt 0 ] || return 0
+    while IFS= read -r -d '' path; do
+        [ -z "$path" ] || GIVES_WAY["$path"]=1
+    done < <(python3 "${SCRIPT_DIR}/foreign_transcript.py" giving-way 2>/dev/null)
+}
+
+# The prompts for a transcript of another language. They are in English
+# whatever the two languages are. $1: system, batch, user or batch-user.
+foreign_prompt() {
+    local rule=""
+    case "$ZH_SCRIPT" in
+        traditional) rule=" Write Traditional Chinese characters." ;;
+        simplified) rule=" Write Simplified Chinese characters." ;;
+    esac
+    case "$1" in
+        system) echo "You are a professional subtitle translator. The input is one subtitle cue in ${FOREIGN_FROM}, written down from speech by a speech model. Translate it into natural, brief ${FOREIGN_TO}.${rule} Translate slang, innuendo and profanity by their real meaning, with a natural equivalent; never word for word. Where a word is plainly a mishearing of one that sounds the same, translate the word that was meant. Write the names of people and places the way ${FOREIGN_TO} subtitles write them. Output only the translated dialogue, without cue numbers, timestamps, labels, explanations, or Markdown." ;;
+        batch)  echo "You are a professional subtitle translator. The input is a JSON array of strings, each one subtitle cue in ${FOREIGN_FROM}, written down from speech by a speech model. Translate every element into natural, brief ${FOREIGN_TO} and output only a JSON array of strings with the same number of elements in the same order: element N holds only the translation of cue N.${rule} Translate slang, innuendo and profanity by their real meaning, with a natural equivalent; never word for word. Where a word is plainly a mishearing of one that sounds the same, translate the word that was meant. Write the names of people and places the way ${FOREIGN_TO} subtitles write them. Keep line breaks and formatting tags such as <i>. Each element translates only its own text: even if a sentence continues into the next element, never move words to a neighbouring element. Do not merge, split, or drop cues, and do not add cue numbers, timestamps, explanations, or Markdown." ;;
+        user)   printf 'Translate this %s subtitle cue into %s. Output only the translation:\n' "$FOREIGN_FROM" "$FOREIGN_TO" ;;
+        batch-user) printf 'Translate these %s subtitle cues into %s. Output only the translations, as a JSON array of %s strings:\n' "$FOREIGN_FROM" "$FOREIGN_TO" "$2" ;;
+    esac
+}
+
 # --- SYSTEM PROMPTS ---
 get_system_prompt() {
     local lang; lang=$(prompt_lang "$1")
-    if [ "$SOURCE_LANG" = "yue" ]; then cantonese_prompt system; return; fi
+    if [ "$SOURCE_LANG" = "yue" ] && chinese_target "$1"; then cantonese_prompt system; return; fi
+    if [ "${FOREIGN_TRANSCRIPT:-0}" = "1" ]; then foreign_prompt system; return; fi
     case "$lang" in
         "zh")    echo "你是專業字幕翻譯員。將一句英文字幕翻譯為精簡的繁體中文。俚語、雙關語和粗話要按真正的意思，譯成中文裡自然的說法，絕不逐字直譯。只輸出翻譯後的對白；不要輸出編號、時間戳、標籤、解釋或 Markdown。" ;;
         "zh-Hans") echo "你是专业字幕翻译员。将一句英文字幕翻译为精简的简体中文。俚语、双关语和粗话要按真正的意思，译成中文里自然的说法，绝不逐字直译。只输出翻译后的对白；不要输出编号、时间戳、标签、解释或 Markdown。" ;;
@@ -261,7 +385,8 @@ get_system_prompt() {
 
 get_batch_system_prompt() {
     local lang; lang=$(prompt_lang "$1")
-    if [ "$SOURCE_LANG" = "yue" ]; then cantonese_prompt batch; return; fi
+    if [ "$SOURCE_LANG" = "yue" ] && chinese_target "$1"; then cantonese_prompt batch; return; fi
+    if [ "${FOREIGN_TRANSCRIPT:-0}" = "1" ]; then foreign_prompt batch; return; fi
     case "$lang" in
         "zh")    echo "你是專業字幕翻譯員。輸入是一個 JSON 字串陣列，每個元素是一條英文字幕。將每個元素翻譯為精簡的繁體中文，只輸出一個 JSON 字串陣列：元素數量和順序與輸入完全相同，第 N 個元素只包含第 N 條字幕的譯文。俚語、雙關語和粗話要按真正的意思，譯成中文裡自然的說法，絕不逐字直譯。保留換行和 <i> 等格式標籤；每個元素只翻譯該元素本身的英文；即使句子延續到下一個元素，也絕不可把文字移到相鄰元素。不要合併、拆分或省略字幕，不要輸出編號、時間戳、解釋或 Markdown。" ;;
         "zh-Hans") echo "你是专业字幕翻译员。输入是一个 JSON 字符串数组，每个元素是一条英文字幕。将每个元素翻译为精简的简体中文，只输出一个 JSON 字符串数组：元素数量和顺序与输入完全相同，第 N 个元素只包含第 N 条字幕的译文。俚语、双关语和粗话要按真正的意思，译成中文里自然的说法，绝不逐字直译。保留换行和 <i> 等格式标签；每个元素只翻译该元素本身的英文；即使句子延续到下一个元素，也绝不可把文字移到相邻元素。不要合并、拆分或省略字幕，不要输出编号、时间戳、解释或 Markdown。" ;;
@@ -552,8 +677,10 @@ cloud_refuses_account() {
 split_source_path() {
     local name="${1##*/}" lang="$SOURCE_LANG"
     DIR_PATH="${1%/*}"
-    # A Cantonese transcript is a source whatever SOURCE_LANG is (see above).
+    # A Cantonese transcript is a source whatever SOURCE_LANG is (see above),
+    # and so is a noted transcript of any other language.
     ! cantonese_source "$1" || lang="yue"
+    ! foreign_source "$1" || lang="${FOREIGN_SOURCES["$1"]}"
     shopt -s nocasematch
     [[ "$name" =~ ^(.*)\."$lang"(\.hi|\.sdh)?\.srt$ ]] && name="${BASH_REMATCH[1]}"
     shopt -u nocasematch
@@ -644,11 +771,14 @@ find_existing_source_videos() {
 calculate_pending_jobs() {
     log "Pre-scanning for pending translations..."
     local TEMP_TOTAL=0 TEMP_PENDING=0 TEMP_HELD=0
+    load_foreign_transcripts
 
     while IFS= read -r -d '' SUB_FILE; do
         TEMP_TOTAL=$((TEMP_TOTAL+1))
         local DIR_PATH BASENAME_NO_EXT
         split_source_path "$SUB_FILE"
+        # Its translations come from the transcript of what is spoken (below).
+        [ -z "${FOREIGN_OF["${DIR_PATH}/${BASENAME_NO_EXT}"]:-}" ] || continue
 
         for TL in "${TARGET_LANGUAGES[@]}"; do
             if translation_held_back "$DIR_PATH" "$BASENAME_NO_EXT" "$TL"; then
@@ -679,11 +809,34 @@ calculate_pending_jobs() {
         done < <(find "${ALL_MEDIA_DIRS[@]}" -type f -iname "*.yue.srt" -print0 2>/dev/null)
     fi
 
+    # Transcripts of other languages: the chosen language and each translation
+    # language, straight from the transcript.
+    local FOREIGN_NOTE=""
+    if [ "${#FOREIGN_SOURCES[@]}" -gt 0 ]; then
+        for SUB_FILE in "${!FOREIGN_SOURCES[@]}"; do
+            local DIR_PATH BASENAME_NO_EXT
+            split_source_path "$SUB_FILE"
+            foreign_wanted "${FOREIGN_SOURCES["$SUB_FILE"]}"
+            for TL in "${FOREIGN_WANTED[@]}"; do
+                # Cantonese into Chinese is the step above, and counted there.
+                if cantonese_source "$SUB_FILE" && chinese_target "$TL"; then continue; fi
+                if translation_held_back "$DIR_PATH" "$BASENAME_NO_EXT" "$TL"; then
+                    TEMP_HELD=$((TEMP_HELD+1))
+                    log "HELD BACK: ${SUB_FILE##*/} [${TL}] failed on an earlier run; tried again in about ${HELD_WAIT_HOURS}h."
+                elif ! translation_exists "$DIR_PATH" "$BASENAME_NO_EXT" "$TL" \
+                    || [ -n "${GIVES_WAY["${DIR_PATH}/${BASENAME_NO_EXT}.${TL}.srt"]:-}" ]; then
+                    TEMP_PENDING=$((TEMP_PENDING+1))
+                fi
+            done
+        done
+        FOREIGN_NOTE=", ${#FOREIGN_SOURCES[@]} transcript(s) of another language to put into ${FOREIGN_INTO} and the translation languages"
+    fi
+
     find_existing_source_videos
     TEMP_PENDING=$((TEMP_PENDING + EXISTING_SOURCE_PENDING))
     local CANTONESE_NOTE=""
     [ "$CANTONESE_TOTAL" -eq 0 ] || CANTONESE_NOTE=", ${CANTONESE_TOTAL} Cantonese transcript(s) to read as written Chinese"
-    log "LIBRARY: ${TEMP_TOTAL} source subs${CANTONESE_NOTE}, ${#EXISTING_SOURCE_VIDEOS[@]} videos with a source inside the file or in Plex, ${TEMP_PENDING} pending translations"
+    log "LIBRARY: ${TEMP_TOTAL} source subs${CANTONESE_NOTE}${FOREIGN_NOTE}, ${#EXISTING_SOURCE_VIDEOS[@]} videos with a source inside the file or in Plex, ${TEMP_PENDING} pending translations"
     HELD_BACK=$((TEMP_HELD + EXISTING_SOURCE_HELD))
     [ "$HELD_BACK" -gt 0 ] && log "HELD BACK: ${HELD_BACK} translation(s) failed on an earlier run; each is tried again ${FAILED_RETRY_HOURS}h after it failed, or once its .failed file is removed."
 
@@ -854,7 +1007,8 @@ translate_chunk() {
 # restate the target language next to the dialogue itself.
 get_user_message() {
     local lang dialogue="$2"; lang=$(prompt_lang "$1")
-    if [ "$SOURCE_LANG" = "yue" ]; then cantonese_prompt user; printf '%s' "$dialogue"; return; fi
+    if [ "$SOURCE_LANG" = "yue" ] && chinese_target "$1"; then cantonese_prompt user; printf '%s' "$dialogue"; return; fi
+    if [ "${FOREIGN_TRANSCRIPT:-0}" = "1" ]; then foreign_prompt user; printf '%s' "$dialogue"; return; fi
     case "$lang" in
         "zh") printf '將以下英文字幕翻譯成繁體中文，只輸出譯文：\n%s' "$dialogue" ;;
         "zh-Hans") printf '将以下英文字幕翻译成简体中文，只输出译文：\n%s' "$dialogue" ;;
@@ -864,7 +1018,8 @@ get_user_message() {
 
 get_batch_user_message() {
     local lang count="$2" sources="$3"; lang=$(prompt_lang "$1")
-    if [ "$SOURCE_LANG" = "yue" ]; then cantonese_prompt batch-user "$count"; printf '%s' "$sources"; return; fi
+    if [ "$SOURCE_LANG" = "yue" ] && chinese_target "$1"; then cantonese_prompt batch-user "$count"; printf '%s' "$sources"; return; fi
+    if [ "${FOREIGN_TRANSCRIPT:-0}" = "1" ]; then foreign_prompt batch-user "$count"; printf '%s' "$sources"; return; fi
     case "$lang" in
         "zh") printf '將以下英文字幕翻譯成繁體中文，只輸出譯文（JSON 字串陣列，共 %s 個元素）：\n%s' "$count" "$sources" ;;
         "zh-Hans") printf '将以下英文字幕翻译成简体中文，只输出译文（JSON 字符串数组，共 %s 个元素）：\n%s' "$count" "$sources" ;;
@@ -948,9 +1103,24 @@ process_subtitle() {
     # Exported for this file: the prompts, the agent's task and the checks of
     # what comes back (translation_cue.py) all go by the source language.
     local -x SOURCE_LANG="$SOURCE_LANG"
+    # 1 for a transcript of speech in another language (see TRANSCRIPTS OF
+    # OTHER LANGUAGES): exported for this file like SOURCE_LANG.
+    local -x FOREIGN_TRANSCRIPT=0
+    local foreign_lang=""
+    ! foreign_source "$SOURCE_FILE" || foreign_lang="${FOREIGN_SOURCES["$SOURCE_FILE"]}"
     if cantonese_source "$SOURCE_FILE"; then
-        chinese_target "$TARGET_LANG" && wants_written_chinese || return 0
+        if chinese_target "$TARGET_LANG"; then
+            wants_written_chinese || return 0
+        else
+            # Into any other language only as a noted transcript.
+            [ -n "$foreign_lang" ] && foreign_on || return 0
+            FOREIGN_TRANSCRIPT=1
+        fi
         SOURCE_LANG="yue"
+    elif [ -n "$foreign_lang" ]; then
+        foreign_on && ! same_language "$foreign_lang" "$TARGET_LANG" || return 0
+        SOURCE_LANG="$foreign_lang"
+        FOREIGN_TRANSCRIPT=1
     fi
     local DIR_PATH BASENAME_NO_EXT
     split_source_path "$SOURCE_FILE"
@@ -962,12 +1132,28 @@ process_subtitle() {
         && wants_written_chinese && has_subtitle_in "${DIR_PATH}/${BASENAME_NO_EXT}" yue; then
         return 0
     fi
+    # The same for a video whose speech PlexMind wrote down in any other
+    # language: its subtitles come from that transcript, which has a turn of
+    # its own, and not from a subtitle beside it that may itself be one of them.
+    if [ "$FOREIGN_TRANSCRIPT" -eq 0 ] && [ "$SOURCE_LANG" != "yue" ] && [ -z "$OUTPUT_DIR" ] \
+        && [ -n "${FOREIGN_OF["${DIR_PATH}/${BASENAME_NO_EXT}"]:-}" ]; then
+        return 0
+    fi
 
     local FINAL_OUTPUT_FILE="${DIR_PATH}/${BASENAME_NO_EXT}.${TARGET_LANG}.srt"
     local FAILED_MARKER_FILE="${DIR_PATH}/${BASENAME_NO_EXT}.${TARGET_LANG}.failed"
+    # A subtitle PlexMind made of this speech before it knew the language
+    # gives way to the translation of the transcript, on any run: it is no
+    # redo for the agent's allowance to wait for. AGAIN: the subtitle that is
+    # there is replaced, for this reason or as a redo.
+    local GIVING_WAY=0 AGAIN="$REDO"
+    if [ "$FOREIGN_TRANSCRIPT" -eq 1 ] && [ "$REDO" -eq 0 ] && [ -n "${GIVES_WAY["$FINAL_OUTPUT_FILE"]:-}" ] \
+        && python3 "${SCRIPT_DIR}/foreign_transcript.py" replaces "$FINAL_OUTPUT_FILE" 2>/dev/null; then
+        GIVING_WAY=1; AGAIN=1
+    fi
     # A redo that fails leaves the translation that is there, and says so in
     # DATA_DIR: a .failed file in the library would mean "nothing here yet".
-    if [ "$REDO" -eq 1 ]; then
+    if [ "$AGAIN" -eq 1 ]; then
         mkdir -p "${DATA_DIR}/translation_redo"
         FAILED_MARKER_FILE="${DATA_DIR}/translation_redo/$(printf '%s' "$FINAL_OUTPUT_FILE" | sha256sum | cut -c1-16).failed"
     fi
@@ -982,7 +1168,7 @@ process_subtitle() {
     fi
 
     # A redo is here because the translation exists: neither check applies.
-    if [ "$REDO" -eq 0 ] && translation_exists "$DIR_PATH" "$BASENAME_NO_EXT" "$TARGET_LANG"; then SKIPPED_EXISTING=$((SKIPPED_EXISTING+1)); return; fi
+    if [ "$AGAIN" -eq 0 ] && translation_exists "$DIR_PATH" "$BASENAME_NO_EXT" "$TARGET_LANG"; then SKIPPED_EXISTING=$((SKIPPED_EXISTING+1)); return; fi
     # A transcript that waits to be made again (maintenance.sh redo-transcripts)
     # is translated after that: a translation made now would be of the old text.
     if [ "$REDO" -eq 0 ] && transcript_redo_waiting "$SOURCE_FILE"; then
@@ -1003,17 +1189,27 @@ process_subtitle() {
         log "SKIP: ${SOURCE_FILE##*/} [${TARGET_LANG}] has moved or gone since the queue was made."
         return
     fi
-    if [ "$REDO" -eq 0 ] && translation_exists "$DIR_PATH" "$BASENAME_NO_EXT" "$TARGET_LANG"; then SKIPPED_EXISTING=$((SKIPPED_EXISTING+1)); return; fi
+    if [ "$AGAIN" -eq 0 ] && translation_exists "$DIR_PATH" "$BASENAME_NO_EXT" "$TARGET_LANG"; then SKIPPED_EXISTING=$((SKIPPED_EXISTING+1)); return; fi
+    # The subtitle that gave way a moment ago may be gone or replaced by now.
+    if [ "$GIVING_WAY" -eq 1 ] && ! python3 "${SCRIPT_DIR}/foreign_transcript.py" replaces "$FINAL_OUTPUT_FILE" 2>/dev/null; then
+        SKIPPED_EXISTING=$((SKIPPED_EXISTING+1)); return
+    fi
     # So does a subtitle in this language Plex can already show: a track
     # inside the video, or one Plex lists (including ones Plex downloaded).
     local VIDEO_FILE="" SUB_SOURCE=""
     VIDEO_FILE=$(video_for_subtitle "$DIR_PATH" "$BASENAME_NO_EXT") || VIDEO_FILE=""
     if [ "$REDO" -eq 0 ] && [ -n "$VIDEO_FILE" ] && SUB_SOURCE=$(existing_subtitle_source "$VIDEO_FILE" "$TARGET_LANG"); then
-        # Plex files a Cantonese subtitle under Chinese, and the transcript
-        # being read here is one it lists: for a Cantonese source only a track
-        # inside the video counts, or a Chinese subtitle file beside it.
-        if [ "$SOURCE_LANG" != "yue" ] || [ "$SUB_SOURCE" = "embedded" ] \
-            || has_subtitle_in "${DIR_PATH}/${BASENAME_NO_EXT}" zh; then
+        if [ "$SUB_SOURCE" = "embedded" ]; then
+            SKIPPED_PLEX=$((SKIPPED_PLEX+1)); return
+        elif [ "$GIVING_WAY" -eq 1 ]; then
+            :   # what Plex lists is the subtitle that gives way
+        elif [ "$SOURCE_LANG" = "yue" ] && chinese_target "$TARGET_LANG" \
+            && ! has_subtitle_in "${DIR_PATH}/${BASENAME_NO_EXT}" zh; then
+            # Plex files a Cantonese subtitle under Chinese, and the transcript
+            # being read here is one it lists: for a Cantonese source only a
+            # track inside the video counts, or a Chinese subtitle file beside it.
+            :
+        else
             SKIPPED_PLEX=$((SKIPPED_PLEX+1)); return
         fi
     fi
@@ -1027,6 +1223,12 @@ process_subtitle() {
     # A translation into zh is Traditional unless Simplified was chosen.
     ZH_SCRIPT=$(chinese_script_of "$TARGET_LANG")
     [ -n "$ZH_SCRIPT" ] || [ "$TARGET_LANG" != "zh" ] || ZH_SCRIPT="traditional"
+    if [ "$FOREIGN_TRANSCRIPT" -eq 1 ]; then
+        FOREIGN_FROM=$(python3 "${SCRIPT_DIR}/agent_task.py" spoken "$SOURCE_LANG" 2>/dev/null) || FOREIGN_FROM=""
+        FOREIGN_TO=$(python3 "${SCRIPT_DIR}/agent_task.py" name "$TARGET_LANG" "$ZH_SCRIPT" 2>/dev/null) || FOREIGN_TO=""
+        [ -n "$FOREIGN_FROM" ] || FOREIGN_FROM="the language with the code ${SOURCE_LANG}"
+        [ -n "$FOREIGN_TO" ] || FOREIGN_TO="the language with the code ${TARGET_LANG}"
+    fi
 
     local SYSTEM_PROMPT
     SYSTEM_PROMPT=$(get_system_prompt "$TARGET_LANG")
@@ -1040,7 +1242,9 @@ process_subtitle() {
 
     log "--------------------------------------------------------"
     refresh_llm_model
-    if [ "$REDO" -eq 1 ]; then
+    if [ "$GIVING_WAY" -eq 1 ]; then
+        log "Translating to [${TARGET_LANG}]: ${SOURCE_FILE##*/} (${FINAL_OUTPUT_FILE##*/}, made before the language of the speech was known, stays until the new one is ready)"
+    elif [ "$REDO" -eq 1 ]; then
         log "Translating again to [${TARGET_LANG}]: ${SOURCE_FILE##*/} (the translation there stays until the new one is ready)"
     else
         log "Translating to [${TARGET_LANG}]: ${SOURCE_FILE##*/}"
@@ -1263,7 +1467,7 @@ PYEOF
 
             # The translation a redo replaces is copied aside first, never deleted.
             local kept=""
-            if [ "$REDO" -eq 1 ] && ! kept=$(python3 "${SCRIPT_DIR}/translation_redo.py" keep "$FINAL_OUTPUT_FILE" 2>&1); then
+            if [ "$AGAIN" -eq 1 ] && ! kept=$(python3 "${SCRIPT_DIR}/translation_redo.py" keep "$FINAL_OUTPUT_FILE" 2>&1); then
                 log "ERROR: Could not keep a copy of ${FINAL_OUTPUT_FILE##*/} (${kept:0:200}); it stays as it is."
                 rm -f "$TEMP_FINAL_FILE" "$CHECKPOINT_FILE"
                 FAILED_THIS_RUN=$((FAILED_THIS_RUN+1)); touch "$FAILED_MARKER_FILE"
@@ -1293,6 +1497,8 @@ PYEOF
                     log "ERROR: Could not note that the agent made ${FINAL_OUTPUT_FILE##*/} (${DATA_DIR}/translation_made.jsonl); no more translations are made again this run."
                     REDO_PAUSED=1
                 fi
+            elif [ "$GIVING_WAY" -eq 1 ]; then
+                log "SUCCESS: ${TARGET_LANG} subtitle made from the ${SOURCE_LANG} transcript (${CUE_FALLBACKS} cue(s) kept in the source language); the one it replaces is kept as ${kept}."
             else
                 log "SUCCESS: ${TARGET_LANG} translation complete (${CUE_FALLBACKS} cue(s) kept in the source language)."
             fi
@@ -1420,6 +1626,8 @@ redo_older_translations() {
     local -a queue=()
     mapfile -d '' queue < <({
         find "${ALL_MEDIA_DIRS[@]}" -type f \( -iname "*.${SOURCE_LANG}.srt" -o -iname "*.${SOURCE_LANG}.sdh.srt" -o -iname "*.${SOURCE_LANG}.hi.srt" -o -iname "*.hi.${SOURCE_LANG}.srt" -o -iname "*.sdh.${SOURCE_LANG}.srt" \) -print0 2>/dev/null
+        # Transcripts of other languages: what was made from them is theirs to make again.
+        [ ${#FOREIGN_SOURCES[@]} -eq 0 ] || printf '%s\0' "${!FOREIGN_SOURCES[@]}"
         [ ${#REDO_SOURCE_VIDEOS[@]} -eq 0 ] || printf '%s\0' "${REDO_SOURCE_VIDEOS[@]}"
     } | python3 "${SCRIPT_DIR}/translation_plan.py" order --upto "$AGENT_REDO" 2>"$summary")
     log "REDO: looking for translations the local model made, to make them again with the agent ($(cat "$summary" 2>/dev/null))."
@@ -1432,8 +1640,21 @@ redo_older_translations() {
         case "$item" in
             *.[sS][rR][tT])
                 local DIR_PATH BASENAME_NO_EXT
+                local -a redo_langs=("${TARGET_LANGUAGES[@]}")
                 split_source_path "$item"
-                for tl in "${TARGET_LANGUAGES[@]}"; do
+                if foreign_source "$item"; then
+                    foreign_wanted "${FOREIGN_SOURCES["$item"]}"
+                    redo_langs=()
+                    for tl in "${FOREIGN_WANTED[@]}"; do
+                        # Cantonese into Chinese is not made again here, as before.
+                        if cantonese_source "$item" && chinese_target "$tl"; then continue; fi
+                        redo_langs+=("$tl")
+                    done
+                elif [ -n "${FOREIGN_OF["${DIR_PATH}/${BASENAME_NO_EXT}"]:-}" ]; then
+                    # Made again from the transcript of what is spoken, on its own turn.
+                    redo_langs=()
+                fi
+                for tl in "${redo_langs[@]}"; do
                     check_runtime
                     redo_one "$item" "$tl" "$DIR_PATH" "$BASENAME_NO_EXT"
                     [ "$AGENT_STOPPED" -eq 0 ] && [ "$REDO_PAUSED" -eq 0 ] || break
@@ -1516,6 +1737,7 @@ if [ "$LLM_CLOUD" -eq 0 ] && [ "$LLM_AGENT" -eq 0 ]; then
         exit 1
     fi
 fi
+refresh_foreign_into
 calculate_pending_jobs
 
 # Most wanted first: subtitle files and videos with an embedded or Plex source together.
@@ -1527,15 +1749,22 @@ QUEUE_SAID=""
 make_work_queue() {
     local said="/tmp/translation_queue_$$" item
     local -a found=()
+    local -A queued=()
     QUEUE_MADE_AT=$(date +%s)
+    load_foreign_transcripts
     mapfile -d '' found < <({
         find "${ALL_MEDIA_DIRS[@]}" -type f \( -iname "*.${SOURCE_LANG}.srt" -o -iname "*.${SOURCE_LANG}.sdh.srt" -o -iname "*.${SOURCE_LANG}.hi.srt" -o -iname "*.hi.${SOURCE_LANG}.srt" -o -iname "*.sdh.${SOURCE_LANG}.srt" \) -print0 2>/dev/null
         # Cantonese transcripts take their turn in the same order.
         ! wants_written_chinese || find "${ALL_MEDIA_DIRS[@]}" -type f -iname "*.yue.srt" -print0 2>/dev/null
+        # So do the transcripts of other languages.
+        [ ${#FOREIGN_SOURCES[@]} -eq 0 ] || printf '%s\0' "${!FOREIGN_SOURCES[@]}"
         [ ${#EXISTING_SOURCE_VIDEOS[@]} -eq 0 ] || printf '%s\0' "${EXISTING_SOURCE_VIDEOS[@]}"
     } | python3 "${SCRIPT_DIR}/translation_plan.py" order 2>"$said")
     WORK_QUEUE=()
     for item in "${found[@]}"; do
+        # A noted Cantonese transcript is found both ways: one turn.
+        [ -z "${queued["$item"]:-}" ] || continue
+        queued["$item"]=1
         [ -n "${QUEUE_DONE["$item"]:-}" ] || WORK_QUEUE+=("$item")
     done
     QUEUE_SAID=$(cat "$said" 2>/dev/null)
@@ -1574,10 +1803,18 @@ while [ "$QUEUE_AT" -lt "${#WORK_QUEUE[@]}" ]; do
         continue
     fi
     refresh_target_languages
+    refresh_foreign_into
     TOTAL_FILES_SCANNED=$((TOTAL_FILES_SCANNED+1))
     case "$WORK_ITEM" in
         *.[sS][rR][tT])
-            for LANG in "${TARGET_LANGUAGES[@]}"; do
+            ITEM_LANGUAGES=("${TARGET_LANGUAGES[@]}")
+            # A transcript of another language: the chosen language first,
+            # then the translation languages.
+            if foreign_source "$WORK_ITEM"; then
+                foreign_wanted "${FOREIGN_SOURCES["$WORK_ITEM"]}"
+                ITEM_LANGUAGES=("${FOREIGN_WANTED[@]}")
+            fi
+            for LANG in "${ITEM_LANGUAGES[@]}"; do
                 check_runtime
                 process_subtitle "$WORK_ITEM" "$LANG"
                 [ "$AGENT_STOPPED" -eq 0 ] || break

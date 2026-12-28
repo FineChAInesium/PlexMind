@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+- **A film or show in another language now gets subtitles you can read.** Transcription writes speech down in the language spoken, so a Japanese episode got `Title.ja.srt` and nothing else. The translation job now makes subtitles from that transcript. [More](docs/CONFIGURATION.md#videos-in-another-language)
+  - **One in the language you choose for such videos**, English by default: **Translate → Videos in another language**, or `FOREIGN_INTO`. **Off** leaves these videos as transcribed.
+  - **One in each translation language**, made straight from the transcript and not from the English one.
+  - It covers every language transcription writes down, Cantonese included: Chinese for a Cantonese video is still the written-Chinese step, and its English and other languages now come from the Cantonese transcript.
+  - A video that already has a subtitle in a language, beside it, inside the file or listed by Plex, gets none in that language. Only transcripts transcription made count: it notes each one as it makes it, and a subtitle people made in another language is never taken for one.
+  - An older English "transcript" of such a video, made before PlexMind knew the language, gives way when its transcript is made again (`redo-transcripts`): the translation of the new transcript takes its place once it is ready, and the old file is kept.
+  - Transcripts made before this release are not noted. `foreign_transcript.py note FILE` picks one up, and `gives-way FILE` marks an old English file of the same speech to be replaced.
+  - Lines that come back are checked for the letters the language is written in, so a line left in Japanese is not published as English.
+
 ## v1.0.28 - 2026-12-27
 
 - **Re-time all reported no longer listens again to videos the job has already dealt with.** The sync check's verdict for a subtitle stays on record until the check looks at that file again. So a subtitle the re-time job had refused, left alone, found in step or just re-timed was still "reported", and the button queued its whole video for another pass of the speech model that would end the same way.

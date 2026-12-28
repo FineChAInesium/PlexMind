@@ -78,6 +78,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import human_first as hf  # noqa: E402
 import subtitle_inventory as inventory  # noqa: E402
 import translation_redo as redo  # noqa: E402
+import foreign_transcript  # noqa: E402
 
 PREFIX = "TRANSCRIPT REDO:"
 WAITING, DONE, LEFT, BACK = "waiting", "done", "left", "put back"
@@ -86,6 +87,9 @@ MAX_TRIES = 2
 NOTE = "its source was transcribed again"
 QUEUED = "already on the queue"
 SINCE = "written since"
+# Its speech is in another language and PlexMind has written that down: the
+# subtitle here is a translation of that transcript, or is about to give way to one.
+HEARD = "of a video whose speech is transcribed in its own language"
 HOLD = "in-progress"     # under the copies: the other subtitles of a video, for the length of a try
 
 GAP = 420                # seconds without a line that count as a hole
@@ -247,6 +251,7 @@ def relative(transcript: Path, root: Path) -> Path:
 def look(roots, before: float, state: dict, lang: str) -> tuple[list[dict], dict[str, int]]:
     """(the transcripts to queue, the worst first; why the others stay)."""
     by_hand = set(state["keep"]) | set(hf.load_state()["keep"])
+    heard = {path[: -len(f".{tag}.srt")] for tag, path in foreign_transcript.noted()}
     found: list[dict] = []
     stays: dict[str, int] = {}
 
@@ -254,10 +259,13 @@ def look(roots, before: float, state: dict, lang: str) -> tuple[list[dict], dict
         stays[why] = stays.get(why, 0) + 1
 
     for root in (Path(item) for item in roots):
-        for transcript, video, _base in hf.transcripts(root, lang):
+        for transcript, video, base in hf.transcripts(root, lang):
             item = state["items"].get(str(video))
             if item and item.get("state") == WAITING:
                 stay(QUEUED)
+                continue
+            if str(transcript.parent / base) in heard:
+                stay(HEARD)
                 continue
             if str(transcript) in by_hand:
                 stay(hf.PUT_BACK)
@@ -480,7 +488,13 @@ def outcome(item: dict, base: str, lang: str) -> tuple[str, str]:
                 os.remove(transcript)
                 return DONE, (f"its audio is not {lang}: the new transcript is {names}. The old one was not in {lang} "
                               f"either; it no longer sits beside the video and is kept as {kept}{also}")
-            return DONE, f"its audio is not {lang}: the new transcript is {names}. The old {lang} one stays beside it{also}"
+            # The old one was made of the same speech before its language was
+            # known. Where the translation job makes a LANG subtitle from the
+            # new transcript, that takes its place (foreign_transcript.py).
+            until = ""
+            if foreign_transcript.made_in(lang) and not foreign_transcript.gives_way(str(transcript)):
+                until = f", until the translation job has made a {lang} subtitle from the new transcript"
+            return DONE, f"its audio is not {lang}: the new transcript is {names}. The old {lang} one stays beside it{until}{also}"
         if not wrong_letters:
             shutil.copy2(kept, transcript)
             return DONE, f"the new transcript is {names}. No new {lang} one came out, so the old one is back in its place{also}"

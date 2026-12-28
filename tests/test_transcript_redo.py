@@ -355,6 +355,31 @@ def test_audio_in_another_language_leaves_an_english_transcript_beside_it(librar
     made, said = settle(ours)
     assert made and "The old en one stays beside it" in said[0]
     assert ours.read_text(encoding="utf-8") == srt(40)
+    # It gives way to the translation of the new transcript (foreign_transcript.py).
+    assert "until the translation job has made a en subtitle from the new transcript" in said[0]
+    assert tr.foreign_transcript.replaces(str(ours))
+
+
+def test_the_english_subtitle_of_a_video_transcribed_in_its_own_language_is_not_queued(library):
+    english = episode(library, "Film", srt(40), folder="movies/Film")
+    japanese = english.with_name("Film.ja.srt")
+    japanese.write_text(srt(40, text="\u53f0\u8a5e"), encoding="utf-8")
+    other = episode(library, "Show - S01E01", srt(40))
+    assert tr.foreign_transcript.note(str(japanese)) == ""
+    count, said = queue(library)
+    assert count == 1 and list(tr.load_state()["items"]) == [video_of(other)]
+    assert "1 of a video whose speech is transcribed in its own language" in said[-2]
+
+
+def test_an_english_transcript_does_not_give_way_when_nothing_would_take_its_place(library, monkeypatch):
+    monkeypatch.setenv("FOREIGN_INTO", "off")
+    ours = episode(library, "Film", srt(40), folder="movies/Film")
+    queue(library)
+    begin(ours)
+    ours.with_name("Film.ja.srt").write_text(srt(40, text="\u53f0\u8a5e"), encoding="utf-8")
+    made, said = settle(ours)
+    assert made and "The old en one stays beside it" in said[0] and "until the translation job" not in said[0]
+    assert not tr.foreign_transcript.replaces(str(ours))
 
 
 def test_an_english_transcript_the_run_took_away_is_put_back(library):

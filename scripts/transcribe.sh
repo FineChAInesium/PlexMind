@@ -1037,6 +1037,9 @@ process_video() {
     rm -f "$FAILED_MARKER_FILE"
     CONSECUTIVE_UPLOAD_FAILURES=0; UPLOAD_FAILURE_MARKERS=()
     log "SUCCESS: ${FINAL_OUTPUT_FILE}"
+    # Speech in another language: noted, so the translation job makes
+    # subtitles from this transcript that its viewers can read.
+    [ "$PROCESSING_MODE" != "FOREIGN" ] || note_foreign_transcript "$FINAL_OUTPUT_FILE"
 
     # --- BILINGUAL VIP: detect non-Latin → rename + translate pass ---
     if [ "$PROCESSING_MODE" = "BILINGUAL_VIP" ]; then

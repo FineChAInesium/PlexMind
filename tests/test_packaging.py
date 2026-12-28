@@ -142,7 +142,7 @@ class PackagingTests(unittest.TestCase):
         env_example = (ROOT / "docs" / "CONFIGURATION.md").read_text(encoding="utf-8")
         block = compose_service(compose, "plexmind", "ffmpeg")
         for key in ("PLEXMIND_SECURE_COOKIE", "GPU_BUSY_SAMPLES", "GPU_SAMPLE_INTERVAL_SECONDS", "TRANSLATION_BATCH_CUES",
-                    "CHINESE_SCRIPT", "CANTONESE_AUDIO"):
+                    "CHINESE_SCRIPT", "CANTONESE_AUDIO", "FOREIGN_INTO"):
             self.assertIn(f"- {key}=${{{key}:-", block, f"{key} not passed to plexmind")
             self.assertIn(f"\n{key}=", env_example, f"{key} not documented in docs/CONFIGURATION.md")
 

@@ -119,6 +119,18 @@ script_helper() {
     printf '%s/%s' "${SCRIPT_DIR:-$(dirname "${BASH_SOURCE[0]}")}" "$1"
 }
 
+# --- SPEECH IN ANOTHER LANGUAGE ---
+# Notes TRANSCRIPT (Title.<language>.srt) as a transcript of speech that is
+# not in the language subtitles are translated from. The translation job then
+# makes subtitles from it in the language chosen for such videos and in each
+# translation language (foreign_transcript.py). One in that language itself
+# needs no note, and gets none.
+note_foreign_transcript() {
+    local said
+    said=$(python3 "$(script_helper foreign_transcript.py)" note "$1" 2>&1) \
+        || log "  WARNING: ${1##*/} could not be noted as a transcript of speech in another language (${said:0:200}); the translation job will not pick it up."
+}
+
 # --- CHINESE: TRADITIONAL OR SIMPLIFIED ---
 # Prints traditional or simplified: the characters a subtitle filed under
 # LANG is to be written in. Nothing for a language that is not Chinese, and
@@ -1428,6 +1440,8 @@ resume_partial() {
                     log "  RESUME: Failed validation."
                 elif finalize_subtitle_permissions "$TEMP_FILE" && mv "$TEMP_FILE" "$FINAL_PATH"; then
                     log "  RESUME: Promoted to ${FINAL_PATH##*/}"
+                    # The run that made it was stopped before it could note it.
+                    note_foreign_transcript "$FINAL_PATH"
                     RECOVERED=$((RECOVERED + 1))
                     continue
                 else
