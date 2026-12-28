@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v1.0.29 - 2026-12-28
 
 - **A film or show in another language now gets subtitles you can read.** Transcription writes speech down in the language spoken, so a Japanese episode got `Title.ja.srt` and nothing else. The translation job now makes subtitles from that transcript. [More](docs/CONFIGURATION.md#videos-in-another-language)
   - **One in the language you choose for such videos**, English by default: **Translate → Videos in another language**, or `FOREIGN_INTO`. **Off** leaves these videos as transcribed.
