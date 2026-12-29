@@ -47,6 +47,7 @@ No tokens to copy, no API keys to make. Everything else is set from the dashboar
 - Picks for every Plex user from their whole watch history, each with a one-line reason.
 - They arrive in Plex: the owner's Watchlist, and `PlexMind Movies` and `PlexMind TV Pilots` playlists for everyone else.
 - Ratings given in Plex count, and picks nobody watched are replaced after 14 days.
+- A list keeps the mix of what was watched: one franchise does not fill it.
 
 ### Subtitles
 
