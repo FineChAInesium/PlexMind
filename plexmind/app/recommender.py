@@ -788,11 +788,15 @@ async def get_recommendations(user_id: str, force: bool = False) -> list[dict]:
                 "LLM gave %d usable picks of %d for %s (%d more set aside to keep the list varied); "
                 "topping up from the best candidates", len(recs), llm_n, user_id, set_aside)
         # Each corner gets a little more room at a time, so what is short is made
-        # up evenly; in the end a full list beats a varied short one.
+        # up evenly; in the end a full list beats a varied short one. A title
+        # that resembles nothing the user watched waits for the last pass: one
+        # more from a full corner is the better pick.
         for extra in (*range(llm_n), None):
             for meta in candidates:
                 if len(recs) >= llm_n:
                     break
+                if extra is not None and not meta.get("_matches"):
+                    continue
                 title_lower = meta["title"].lower()
                 if title_lower not in seen and title_lower not in excluded and _has_room(meta, extra):
                     seen.add(title_lower)

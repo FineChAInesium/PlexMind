@@ -158,6 +158,29 @@ def test_a_short_library_still_gives_a_full_list():
     assert sum(is_saga(r) for r in recs) < 7           # and what is short is made up evenly, not all from the saga
 
 
+def test_a_short_list_is_made_up_from_what_matches_before_what_matches_nothing():
+    # Eight corners with one place each, nine places, and a model that named
+    # three corners only: the ninth place goes to a second title of a corner,
+    # not to a title that resembles nothing the user watched.
+    watched, unwatched = world(saga_watched=0, saga_unwatched=0)
+    strangers = [film(f"Stranger {i}", ["Documentary"], [f"topic {i}"]) for i in range(8)]
+
+    def three_corners(candidates):
+        return top_of_the_list([c for c in candidates if c["title"].startswith(("Vault Night", "Dust Road", "Cold Cellar"))])
+
+    recs, candidates = make_list(watched, [*unwatched, *strangers], three_corners)
+    assert sum(c["title"].startswith("Stranger") for c in candidates) == 4     # they do fill up what the model is shown
+    assert len(recs) == 9 and not any(r["title"].startswith("Stranger") for r in recs)
+    assert len({anchor_of(r, candidates) for r in recs}) == 8                 # every corner, and one of them twice
+
+
+def test_what_matches_nothing_still_fills_a_list_that_would_be_short():
+    watched, unwatched = world(saga_watched=0, saga_unwatched=0, others_watched=2)   # six films that match
+    strangers = [film(f"Stranger {i}", ["Documentary"], [f"topic {i}"]) for i in range(8)]
+    recs, _ = make_list(watched, [*unwatched, *strangers], lambda candidates: [])
+    assert len(recs) == 9 and sum(r["title"].startswith("Stranger") for r in recs) == 3
+
+
 def test_titles_that_matched_nothing_are_not_limited():
     strangers = [film(f"Stranger {i}", ["Documentary"], [f"topic {i}"]) for i in range(4)]
     matcher = taste.Matcher([taste.profile(film("Vault Night", ["Thriller"], ["heist"]))], [], strangers)
