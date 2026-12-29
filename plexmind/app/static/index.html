@@ -3118,7 +3118,11 @@ async function refreshScriptLog(job, logEl) {
     const pre = document.getElementById('maint-report');
     try {
       const res = await apiFetch(`${API_BASE}/api/maintenance/report`, { signal: AbortSignal.timeout(10000) });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      if (!res.ok) {
+        // The server says why, where it knows (a report the dashboard may not read, for one).
+        const said = await res.json().catch(() => null);
+        throw new Error(said && typeof said.detail === 'string' ? said.detail : `HTTP ${res.status}`);
+      }
       const data = await res.json();
       document.getElementById('maint-report-name').textContent = data.name
         ? `${data.name} · ${new Date(data.updated * 1000).toLocaleString()}${data.truncated ? ' · first 200 KB' : ''}` : '';

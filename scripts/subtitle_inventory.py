@@ -27,6 +27,10 @@ Usage: subtitle_inventory.py has LANG VIDEO
        subtitle_inventory.py extract LANG VIDEO OUTPUT
        Write that subtitle to OUTPUT as SRT and print where it came from; on
        failure print why and exit 1.
+       subtitle_inventory.py known < RECORDS
+       For each "LANG<tab>VIDEO" record on stdin (ended by a NUL) print a line:
+       embedded, Plex or -. Answers come from what `has` noted earlier, so
+       nothing is probed and a whole library takes one start. For counts.
 """
 
 import json
@@ -204,6 +208,54 @@ def subtitle_langs(video):
     return embedded, plex or set()
 
 
+def known_sources(pairs):
+    """For each (LANG, VIDEO) pair, where VIDEO has a full subtitle in LANG as
+    far as an earlier look noted it: "embedded", "Plex" or "" (nothing noted,
+    or not that language).
+
+    Only the notes subtitle_langs keeps are read: no video is probed and Plex is
+    not asked, so a whole library is one file read and one stat per video. A
+    note past its refresh time still counts, because the answer is for a count
+    people read, not for a decision; one for a file that has changed since
+    does not."""
+    cache = _load(CACHE_FILE)
+    current = {}
+    answers = []
+    for lang, video in pairs:
+        entry = cache.get(video)
+        if not isinstance(entry, dict):
+            answers.append("")
+            continue
+        if video not in current:
+            try:
+                stat = os.stat(video)
+                current[video] = entry.get("sig") == f"{stat.st_size}:{int(stat.st_mtime)}"
+            except OSError:
+                current[video] = False
+        lang = base_lang(lang)
+        if not current[video] or not lang:
+            answers.append("")
+        elif lang in (entry.get("embedded") or []):
+            answers.append("embedded")
+        elif lang in (entry.get("plex") or []):
+            answers.append("Plex")
+        else:
+            answers.append("")
+    return answers
+
+
+def read_pairs(raw):
+    """(LANG, VIDEO) pairs from RAW bytes: "LANG<tab>VIDEO" records, each ended
+    by a NUL, so a name with a tab or a line break in it stays whole."""
+    pairs = []
+    for record in raw.split(b"\0"):
+        if not record:
+            continue
+        lang, _, video = os.fsdecode(record).partition("\t")
+        pairs.append((lang, video))
+    return pairs
+
+
 def is_sdh(flag, title):
     return str(flag).lower() in ("1", "true") or bool(re.search(r"\b(sdh|cc)\b", str(title or "").lower()))
 
@@ -358,8 +410,13 @@ def main(argv):
         except (OSError, ValueError, subprocess.SubprocessError) as exc:
             print(exc)
             return 1
+    if command == "known" and len(argv) == 2:
+        for where in known_sources(read_pairs(sys.stdin.buffer.read())):
+            print(where or "-")
+        return 0
     if command != "has" or len(argv) != 4:
-        print("usage: subtitle_inventory.py has|source LANG VIDEO, or extract LANG VIDEO OUTPUT", file=sys.stderr)
+        print("usage: subtitle_inventory.py has|source LANG VIDEO, extract LANG VIDEO OUTPUT, or known < RECORDS",
+              file=sys.stderr)
         return 2
     lang, video = base_lang(argv[2]), argv[3]
     try:

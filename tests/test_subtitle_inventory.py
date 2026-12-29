@@ -1,6 +1,8 @@
 import importlib.util
+import io
 import json
 import tempfile
+import time
 import unittest
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -113,6 +115,74 @@ class CommandTests(unittest.TestCase):
 
     def test_missing_video_is_not_covered(self):
         self.assertEqual(inv.main(["x", "has", "en", "/no/such/video.mkv"]), 1)
+
+
+def note(video, embedded=(), plex=(), sig=None, checked=None):
+    """What `has` keeps about VIDEO once it has looked."""
+    stat = video.stat()
+    return {str(video): {"sig": sig or f"{stat.st_size}:{int(stat.st_mtime)}",
+                         "checked": time.time() if checked is None else checked,
+                         "embedded": list(embedded), "plex": list(plex)}}
+
+
+class KnownTests(unittest.TestCase):
+    """`known`: the same question for a whole library, from the notes alone.
+    It feeds the counts people read (what is left to translate, what an audit
+    calls missing), where 2,000 starts of `has` would cost minutes."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = Path(folder.name)
+        self.cache = self.folder / "cache.json"
+        for patched in (patch.object(inv, "CACHE_FILE", self.cache),
+                        patch.object(inv, "embedded_langs", side_effect=AssertionError("a video was probed")),
+                        patch.object(inv, "plex_langs", side_effect=AssertionError("Plex was asked"))):
+            patched.start()
+            self.addCleanup(patched.stop)
+
+    def video(self, name):
+        path = self.folder / name
+        path.write_bytes(b"video")
+        return path
+
+    def test_answers_say_where_and_nothing_is_probed(self):
+        inside, listed, bare = self.video("Inside.mkv"), self.video("Listed.mkv"), self.video("Bare.mkv")
+        self.cache.write_text(json.dumps({**note(inside, embedded=["zh"], plex=["zh"]), **note(listed, plex=["es"])}))
+        asked = [("zh-Hant", inside), ("es-MX", listed), ("zh", listed), ("es", bare), ("und", listed)]
+        self.assertEqual(inv.known_sources([(lang, str(video)) for lang, video in asked]),
+                         ["embedded", "Plex", "", "", ""])
+
+    def test_a_note_past_its_refresh_time_still_counts(self):
+        listed = self.video("Listed.mkv")
+        self.cache.write_text(json.dumps(note(listed, plex=["es"], checked=0)))
+        self.assertEqual(inv.known_sources([("es", str(listed))]), ["Plex"])
+
+    def test_a_note_for_a_file_that_has_changed_does_not_count(self):
+        changed = self.video("Changed.mkv")
+        self.cache.write_text(json.dumps(note(changed, plex=["es"], sig="1:1")))
+        self.assertEqual(inv.known_sources([("es", str(changed))]), [""])
+
+    def test_no_video_no_file_and_no_notes_are_all_unknown(self):
+        gone = self.folder / "Gone.mkv"
+        self.cache.write_text(json.dumps({str(gone): {"sig": "5:1", "checked": 1, "embedded": ["es"], "plex": []}}))
+        self.assertEqual(inv.known_sources([("es", ""), ("es", str(gone))]), ["", ""])
+        self.cache.write_text("not json")
+        self.assertEqual(inv.known_sources([("es", str(self.video("Any.mkv")))]), [""])
+
+    def test_records_keep_tabs_and_line_breaks_in_names(self):
+        raw = "zh\t/media/A\tB.mkv\0es-MX\t/media/line\nbreak.mkv\0en\t\0".encode()
+        self.assertEqual(inv.read_pairs(raw), [("zh", "/media/A\tB.mkv"), ("es-MX", "/media/line\nbreak.mkv"), ("en", "")])
+        self.assertEqual(inv.read_pairs(b""), [])
+
+    def test_command_prints_a_line_for_every_record(self):
+        listed = self.video("Listed.mkv")
+        self.cache.write_text(json.dumps(note(listed, plex=["es"])))
+        records = f"es-MX\t{listed}\0zh\t{listed}\0es\t\0".encode()
+        with patch.object(inv.sys, "stdin", SimpleNamespace(buffer=io.BytesIO(records))), \
+                patch("builtins.print") as out:
+            self.assertEqual(inv.main(["x", "known"]), 0)
+        self.assertEqual([call.args[0] for call in out.call_args_list], ["Plex", "-", "-"])
 
 
 def srt(cues):

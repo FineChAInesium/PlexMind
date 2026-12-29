@@ -346,6 +346,16 @@ existing_subtitle_source() {
     python3 "$(script_helper subtitle_inventory.py)" has "$2" "$1" 2>/dev/null < /dev/null
 }
 
+# known_subtitle_sources < RECORDS: the same question for many videos at once,
+# answered only from what existing_subtitle_source noted on earlier looks (no
+# video is probed, Plex is not asked). Each record is "LANG<tab>VIDEO" ended by
+# a NUL; each gets a line: embedded, Plex or "-". For the counts people read
+# (what is left to translate, what an audit calls missing), not for decisions:
+# a note may be a day old.
+known_subtitle_sources() {
+    python3 "$(script_helper subtitle_inventory.py)" known 2>/dev/null
+}
+
 # Prints where (embedded / Plex) and succeeds if VIDEO has a full subtitle in
 # LANG that can be translated from, meaning text rather than pictures.
 existing_text_source() {
@@ -1944,6 +1954,19 @@ deduplicate_subs() {
     return "$rc"
 }
 
+# The dashboard shows the newest report, and it does not run as root as the
+# jobs do: under this file's umask a report was the job's alone to read, and
+# the page answered "Could not read the maintenance reports". share_report
+# FILE makes FILE and its folder readable, and with them the reports and
+# audits written there before this was done.
+share_report() {
+    local dir
+    dir=$(dirname "$1")
+    chmod a+rx "$dir" 2>/dev/null || true
+    find "$dir" -maxdepth 1 -type f \( -name 'audit_*.txt' -o -name 'report_*.md' \) -exec chmod 644 {} + 2>/dev/null || true
+    chmod 644 "$1" 2>/dev/null || true
+}
+
 audit_library() {
     local REPORT_FILE="$1"
     shift
@@ -1991,6 +2014,13 @@ audit_library() {
         echo ""
         local TARGET_LANGS
         IFS=',' read -ra TARGET_LANGS <<< "${TARGET_LANGUAGES:-zh,es-MX}"
+        # A language the video carries inside, or one Plex lists for it, is not
+        # missing: the translation job leaves it alone. Every language without
+        # a file is gathered first and the question asked once for all of them
+        # (known_subtitle_sources); each .srt is then listed with what is left.
+        local MISSING_SRTS=() MISSING_LANGS=() KNOWN=() MISSING_PAIRS COVERED_TRANSLATIONS=0
+        MISSING_PAIRS=$(mktemp) || MISSING_PAIRS="/tmp/plexmind_audit_pairs.$$"
+        : > "$MISSING_PAIRS"
         while IFS= read -r -d '' SRT; do
             TOTAL_SRTS=$((TOTAL_SRTS + 1))
             local SDIR="${SRT%/*}"
@@ -2001,23 +2031,42 @@ audit_library() {
             local SNAME
             SNAME=$(echo "$SBASE" | sed -E 's/\.en(\.hi|\.sdh)?\.srt$//I' | sed -E 's/\.(hi|sdh)\.en\.srt$//I')
 
-            local MISSING_LANGS=()
             for TL in "${TARGET_LANGS[@]}"; do
                 shopt -s nullglob nocaseglob
                 local TL_FILES=( "${SDIR}/${SNAME}"*.${TL}.srt )
                 shopt -u nullglob nocaseglob
                 if [ ${#TL_FILES[@]} -eq 0 ]; then
+                    MISSING_SRTS+=("$SRT")
                     MISSING_LANGS+=("$TL")
+                    printf '%s\t%s\0' "$TL" "$(video_for_subtitle "$SDIR" "$SNAME" || true)" >> "$MISSING_PAIRS"
                 fi
             done
-
-            if [ ${#MISSING_LANGS[@]} -gt 0 ]; then
-                echo "  [MISSING ${MISSING_LANGS[*]}] ${SRT}"
-                NO_TRANSLATIONS=$((NO_TRANSLATIONS + 1))
-            fi
         done < <(find "${DIRS[@]}" -type f -iname "*.srt" -print0 2>/dev/null)
+        if [ ${#MISSING_SRTS[@]} -gt 0 ]; then
+            mapfile -t KNOWN < <(known_subtitle_sources < "$MISSING_PAIRS")
+            # No answer for every one (the helper failed): nothing counts as there.
+            [ ${#KNOWN[@]} -eq ${#MISSING_SRTS[@]} ] || KNOWN=()
+        fi
+        rm -f "$MISSING_PAIRS"
+        local AT SRT_NOW="" LANGS_NOW=""
+        for ((AT = 0; AT <= ${#MISSING_SRTS[@]}; AT++)); do
+            if [ "$AT" -eq ${#MISSING_SRTS[@]} ] || [ "${MISSING_SRTS[AT]}" != "$SRT_NOW" ]; then
+                if [ -n "$LANGS_NOW" ]; then
+                    echo "  [MISSING${LANGS_NOW}] ${SRT_NOW}"
+                    NO_TRANSLATIONS=$((NO_TRANSLATIONS + 1))
+                fi
+                [ "$AT" -lt ${#MISSING_SRTS[@]} ] || break
+                SRT_NOW="${MISSING_SRTS[AT]}"; LANGS_NOW=""
+            fi
+            case "${KNOWN[AT]:-}" in
+                embedded|Plex) COVERED_TRANSLATIONS=$((COVERED_TRANSLATIONS + 1)) ;;
+                *) LANGS_NOW+=" ${MISSING_LANGS[AT]}" ;;
+            esac
+        done
         echo ""
         echo "  Total: ${NO_TRANSLATIONS} files missing translations"
+        [ "$COVERED_TRANSLATIONS" -eq 0 ] \
+            || echo "  Not listed: ${COVERED_TRANSLATIONS} translation(s) with no file of their own, because the video has that language inside or Plex lists it (as last noted by the translation job)."
         echo ""
 
         echo "## ORPHANED FAILURE MARKERS (>30 days)"
@@ -2115,6 +2164,7 @@ for raw_path in sys.stdin.buffer.read().split(b"\0"):
         echo "============================================================"
 
     } > "$REPORT_FILE"
+    share_report "$REPORT_FILE"
 
     log "AUDIT: Report written to ${REPORT_FILE}"
     log "AUDIT: ${NO_SUBS} no-subs, ${NO_TRANSLATIONS} no-translations, ${INVALID_SRTS} invalid, ${PGS_CLEANABLE} PGS cleanable"
@@ -2234,6 +2284,7 @@ generate_report() {
         echo ""
 
     } > "$REPORT_FILE"
+    share_report "$REPORT_FILE"
 
     log "REPORT: Dashboard written to ${REPORT_FILE}"
 }

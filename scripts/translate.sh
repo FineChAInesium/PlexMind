@@ -477,6 +477,8 @@ EOF
     log "Lifetime Total: ${LIFETIME_PROCESSED}"
     log "========================================================="
     rm -f "$TEMP_JSON_PAYLOAD" "${TEMP_JSON_PAYLOAD}.cloud" "$TEMP_RESPONSE_FILE" "$LLM_AUTH_FILE" /tmp/translation_backfill.pid 2>/dev/null
+    # The pre-scan's list, when a run is stopped in the middle of it.
+    [ -z "${PENDING_PAIRS_FILE:-}" ] || rm -f "$PENDING_PAIRS_FILE" 2>/dev/null
     # A run stopped while the agent works on its file: the agent stops too,
     # so the allowance is not spent on a translation nobody collects.
     [ -z "$AGENT_OPEN_TASK" ] || python3 "${SCRIPT_DIR}/agent_task.py" cancel "$AGENT_OPEN_TASK" >/dev/null 2>&1
@@ -767,11 +769,67 @@ find_existing_source_videos() {
     done < <(find "${ALL_MEDIA_DIRS[@]}" -type f \( -iname "*.mkv" -o -iname "*.mp4" -o -iname "*.avi" -o -iname "*.mov" -o -iname "*.wmv" -o -iname "*.m4v" \) -print0 2>/dev/null)
 }
 
+# --- WHAT THE PRE-SCAN CALLS PENDING ---
+# A translation with no file beside the video is not always work. The video
+# may carry that language inside, or Plex may list it: the work loop then
+# leaves it alone. Or its transcript waits to be made again. Counted all the
+# same, they made a library that was nearly done look weeks from it.
+#
+# note_pending SUB DIR BASE LANG RULE remembers one such translation. RULE is
+# "any" when a subtitle Plex lists counts as well as one inside the video, and
+# "inside" when only the second does (process_subtitle has the reasons).
+# sort_pending then asks once for all of them, from what earlier runs noted
+# (known_subtitle_sources: no video is probed here), and sets PENDING_DUE,
+# PENDING_COVERED and PENDING_WAITING. With no answer nothing counts as
+# covered: what does not wait is due, which is what the count used to say.
+PENDING_PAIRS_FILE=""
+PENDING_RULES=()
+PENDING_WAITS=()
+note_pending() {
+    local video=""
+    if [ -n "$PENDING_PAIRS_FILE" ]; then
+        video=$(video_for_subtitle "$2" "$3") || video=""
+        printf '%s\t%s\0' "$4" "$video" >> "$PENDING_PAIRS_FILE"
+    fi
+    PENDING_RULES+=("$5")
+    if transcript_redo_waiting "$1"; then PENDING_WAITS+=(1); else PENDING_WAITS+=(0); fi
+}
+
+sort_pending() {
+    PENDING_DUE=0 PENDING_COVERED=0 PENDING_WAITING=0
+    local answers=() i n=${#PENDING_RULES[@]}
+    if [ "$n" -gt 0 ] && [ -n "$PENDING_PAIRS_FILE" ]; then
+        mapfile -t answers < <(known_subtitle_sources < "$PENDING_PAIRS_FILE")
+        [ "${#answers[@]}" -eq "$n" ] || answers=()
+    fi
+    for ((i = 0; i < n; i++)); do
+        # In the order process_subtitle asks: a transcript that waits is left
+        # with a WAIT line before anyone looks inside the video, so the number
+        # here is the number of those lines.
+        if [ "${PENDING_WAITS[i]}" = 1 ]; then PENDING_WAITING=$((PENDING_WAITING+1)); continue; fi
+        case "${answers[i]:-}:${PENDING_RULES[i]}" in
+            embedded:*|Plex:any) PENDING_COVERED=$((PENDING_COVERED+1)) ;;
+            *) PENDING_DUE=$((PENDING_DUE+1)) ;;
+        esac
+    done
+    [ -z "$PENDING_PAIRS_FILE" ] || rm -f "$PENDING_PAIRS_FILE"
+    PENDING_PAIRS_FILE=""
+    PENDING_RULES=()
+    PENDING_WAITS=()
+    # The work loop reads the queue of transcripts to make again when its first
+    # file comes up, as before: what was read here was for the count.
+    TRANSCRIPT_REDO_READ=0
+    TRANSCRIPT_REDO_WAITING=()
+}
+
 # --- CALCULATE PENDING ---
 calculate_pending_jobs() {
     log "Pre-scanning for pending translations..."
-    local TEMP_TOTAL=0 TEMP_PENDING=0 TEMP_HELD=0
+    local TEMP_TOTAL=0 TEMP_PENDING=0 TEMP_HELD=0 RULE
     load_foreign_transcripts
+    PENDING_RULES=()
+    PENDING_WAITS=()
+    PENDING_PAIRS_FILE=$(mktemp /tmp/translate_pending.XXXXXX) || PENDING_PAIRS_FILE=""
 
     while IFS= read -r -d '' SUB_FILE; do
         TEMP_TOTAL=$((TEMP_TOTAL+1))
@@ -786,6 +844,7 @@ calculate_pending_jobs() {
                 log "HELD BACK: ${SUB_FILE##*/} [${TL}] failed on an earlier run; tried again in about ${HELD_WAIT_HOURS}h."
             elif ! translation_exists "$DIR_PATH" "$BASENAME_NO_EXT" "$TL"; then
                 TEMP_PENDING=$((TEMP_PENDING+1))
+                note_pending "$SUB_FILE" "$DIR_PATH" "$BASENAME_NO_EXT" "$TL" any
             fi
         done
     done < <(find "${ALL_MEDIA_DIRS[@]}" -type f \( -iname "*.${SOURCE_LANG}.srt" -o -iname "*.${SOURCE_LANG}.sdh.srt" -o -iname "*.${SOURCE_LANG}.hi.srt" -o -iname "*.hi.${SOURCE_LANG}.srt" -o -iname "*.sdh.${SOURCE_LANG}.srt" \) -print0 2>/dev/null)
@@ -804,6 +863,10 @@ calculate_pending_jobs() {
                     log "HELD BACK: ${SUB_FILE##*/} [${TL}] failed on an earlier run; tried again in about ${HELD_WAIT_HOURS}h."
                 elif ! translation_exists "$DIR_PATH" "$BASENAME_NO_EXT" "$TL"; then
                     TEMP_PENDING=$((TEMP_PENDING+1))
+                    # Plex files the Cantonese transcript itself under Chinese.
+                    RULE=inside
+                    ! has_subtitle_in "${DIR_PATH}/${BASENAME_NO_EXT}" zh || RULE=any
+                    note_pending "$SUB_FILE" "$DIR_PATH" "$BASENAME_NO_EXT" "$TL" "$RULE"
                 fi
             done
         done < <(find "${ALL_MEDIA_DIRS[@]}" -type f -iname "*.yue.srt" -print0 2>/dev/null)
@@ -826,6 +889,10 @@ calculate_pending_jobs() {
                 elif ! translation_exists "$DIR_PATH" "$BASENAME_NO_EXT" "$TL" \
                     || [ -n "${GIVES_WAY["${DIR_PATH}/${BASENAME_NO_EXT}.${TL}.srt"]:-}" ]; then
                     TEMP_PENDING=$((TEMP_PENDING+1))
+                    # What Plex lists may be the very subtitle that gives way.
+                    RULE=any
+                    [ -z "${GIVES_WAY["${DIR_PATH}/${BASENAME_NO_EXT}.${TL}.srt"]:-}" ] || RULE=inside
+                    note_pending "$SUB_FILE" "$DIR_PATH" "$BASENAME_NO_EXT" "$TL" "$RULE"
                 fi
             done
         done
@@ -833,16 +900,24 @@ calculate_pending_jobs() {
     fi
 
     find_existing_source_videos
+    sort_pending
+    # TEMP_PENDING stays the wider count, and decides below whether the run goes
+    # on: a note that has gone stale must not end a run that has work. What
+    # people read, and the time it will take, is what is really left to make.
+    local TEMP_DUE=$((PENDING_DUE + EXISTING_SOURCE_PENDING))
     TEMP_PENDING=$((TEMP_PENDING + EXISTING_SOURCE_PENDING))
     local CANTONESE_NOTE=""
     [ "$CANTONESE_TOTAL" -eq 0 ] || CANTONESE_NOTE=", ${CANTONESE_TOTAL} Cantonese transcript(s) to read as written Chinese"
-    log "LIBRARY: ${TEMP_TOTAL} source subs${CANTONESE_NOTE}${FOREIGN_NOTE}, ${#EXISTING_SOURCE_VIDEOS[@]} videos with a source inside the file or in Plex, ${TEMP_PENDING} pending translations"
+    local NOT_COUNTED=""
+    [ "$PENDING_COVERED" -eq 0 ] || NOT_COUNTED="${PENDING_COVERED} that the video has inside or Plex lists, as last noted"
+    [ "$PENDING_WAITING" -eq 0 ] || NOT_COUNTED="${NOT_COUNTED:+${NOT_COUNTED}; }${PENDING_WAITING} that wait for their transcript to be made again"
+    log "LIBRARY: ${TEMP_TOTAL} source subs${CANTONESE_NOTE}${FOREIGN_NOTE}, ${#EXISTING_SOURCE_VIDEOS[@]} videos with a source inside the file or in Plex, ${TEMP_DUE} pending translations${NOT_COUNTED:+ (not counted: ${NOT_COUNTED})}"
     HELD_BACK=$((TEMP_HELD + EXISTING_SOURCE_HELD))
     [ "$HELD_BACK" -gt 0 ] && log "HELD BACK: ${HELD_BACK} translation(s) failed on an earlier run; each is tried again ${FAILED_RETRY_HOURS}h after it failed, or once its .failed file is removed."
 
-    if [ "$LIFETIME_PROCESSED" -gt 0 ] && [ "$LIFETIME_PROCESSING_SECONDS" -gt 0 ]; then
+    if [ "$TEMP_DUE" -gt 0 ] && [ "$LIFETIME_PROCESSED" -gt 0 ] && [ "$LIFETIME_PROCESSING_SECONDS" -gt 0 ]; then
         local AVG=$(( LIFETIME_PROCESSING_SECONDS / LIFETIME_PROCESSED ))
-        local ETA=$(( TEMP_PENDING * AVG ))
+        local ETA=$(( TEMP_DUE * AVG ))
         local D=$((ETA/86400)) H=$(((ETA%86400)/3600)) M=$(((ETA%3600)/60))
         local S=""; [ "$D" -gt 0 ] && S="${D}d "; S="${S}${H}h ${M}m"
         log "ETA: ${S} (Avg ${AVG}s/file)"

@@ -1522,10 +1522,16 @@ def maintenance_report():
             return {"name": None, "text": "", "updated": None, "truncated": False}
         newest = reports[0]
         data = newest.read_bytes()
+        updated = newest.stat().st_mtime
+    except PermissionError as exc:
+        # The jobs write the reports as root. One written before they were made
+        # readable here is opened up by the next report or audit.
+        raise HTTPException(status_code=503, detail="The dashboard is not allowed to read the newest report. "
+                            "Run Audit Library once: that makes the reports readable.") from exc
     except OSError as exc:
         raise HTTPException(status_code=503, detail="Could not read the maintenance reports") from exc
     return {"name": newest.name, "text": data[:200_000].decode("utf-8", "replace"),
-            "updated": newest.stat().st_mtime, "truncated": len(data) > 200_000}
+            "updated": updated, "truncated": len(data) > 200_000}
 
 
 @app.get("/api/storage", dependencies=[Depends(_require_key)])
