@@ -178,7 +178,7 @@ limiter = Limiter(key_func=get_remote_address)
 app = FastAPI(
     title="PlexMind",
     description="llama.cpp powered movie/TV recommendation engine for Plex",
-    version="1.0.30",
+    version="1.0.31",
     lifespan=lifespan,
 )
 app.state.limiter = limiter

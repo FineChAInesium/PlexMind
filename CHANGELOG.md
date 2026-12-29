@@ -1,5 +1,9 @@
 # Changelog
 
+## v1.0.31 - 2026-12-29
+
+- **A recommendation list no longer gets filler that matches nothing you watched.** When the model picks more of one kind than its share, the extra picks are set aside and the list is filled up from the other candidates. With little watch history that fill-up could take a title that resembles nothing you watched, before a second title of a kind you do watch. Such a title now comes last. Found by making lists with the real model after 1.0.30: 8 of 135 picks were filler of this kind, now 1, and that one the model chose itself.
+
 ## v1.0.30 - 2026-12-29
 
 - **Recommendations no longer fill up with one franchise.** One watched film of a big series used to bring half a list of its siblings: they score far above any other match, and the only limit was three picks for each watched title.
@@ -9,6 +13,7 @@
   - The recommendations log says how alike a list's picks are (`at most N alike`).
 - **The Maintenance page shows its report again.** It answered HTTP 503: the jobs wrote reports and audits that only they could read. Reports are now written readable, the ones left from before open up with the next report, and the page gives the server's reason when something is wrong.
 - **The translation job counts what is left to make.** Its LIBRARY line counted every translation without a file beside the video, also when the video carries that language inside, Plex lists it, or its transcript waits to be made again. On one library that read 2,211 and an ETA of 11 days where 2 were work. The line now gives what is left and names the others beside it, the ETA is for what is left, and the audit's list of missing translations leaves out the same ones.
+
 ## v1.0.29 - 2026-12-28
 
 - **A film or show in another language now gets subtitles you can read.** Transcription writes speech down in the language spoken, so a Japanese episode got `Title.ja.srt` and nothing else. The translation job now makes subtitles from that transcript. [More](docs/CONFIGURATION.md#videos-in-another-language)
