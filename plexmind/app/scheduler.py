@@ -170,7 +170,9 @@ def _event_log_line(event: dict) -> str | None:
         user = event.get("user", "unknown")
         status = event.get("status", "unknown")
         if status == "ok":
-            return f"USER: {user} OK ({event.get('recs', 0)} recs)"
+            # "alike": the most picks that stand for one corner of the user's taste.
+            alike = f", at most {event['alike']} alike" if event.get("alike") else ""
+            return f"USER: {user} OK ({event.get('recs', 0)} recs{alike})"
         if status == "skipped":
             return f"USER: {user} SKIPPED ({event.get('reason', 'unknown')})"
         if status == "error":
@@ -1006,7 +1008,7 @@ SENTINEL_PATH = str(DATA_DIR / "plexmind.running")
 
 async def _do_run_all_users(triggered_by: str, on_progress=None) -> dict:
     from app import plex_client, plex_sync
-    from app.recommender import get_recommendations
+    from app.recommender import get_recommendations, variety_of
 
     async def _emit(event: dict):
         line = _event_log_line(event)
@@ -1101,6 +1103,9 @@ async def _do_run_all_users(triggered_by: str, on_progress=None) -> dict:
                     sync_status = "error" if mode.endswith("_error") or mode.endswith("_partial") else "ok"
                     plex_sync.mark_delivered(uid, recs, sync_result)
                     entry = {"user": username, "status": sync_status, "recs": len(recs), "sync": sync_result}
+                    variety = variety_of(uid)
+                    if variety:
+                        entry["alike"] = variety["alike"]
                     if sync_status == "error":
                         entry["error"] = f"Plex sync incomplete: {mode}"
                 else:

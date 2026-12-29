@@ -7,6 +7,12 @@ horror judged against their horror. Similarity uses rarity-weighted genres,
 themes and people, plus TMDB's own "similar" and "recommended" lists. Each
 watched title counts by how much the user cared: how recently, how much of
 it, whether they rewatched it, and how they rated it.
+
+A list also has to look like the taste it is for. Titles that resemble each
+other, or that lean on watched titles which resemble each other, stand for one
+corner of that taste, and a corner gets the share of the list that it has of
+what the user watched: someone with two superhero films among ten watched gets
+about two superhero picks in nine, however high the rest of that series scores.
 """
 import math
 import re
@@ -30,6 +36,8 @@ DISLIKE_PENALTY = 1.5       # per unit of similarity to something disliked
 MAX_DISLIKE_CUT = 0.8
 DISLIKED_RATING = 4         # Plex star rating, out of 10, at or below which a watch is a dislike
 VARIETY_PENALTY = 0.6       # how much resembling an already chosen pick costs
+LOOKALIKE = 0.30            # from this likeness on, two titles are the same corner of a taste
+POOL_SPARE = 2              # how many more than its share a corner may offer the model
 
 _GENRE_ALIASES = {
     "sci-fi": "science fiction", "scifi": "science fiction", "sci fi": "science fiction",
@@ -172,6 +180,9 @@ class Matcher:
         self.disliked = disliked
         self.profiles = {id(c): profile(c) for c in candidates}
         self.total = len(watched) + len(disliked) + len(candidates)
+        self.anchors: dict[int, Profile] = {}    # candidate -> the watched title it most resembles
+        self._shares: dict[int, float] = {}
+        self._likeness: dict[tuple, float] = {}
         self.frequency: Counter = Counter()
         for p in [*watched, *disliked, *self.profiles.values()]:
             self.frequency.update(p.genres)
@@ -227,10 +238,56 @@ class Matcher:
             candidate["_score"] = score
             candidate["_matches"] = [w.title for _, w in matches]
             candidate["_shared"] = self._shared(own, matches[0][1]) if matches else []
+            if matches:
+                self.anchors[id(candidate)] = matches[0][1]
+            else:
+                self.anchors.pop(id(candidate), None)
         return sorted(candidates, key=lambda c: c["_score"], reverse=True)
 
-    def varied(self, ranked: list[dict], k: int) -> list[dict]:
-        """The best K of RANKED, trading a little score for variety between picks."""
+    def _alike(self, a: Profile, b: Profile) -> bool:
+        key = (id(a), id(b)) if id(a) <= id(b) else (id(b), id(a))
+        if key not in self._likeness:
+            self._likeness[key] = self.similarity(a, b)
+        return self._likeness[key] >= LOOKALIKE
+
+    def corner_share(self, anchor: Profile) -> float:
+        """How much of what the user watched resembles ANCHOR, itself included (0 to 1)."""
+        if id(anchor) not in self._shares:
+            total = sum(w.weight for w in self.watched)
+            near = sum(w.weight for w in self.watched if w is anchor or self._alike(w, anchor))
+            self._shares[id(anchor)] = near / total if total > 0 else 1.0
+        return self._shares[id(anchor)]
+
+    def allowance(self, candidate: dict, picks: int) -> int | None:
+        """How many of PICKS may come from CANDIDATE's corner of the taste: that
+        corner's share of what was watched, and never less than one. None for a
+        candidate that matched nothing, which no share can be worked out for."""
+        anchor = self.anchors.get(id(candidate))
+        if anchor is None:
+            return None
+        return max(1, int(self.corner_share(anchor) * picks + 0.5))
+
+    def same_corner(self, a: dict, b: dict) -> bool:
+        """Whether two candidates stand for the same corner of the taste: they
+        lean on the same watched title or on two that resemble each other, or
+        they resemble each other."""
+        one, other = self.anchors.get(id(a)), self.anchors.get(id(b))
+        if one is not None and other is not None and (one is other or self._alike(one, other)):
+            return True
+        return self._alike(self.profiles[id(a)], self.profiles[id(b)])
+
+    def has_room(self, candidate: dict, chosen, picks: int, spare: int = 0) -> bool:
+        """Whether CANDIDATE's corner still has a place among CHOSEN, for a list of PICKS."""
+        allowed = self.allowance(candidate, picks)
+        if allowed is None:
+            return True
+        return sum(1 for c in chosen if self.same_corner(candidate, c)) < allowed + spare
+
+    def varied(self, ranked: list[dict], k: int, picks: int | None = None, beside=()) -> list[dict]:
+        """The best K of RANKED, trading a little score for variety between picks.
+        With PICKS, the length of the list the user gets, no corner of the taste
+        offers more than its share of that list and POOL_SPARE, counting BESIDE
+        (candidates already chosen elsewhere), unless K cannot be reached without."""
         best = ranked[0]["_score"] if ranked else 0
         if not best:
             return ranked[:k]
@@ -240,10 +297,23 @@ class Matcher:
                 own = self.profiles[id(candidate)]
                 closest = max((self.similarity(own, self.profiles[id(c)]) for c in chosen), default=0.0)
                 return candidate["_score"] / best - VARIETY_PENALTY * closest
-            pick = max(remaining, key=value)
+            open_to = remaining
+            if picks is not None:
+                taken = [*beside, *chosen]
+                open_to = [c for c in remaining if self.has_room(c, taken, picks, POOL_SPARE)] or remaining
+            pick = max(open_to, key=value)
             remaining.remove(pick)
             chosen.append(pick)
         return chosen
+
+    def mark_corners(self, pool: list[dict], picks: int) -> None:
+        """Note on each of POOL what the steps after the model need without this
+        matcher: _allowance, how many of PICKS its corner may fill, and _corner,
+        which others of POOL share that corner."""
+        for candidate in pool:
+            candidate["_allowance"] = self.allowance(candidate, picks)
+            candidate["_corner"] = {id(other) for other in pool
+                                    if other is not candidate and self.same_corner(candidate, other)}
 
 
 def explain(meta: dict) -> str:

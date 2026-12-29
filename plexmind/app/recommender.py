@@ -215,6 +215,7 @@ async def _enrich_all(items: list[tuple[str, int | None, str]], plex_genres: lis
             "popularity": tmdb.popularity if tmdb else None,
             "seasons": tmdb.seasons if tmdb else None,
             "in_collection": tmdb.in_collection if tmdb else False,
+            "collection_id": tmdb.collection_id if tmdb else None,
             "imdb_rating": omdb.get("imdb_rating") if omdb else None,
             "metascore": omdb.get("metascore") if omdb else None,
             "rt_score": omdb.get("rt_score") if omdb else None,
@@ -335,6 +336,22 @@ def _merge_shortlist(related: list[dict], by_genre: list[dict], size: int) -> li
 # Candidate pre-filter (full enriched metadata)
 # ---------------------------------------------------------------------------
 
+def _next_in_series(candidates: list[dict]) -> list[dict]:
+    """Of each film series, only the earliest film the user has not watched:
+    the next one to watch, not parts two, three and four side by side. Watched
+    films are not candidates, so the earliest of CANDIDATES is that film. A
+    series is one by TMDB's collection number, known for shortlisted titles."""
+    def order(item: dict) -> tuple:
+        return (item.get("year") or 9999, str(item.get("title", "")))
+
+    first: dict = {}
+    for item in candidates:
+        series = item.get("collection_id")
+        if series is not None and (series not in first or order(item) < order(first[series])):
+            first[series] = item
+    return [c for c in candidates if c.get("collection_id") is None or first[c["collection_id"]] is c]
+
+
 def _prefilter(
     candidates: list[dict],
     history_meta: list[dict],
@@ -348,8 +365,11 @@ def _prefilter(
 ) -> list[dict]:
     """
     Score candidates against the watched titles each one resembles, exclude
-    suppressed titles, preserve the movie/TV ratio and keep some variety.
-    Returns up to `pool_size` items, best match first.
+    suppressed titles, preserve the movie/TV ratio and keep the list like the
+    taste: a corner of it offers no more than its share of the `n` picks and a
+    little spare (taste.py), and a film series only its next film.
+    Returns up to `pool_size` items, best match first, each marked with what
+    the steps after the model need to hold the picks to those shares.
     """
     _, lang_counts = _build_fingerprint(history_meta, history_items)
     dominant_langs = {lang for lang, _ in lang_counts.most_common(3)} - {"en"}
@@ -361,7 +381,9 @@ def _prefilter(
     feedback_liked = {fb["title"].lower() for fb in feedback if fb["rating"] == "like"}
     suppressed = {t for t in shown_recs if t not in feedback_liked}
 
-    candidates = [c for c in candidates if c["title"].lower() not in excluded]
+    # A series moves on past a film marked watched here, but not past one that
+    # was only shown lately: its next film stays the next one.
+    candidates = _next_in_series([c for c in candidates if c["title"].lower() not in excluded])
     active = [c for c in candidates if c["title"].lower() not in suppressed]
     if len(active) < n:
         # Too few left: bring back the longest-ago shown titles, not all of them.
@@ -381,9 +403,31 @@ def _prefilter(
     watched, disliked = taste.build_profiles(history_meta, history_items, feedback, feedback_meta)
     matcher = taste.Matcher(watched, disliked, active)
     ranked = matcher.rank(active, trending_titles, dominant_langs)
-    pool = (matcher.varied([c for c in ranked if c["media_type"] == "movie"], n_movies)
-            + matcher.varied([c for c in ranked if c["media_type"] != "movie"], n_shows))
-    return sorted(pool, key=lambda c: c["_score"], reverse=True)
+    movies = matcher.varied([c for c in ranked if c["media_type"] == "movie"], n_movies, picks=n)
+    shows = matcher.varied([c for c in ranked if c["media_type"] != "movie"], n_shows, picks=n, beside=movies)
+    pool = sorted(movies + shows, key=lambda c: c["_score"], reverse=True)
+    matcher.mark_corners(pool, n)
+    return pool
+
+
+# ---------------------------------------------------------------------------
+# How alike a finished list is
+# ---------------------------------------------------------------------------
+
+_last_variety: dict[str, dict] = {}
+
+
+def _variety(chosen: list[dict]) -> dict:
+    """{"picks", "alike"}: how many picks, and the most of them that stand for
+    one corner of the taste (1 when no two do)."""
+    alike = max((1 + sum(1 for other in chosen if id(other) in (meta.get("_corner") or ()))
+                 for meta in chosen), default=0)
+    return {"picks": len(chosen), "alike": alike}
+
+
+def variety_of(user_id: str) -> dict | None:
+    """The figure for the list last made for USER_ID by this process, if any."""
+    return _last_variety.get(str(user_id))
 
 
 # ---------------------------------------------------------------------------
@@ -665,6 +709,8 @@ async def get_recommendations(user_id: str, force: bool = False) -> list[dict]:
     excluded = _feedback_excluded(feedback)
     recs: list[dict] = []
     seen: set[str] = set()
+    chosen: list[dict] = []   # the candidates behind recs, in the same order
+    set_aside = 0             # picks of the model's that would have made the list lopsided
     picks_per_match: Counter = Counter()
     history_titles = {item.title for item in history}
 
@@ -678,14 +724,26 @@ async def get_recommendations(user_id: str, force: bool = False) -> list[dict]:
             return str(reason)[:500]
         return taste.explain(meta)[:500]
 
-    def _has_room(meta: dict) -> bool:
-        """So the list is not all one corner of the user's taste."""
+    def _has_room(meta: dict, extra: int | None = 0) -> bool:
+        """So the list is not all one corner of the user's taste: no more from
+        one corner than its share of the list (_prefilter marks it), and no more
+        picks on one watched title than MAX_PICKS_PER_MATCH unless that share is
+        larger. EXTRA loosens each by that many; None lifts them."""
+        if extra is None:
+            return True
         matches = meta.get("_matches")
-        return not matches or picks_per_match[matches[0]] < MAX_PICKS_PER_MATCH
+        allowed = meta.get("_allowance")
+        if matches and picks_per_match[matches[0]] >= max(MAX_PICKS_PER_MATCH, allowed or 0) + extra:
+            return False
+        if allowed is None:
+            return True
+        corner = meta.get("_corner") or ()
+        return sum(1 for pick in chosen if id(pick) in corner) < allowed + extra
 
     def _canonical(meta: dict, reason) -> dict:
         if meta.get("_matches"):
             picks_per_match[meta["_matches"][0]] += 1
+        chosen.append(meta)
         return {
             "title": meta["title"],
             "year": meta.get("year"),
@@ -710,27 +768,41 @@ async def get_recommendations(user_id: str, force: bool = False) -> list[dict]:
             log.warning("Discarding LLM title outside candidate allowlist: %r", rec.get("title"))
             continue
         title_lower = meta["title"].lower()
-        if title_lower in seen or title_lower in excluded or not _has_room(meta):
+        if title_lower in seen or title_lower in excluded:
+            continue
+        if not _has_room(meta):
+            set_aside += 1
             continue
         seen.add(title_lower)
         recs.append(_canonical(meta, rec.get("reason")))
         if len(recs) >= llm_n:
             break
 
-    # Too few usable picks (titles outside the pool, a cut-off reply): top up
-    # from the best-scoring candidates rather than sync a near-empty set that
-    # would replace the user's whole Plex list.
+    # Too few usable picks (titles outside the pool, a cut-off reply, more from
+    # one corner of the taste than its share): top up from the best-scoring
+    # candidates rather than sync a near-empty set that would replace the
+    # user's whole Plex list.
     if len(recs) < llm_n:
-        log.warning("LLM gave %d usable picks of %d for %s; topping up from the best candidates",
-                    len(recs), llm_n, user_id)
-        for respect_variety in (True, False):  # a full list beats a varied short one
+        # Routine when the model only leaned too far one way; worth a warning otherwise.
+        log.log(logging.INFO if len(recs) + set_aside >= llm_n else logging.WARNING,
+                "LLM gave %d usable picks of %d for %s (%d more set aside to keep the list varied); "
+                "topping up from the best candidates", len(recs), llm_n, user_id, set_aside)
+        # Each corner gets a little more room at a time, so what is short is made
+        # up evenly; in the end a full list beats a varied short one.
+        for extra in (*range(llm_n), None):
             for meta in candidates:
                 if len(recs) >= llm_n:
                     break
                 title_lower = meta["title"].lower()
-                if title_lower not in seen and title_lower not in excluded and (_has_room(meta) or not respect_variety):
+                if title_lower not in seen and title_lower not in excluded and _has_room(meta, extra):
                     seen.add(title_lower)
                     recs.append(_canonical(meta, None))
+            if len(recs) >= llm_n:
+                break
+
+    _last_variety[str(user_id)] = _variety(chosen)
+    log.info("Variety for %s: %d picks, at most %d from one corner of the taste",
+             user_id, len(chosen), _last_variety[str(user_id)]["alike"])
 
     # 10b. Deep cut — pick one hidden gem the LLM wouldn't normally choose
     deep_cut = _pick_deep_cut(

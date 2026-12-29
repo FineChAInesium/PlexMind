@@ -198,6 +198,8 @@ Active symlinks: `transcription.log`, `translation.log`, `maintenance.log`
 | 7 | **Trending boost** | TMDB weekly trending candidates get +8% |
 | 8 | **Re-recommendation suppression** | Shown items invisible for SUPPRESSION_DAYS (60d default) |
 | 9 | **Candidate pre-filter** | Top CANDIDATE_POOL_SIZE (40) by composite score sent to LLM |
+| 10 | **A list like the taste** | Titles that resemble each other, or lean on watched titles that do, are one corner of the taste. A corner gets the share of the picks it has of what was watched (two of ten watched: about two of nine picks), held before and after the LLM's choice |
+| 11 | **Next film of a series** | Of a film series only the earliest unwatched film is a candidate |
 
 ### Flow
 

@@ -41,6 +41,7 @@ class TMDBMeta:
     popularity: float | None = None
     seasons: int | None = None          # TV only
     in_collection: bool = False         # a film in a franchise
+    collection_id: int | None = None    # which film series, by TMDB's number
 
 
 class TMDBError(RuntimeError):
@@ -106,6 +107,8 @@ async def _enrich_movie(client: httpx.AsyncClient, tmdb_id: int, base: dict) -> 
     related = _related(detail, "title", "release_date")
     poster =f"{TMDB_IMAGE_BASE}{base['poster_path']}" if base.get("poster_path") else None
     release_year = int(detail.get("release_date", "")[:4]) if detail.get("release_date") else None
+    collection = detail.get("belongs_to_collection")
+    collection = collection if isinstance(collection, dict) else {}
 
     return TMDBMeta(
         tmdb_id=tmdb_id,
@@ -114,6 +117,7 @@ async def _enrich_movie(client: httpx.AsyncClient, tmdb_id: int, base: dict) -> 
         media_type="movie",
         popularity=detail.get("popularity"),
         in_collection=bool(detail.get("belongs_to_collection")),
+        collection_id=collection.get("id"),
         overview=detail.get("overview", ""),
         genres=genres,
         keywords=keywords,
